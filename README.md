@@ -1,22 +1,31 @@
 <p align="center">
-  <img src="docs/assets/banner.png" alt="vsc — the compiler for the Vertex language" width="100%">
+  <img src="docs/assets/banner.png" alt="The compiler for Vertex. vsc checks every type, move and borrow, then builds a native program." width="100%">
 </p>
 
-`vsc` compiles [Vertex](https://github.com/vertex-language/vertex-language) to
-native programs. Vertex is a statically typed systems language: ownership and
-borrowing make it memory safe and free of data races at compile time, with no
-garbage collector and no runtime VM, and its syntax stays light, with line
-breaks instead of semicolons, `camelCase` names and dot-separated paths.
+**vsc** is the compiler for [Vertex](https://github.com/vertex-language/vertex-language),
+a general-purpose language for AI, cloud, systems and apps. It checks every type,
+move and borrow, then builds a fast, native program for macOS, Linux, Windows
+and Android. This repository also holds Vertex's core library.
 
-[Language](https://github.com/vertex-language/vertex-language) ·
-[Usage guide](src/doc/reference/usage.md) ·
-[Grammar](src/doc/reference/grammar.md) ·
-[Editor support](https://github.com/vertex-language/vscode-vertex)
+> [!NOTE]
+> New to Vertex? Start with the language tour in
+> [vertex-language/vertex-language](https://github.com/vertex-language/vertex-language).
 
-## Getting started
+### What's inside
+
+1. [**Compiler**](compiler): the `vsc` driver and every stage from parsing to code generation
+1. [**Core library**](library/core/src): the types and traits every program starts with
+1. [**Build tool**](src/bootstrap): `./x`, which builds, tests and formats the workspace
+1. [**Tests**](tests): diagnostics checked stage by stage, and programs checked against Rust
+1. [**Reference**](src/doc/reference): the usage guide and the grammar
+
+## Quickstart
+
+### Build vsc
 
 `vsc` builds from two sibling checkouts: this repository and
-[Obsidian](https://github.com/vertex-language/obsidian), its native backend.
+[`obsidian`](https://github.com/vertex-language/obsidian), its native backend.
+Install [rustup](https://rustup.rs), then run the following:
 
 ```bash
 mkdir vertex-src && cd vertex-src
@@ -25,93 +34,104 @@ git clone https://github.com/vertex-language/obsidian
 cd vertex && ./x build
 ```
 
-The compiler is written to `target/debug/vsc`. A program can be a single file:
+`rustup` picks the right Rust toolchain for you, and the compiler is written to
+`target/debug/vsc`.
+
+### Run your first program
+
+Create a file called `hello.vs`:
 
 <img src="docs/assets/snippets/hello.png" alt="hello.vs: package main, with a main function that prints Hello, Vertex!" width="100%">
+
+Then compile and run it:
 
 ```bash
 vsc hello.vs -o hello
 ./hello
 ```
 
-## The language
+## Learn the language
 
-### Values
+A short tour of what `vsc` compiles. The
+[full tour](https://github.com/vertex-language/vertex-language#learn-the-language)
+lives in vertex-language.
+
+### Define values and methods
 
 `let` binds a value for good, and `var` lets it change. A method names its
-receiver, and says whether it reads it (`&Point`) or changes it (`&mut Point`).
+receiver, which says whether it reads it (`&Point`) or changes it
+(`&mut Point`).
 
 <img src="docs/assets/snippets/values.png" alt="A Point struct with a length method on &Point and a scale method on &mut Point, printing 10" width="100%">
 
-### Collections
+### Transform collections
 
-`Vec`, `HashMap` and iterators give you the usual transformations.
+`Vec`, `HashMap` and iterators come with the usual transformations, and
 `vec[…]` builds a vector.
 
 <img src="docs/assets/snippets/collections.png" alt="Counting words in a HashMap, then keeping the ones seen more than once and printing them sorted" width="100%">
 
-### Enums
+### Model data with enums
 
-Enum variants carry data, and `match` checks that every case is handled.
+Enum variants carry data, and `match` checks that you handle every case.
 
 <img src="docs/assets/snippets/enums.png" alt="A Shape enum with Circle and Rect variants, matched to compute an area of 12" width="100%">
 
-### Traits and generics
+### Share behavior with traits
 
 A trait describes behavior, `implement` gives it to a type, and generics work
-over anything that has it.
+over any type that has it.
 
 <img src="docs/assets/snippets/generics.png" alt="A Measure trait implemented for Folder, and a generic largest function, printing 50" width="100%">
 
-### Errors
+### Handle errors
 
 Failures are values. A function returns a `Result`, `?` passes an error up, and
 the caller decides what to do with it.
 
 <img src="docs/assets/snippets/errors.png" alt="A parsePort function returning Result, matched on Ok and Err, with unwrapOr for a fallback of 8080" width="100%">
 
-### Ownership and borrowing
+### Own and borrow memory
 
-Every value has one owner. You can lend it out with any number of shared
-references (`&T`) or one mutable reference (`&mut T`), and the compiler checks
-every borrow. A lifetime like `a` ties a returned reference to its inputs.
+Every value has one owner. You can lend it to any number of readers (`&T`) or
+to one writer (`&mut T`), and the compiler checks every borrow. A lifetime like
+`a` ties a returned reference to its inputs.
 
 <img src="docs/assets/snippets/ownership.png" alt="A string borrowed mutably, then moved, with a longest function whose lifetime a links its inputs to its result" width="100%">
 
-### Function literals
+### Pass functions as values
 
-A function literal is a `func` without a name. It captures what it uses: it
-borrows when it stays local, and owns what it captures when it's stored,
-returned or spawned.
+A function literal is a `func` without a name. It borrows what it uses while it
+stays local, and owns what it captures when it's stored, returned or spawned.
 
 <img src="docs/assets/snippets/closures.png" alt="A triple literal passed to a generic applyTwice, a counter that borrows count, and a map over a vector" width="100%">
 
-### Classes
+### Share objects with classes
 
-A `class` is a shared object. Copying it shares the same object, and its methods
-can change its fields.
+A `class` is a shared object. Copying it shares the same object, and its
+methods can change its fields.
 
 <img src="docs/assets/snippets/classes.png" alt="A Counter class shared between two names, with both adding to the same count of 5" width="100%">
 
-### Threads
+### Run work on threads
 
 Threads share state through `Arc` and `Mutex`. A function literal given to
-`thread.spawn` owns what it captures.
+`thread.spawn` owns what it captures, so the compiler rules out data races.
 
 <img src="docs/assets/snippets/threads.png" alt="Four threads adding to a total inside an Arc of Mutex, printing 100" width="100%">
 
-### Async
+### Write async code
 
 `async func` compiles to a state machine that keeps only what it needs across
 each `.await`. `async func main` runs without any setup.
 
 <img src="docs/assets/snippets/async.png" alt="An async fetchLen function, with two calls run together by task.join" width="100%">
 
-## Standard packages
+## Use the standard library
 
-Packages are imported by path. `import "std/fs"` binds `fs`, and
-`import { HashMap } from "std/collections"` brings in single names.
-`Option`, `Result`, `Vec`, `Box` and the common traits need no import.
+Import packages by path. `import "std/fs"` binds `fs`, and
+`import { HashMap } from "std/collections"` brings in single names. `Option`,
+`Result`, `Vec`, `Box` and the common traits need no import.
 
 | | |
 | :--- | :--- |
@@ -121,14 +141,14 @@ Packages are imported by path. `import "std/fs"` binds `fs`, and
 | Concurrency | `std/thread` · `std/sync` · `std/sync/mpsc` · `std/task` |
 | Networking | `net/http` |
 
-### Files
+### Read and write files
 
 <img src="docs/assets/snippets/files.png" alt="Writing notes.txt with fs.write, reading it back, and printing each numbered line" width="100%">
 
-## Writing packages
+## Organize code into packages
 
-A folder is a package, and every `.vs` file in it belongs to it. Nothing lists
-the files. A program starts at `func main()` in package `main`.
+A folder is a package, and every `.vs` file in it belongs to it, with no list
+of files to keep. A program starts at `func main()` in package `main`.
 
 ```
 geo/
@@ -145,27 +165,30 @@ geo/
 vsc main.vs -o geo
 ```
 
-Names are private to their package unless they're marked `package` (visible
-to the whole library) or `public` (visible to everyone). A library is built
-once and linked into programs that use it:
+Names are private to their package unless you mark them `package` (visible to
+the whole library) or `public` (visible to everyone).
+
+### Build a library
+
+Build a library once, then link it into every program that uses it:
 
 ```bash
 vsc shape/shape.vs --crate-type=lib --crate-name=shape -o libshape.rlib
 vsc main.vs --extern shape=libshape.rlib -o geo
 ```
 
-## C and `unsafe`
+## Call C code
 
-C functions are declared in an `unsafe extern "C"` block, and C's types are
-already in scope. Raw pointers and calls that can't be checked go inside
+Declare C functions in an `unsafe extern "C"` block. C's types are already in
+scope. Raw pointers and calls the compiler can't check go inside
 `unsafe { … }`, and a `safe func` can be called without it.
 
 <img src="docs/assets/snippets/ffi.png" alt="Declaring abs and strlen from libc, then calling abs safely and strlen in an unsafe block" width="100%">
 
-## Tests
+## Write tests
 
-A function marked `@test` is a test. `--test` builds them into a program that
-runs them all.
+Mark a function with `@test` to make it a test. `--test` builds every test into
+a program that runs them all.
 
 <img src="docs/assets/snippets/tests.png" alt="A double function and a doublesNegatives test using assertEq" width="100%">
 
@@ -174,7 +197,7 @@ vsc math.vs --test -o math-tests
 ./math-tests
 ```
 
-## Commands
+## Command-line options
 
 | | |
 | :--- | :--- |
@@ -190,53 +213,59 @@ vsc math.vs --test -o math-tests
 | `-Z run-mir` | Run `main` in the interpreter |
 | `-Z unpretty=ast`, `-Z dump-mir` | Print the parsed source or MIR |
 
-## Targets
+## Supported targets
 
 | | |
 | :--- | :--- |
-| `aarch64-apple-darwin`, `x86_64-apple-darwin` | macOS |
-| `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` | Linux |
-| `aarch64-linux-android` | Android |
-| `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` | Windows |
+| macOS | `aarch64-apple-darwin`, `x86_64-apple-darwin` |
+| Linux | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` |
+| Windows | `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` |
+| Android | `aarch64-linux-android` |
 
 ## How it works
 
-Source is parsed line by line into a syntax tree, names and lifetimes are
-resolved, and the tree is lowered and type-checked. Each body becomes MIR, where
-moves, initialization and borrows are checked and `async` functions become
+`vsc` parses source line by line into a syntax tree, resolves names and
+lifetimes, then lowers and type-checks the tree. Each function body becomes MIR,
+where moves, initialization and borrows are checked and `async` functions become
 state machines. Generic code is specialized, and
 [Obsidian](https://github.com/vertex-language/obsidian) turns the result into
 native code and links the program.
 
-## Testing
+## Contributing
+
+Share bug reports and feature requests through
+[GitHub issues](https://github.com/vertex-language/vertex/issues).
+
+### Run the tests
 
 ```bash
 ./x test
 ./x tidy
 ```
 
-`tests/vertex/` is a ladder of small programs, each run and compared with its
-expected output in `tests/expected/`. `tests/ui/` checks the compiler's
-diagnostics, stage by stage.
+`tests/ui/` checks the compiler's diagnostics, stage by stage. `tests/vertex/`
+is a ladder of small programs, each a translation of a Rust program in
+`tests/rust/`, and each must print what the Rust program prints.
 
-## Documentation
+## Docs
 
-- [Usage guide](src/doc/reference/usage.md)
-- [Grammar](src/doc/reference/grammar.md)
-- [Core library](library/core/src)
+- [**Language tour**](https://github.com/vertex-language/vertex-language): the language, feature by feature
+- [**Usage guide**](src/doc/reference/usage.md): every feature, side by side with Rust
+- [**Grammar**](src/doc/reference/grammar.md): Rust's grammar, with each change marked
+- [**Core library**](library/core/src): the source of the core library
 
 ## Repositories
 
 | | |
 | :--- | :--- |
-| Language | [`vertex-language`](https://github.com/vertex-language/vertex-language) · [`website`](https://github.com/vertex-language/website) · [`vscode-vertex`](https://github.com/vertex-language/vscode-vertex) |
-| Compiler and core library | [`vertex`](https://github.com/vertex-language/vertex) |
-| Code generation | [`obsidian`](https://github.com/vertex-language/obsidian) |
+| [`vertex-language`](https://github.com/vertex-language/vertex-language) | The language: tour, examples and home page |
+| [`vertex`](https://github.com/vertex-language/vertex) | The compiler, `vsc`, and the core library |
+| [`obsidian`](https://github.com/vertex-language/obsidian) | The native backend: code generation and linking |
+| [`vscode-vertex`](https://github.com/vertex-language/vscode-vertex) | Editor support |
+| [`website`](https://github.com/vertex-language/website) | The website |
 
 ## License
 
-Vertex is distributed under the terms of both the MIT license and the Apache
-License (Version 2.0), at your option.
-
-See [LICENSE-APACHE](LICENSE-APACHE), [LICENSE-MIT](LICENSE-MIT), and
-[COPYRIGHT](COPYRIGHT) for details.
+Vertex is dual-licensed under the MIT license and the Apache License
+(Version 2.0), at your option. See [LICENSE-APACHE](LICENSE-APACHE),
+[LICENSE-MIT](LICENSE-MIT) and [COPYRIGHT](COPYRIGHT) for details.
