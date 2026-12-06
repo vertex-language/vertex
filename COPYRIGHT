@@ -1,0 +1,28 @@
+Short version for non-lawyers:
+
+The Vertex project is dual-licensed under Apache 2.0 and MIT terms.
+
+It is Copyright (c) The Vertex Programming Language Contributors.
+
+Longer version:
+
+Copyrights in the Vertex project are retained by their contributors. No
+copyright assignment is required to contribute to the Vertex project.
+
+Some files include explicit copyright notices and/or license notices.
+For full authorship information, see the version control history.
+
+Except as otherwise noted, Vertex is licensed under the Apache License, Version
+2.0 <LICENSE-APACHE> or <http://www.apache.org/licenses/LICENSE-2.0> or the MIT
+license <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
+
+Third-party material:
+
+* The grammar in src/doc/reference/grammar.md and
+  src/doc/reference/rust_grammar.md is derived from The Rust Reference
+  <https://github.com/rust-lang/reference>, Copyright (c) The Rust Project
+  Contributors, dual-licensed under Apache 2.0 and MIT terms.
+
+* vsc's compiler is written from scratch. Its crate structure and naming
+  follow rustc <https://github.com/rust-lang/rust> so that the rustc-dev-guide
+  can be read as a map of vsc; no rustc source code is copied.
