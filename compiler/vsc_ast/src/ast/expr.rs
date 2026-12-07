@@ -306,7 +306,8 @@ pub enum BuiltinKind {
     Todo(Option<P<FormatArgs>>),
     Unreachable(Option<P<FormatArgs>>),
     Assert { cond: P<Expr>, msg: Option<P<FormatArgs>> },
-    AssertEq { left: P<Expr>, right: P<Expr>, msg: Option<P<FormatArgs>> },
+    /// `assertEq`, or `assertNe` when `ne`.
+    AssertEq { left: P<Expr>, right: P<Expr>, msg: Option<P<FormatArgs>>, ne: bool },
 }
 
 impl BuiltinKind {
@@ -321,7 +322,8 @@ impl BuiltinKind {
             BuiltinKind::Todo(_) => "todo",
             BuiltinKind::Unreachable(_) => "unreachable",
             BuiltinKind::Assert { .. } => "assert",
-            BuiltinKind::AssertEq { .. } => "assertEq",
+            BuiltinKind::AssertEq { ne: false, .. } => "assertEq",
+            BuiltinKind::AssertEq { ne: true, .. } => "assertNe",
         }
     }
 }
@@ -374,6 +376,8 @@ pub enum FormatTrait {
     LowerHex,
     /// `{:X}`
     UpperHex,
+    /// `{:T}`: Vertex type name (and `Arc`/`Rc` handle for classes).
+    TypeName,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

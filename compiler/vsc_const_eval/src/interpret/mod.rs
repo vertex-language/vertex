@@ -124,7 +124,63 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
     }
 
     pub fn panic<T>(&self, msg: impl Into<String>) -> InterpResult<T> {
-        Err(InterpError::Panic(msg.into(), self.span()))
+        Err(InterpError::Panic(msg.into(), self.caller_span()))
+    }
+
+    /// Where `frame` is: its statement, or its terminator (a call's
+    /// `fn_span`, from a method's name on, as Rust reports).
+    fn frame_span(f: &Frame<'tcx>) -> Span {
+        let data = &f.body.basic_blocks[f.block];
+        match data.statements.get(f.stmt) {
+            Some(s) => s.span,
+            None => match data.terminator.as_ref() {
+                Some(Terminator { kind: TerminatorKind::Call { fn_span, .. }, .. }) => *fn_span,
+                Some(t) => t.span,
+                None => f.body.span,
+            },
+        }
+    }
+
+    /// The location a panic here reports: the current place, or, inside
+    /// `@trackCaller` functions, the call that led into the outermost of
+    /// them (Rust's `Location::caller`).
+    pub fn caller_span(&self) -> Span {
+        let mut i = self.stack.len();
+        while i > 0 {
+            let f = &self.stack[i - 1];
+            if i > 1 && ty::InstanceKind::Item(f.body.source).requires_caller_location(self.tcx) {
+                // Called by name, the location is the caller's; called
+                // through a `func` value or function pointer, the function's
+                // own definition (Rust's `ReifyShim`).
+                let caller = &self.stack[i - 2];
+                let direct = matches!(
+                    caller.body.basic_blocks[caller.block].terminator.as_ref().map(|t| &t.kind),
+                    Some(TerminatorKind::Call { func: Operand::Constant(c), .. }) if matches!(c.ty.kind(), TyKind::FnDef(..))
+                );
+                if !direct {
+                    return self.tcx.fn_def_span(f.body.source);
+                }
+                i -= 1;
+                continue;
+            }
+            return Self::frame_span(f);
+        }
+        vsc_span::DUMMY_SP
+    }
+
+    /// A `&static Location` for `span`, as `Location.caller()` returns.
+    pub fn caller_location_value(&mut self, span: Span) -> Value<'tcx> {
+        let (file, line, col) = self.location_parts(span);
+        let bytes = file.bytes().map(|b| Value::Int(Int::new(b as i128, 8, false))).collect::<Vec<_>>();
+        let len = bytes.len();
+        let file_alloc = self.allocate(Value::Array(bytes));
+        let file = Value::SlicePtr { array: Pointer { alloc: file_alloc, path: Vec::new() }, start: 0, len };
+        let loc = Value::Adt {
+            variant: 0,
+            fields: vec![file, Value::Int(Int::new(line as i128, 32, false)), Value::Int(Int::new(col as i128, 32, false))],
+        };
+        let alloc = self.allocate(loc);
+        Value::Ptr(Pointer { alloc, path: Vec::new() })
     }
 
     fn navigate<'v>(v: &'v Value<'tcx>, path: &[usize]) -> Option<&'v Value<'tcx>> {
@@ -183,8 +239,12 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
     /// The location a pointer value points to.
     pub fn deref_value(&self, v: &Value<'tcx>) -> InterpResult<Location> {
         match v {
-            Value::Ptr(p) => Ok(Location { alloc: p.alloc, path: p.path.clone(), slice: None }),
-            Value::SlicePtr { array, start, len } => Ok(Location { alloc: array.alloc, path: array.path.clone(), slice: Some((*start, *len)) }),
+            Value::Ptr(p) | Value::DynPtr { ptr: p, .. } => {
+                Ok(Location { alloc: p.alloc, path: p.path.clone(), slice: None })
+            }
+            Value::SlicePtr { array, start, len } => {
+                Ok(Location { alloc: array.alloc, path: array.path.clone(), slice: Some((*start, *len)) })
+            }
             Value::Class(a) => Ok(Location::of(*a)),
             Value::Uninit => self.ub("dereferencing an uninitialized pointer"),
             _ => self.ub("dereferencing a value that isn't a pointer"),
@@ -281,16 +341,29 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
     // -----------------------------------------------------------------------
 
     pub fn eval_place(&mut self, p: &Place<'tcx>) -> InterpResult<Location> {
+        Ok(self.eval_place_with_dyn(p)?.0)
+    }
+
+    pub fn eval_place_with_dyn(&mut self, p: &Place<'tcx>) -> InterpResult<(Location, Option<Ty<'tcx>>)> {
         let mut loc = Location::of(self.frame().locals[p.local.index()]);
+        let mut dyn_ty = None;
         for elem in &p.projection {
             match *elem {
                 PlaceElem::Deref => {
                     let ptr = self.read(&loc)?;
+                    dyn_ty = match &ptr {
+                        Value::DynPtr { concrete_ty, .. } => Some(*concrete_ty),
+                        _ => None,
+                    };
                     loc = self.deref_value(&ptr)?;
                 }
-                PlaceElem::Field(i, _) => loc.path.push(i),
+                PlaceElem::Field(i, _) => {
+                    dyn_ty = None;
+                    loc.path.push(i);
+                }
                 PlaceElem::Downcast(_) => {}
                 PlaceElem::Index(l) => {
+                    dyn_ty = None;
                     let idx = self.read(&Location::of(self.frame().locals[l.index()]))?;
                     let i = self.as_usize(&idx)?;
                     match loc.slice.take() {
@@ -304,6 +377,7 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                     }
                 }
                 PlaceElem::ConstantIndex { offset, from_end, .. } => {
+                    dyn_ty = None;
                     let (start, len) = match loc.slice.take() {
                         Some(s) => s,
                         None => (0, self.array_len(&loc)?),
@@ -312,6 +386,7 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                     loc.path.push(start + i);
                 }
                 PlaceElem::Subslice { from, to, from_end } => {
+                    dyn_ty = None;
                     let (start, len) = match loc.slice {
                         Some(s) => s,
                         None => (0, self.array_len(&loc)?),
@@ -322,7 +397,7 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                 }
             }
         }
-        Ok(loc)
+        Ok((loc, dyn_ty))
     }
 
     fn array_len(&self, loc: &Location) -> InterpResult<usize> {
@@ -465,8 +540,15 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                 Ok(Value::Array(vec![v; n]))
             }
             Rvalue::Ref(_, p) | Rvalue::RawPtr(_, p) => {
-                let loc = self.eval_place(p)?;
-                Ok(self.pointer_to(loc))
+                let (loc, dyn_ty) = self.eval_place_with_dyn(p)?;
+                if let Some(concrete_ty) = dyn_ty {
+                    Ok(Value::DynPtr {
+                        ptr: Pointer { alloc: loc.alloc, path: loc.path },
+                        concrete_ty,
+                    })
+                } else {
+                    Ok(self.pointer_to(loc))
+                }
             }
             Rvalue::Len(p) => {
                 let loc = self.eval_place(p)?;
@@ -477,9 +559,13 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                 Ok(self.usize(n))
             }
             Rvalue::Cast(kind, o, ty) => {
+                let src_ty = match o {
+                    Operand::Copy(p) | Operand::Move(p) => self.place_ty(p),
+                    Operand::Constant(c) => self.monomorphize(c.ty),
+                };
                 let v = self.eval_operand(o)?;
                 let ty = self.monomorphize(*ty);
-                self.cast(*kind, v, ty)
+                self.cast(*kind, v, src_ty, ty)
             }
             Rvalue::BinaryOp(op, b) => {
                 let l = self.eval_operand(&b.0)?;
@@ -693,7 +779,18 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
     fn call(&mut self, f: Value<'tcx>, vals: Vec<Value<'tcx>>, dest: Location, target: Option<BasicBlock>) -> InterpResult<()> {
         let tcx = self.tcx;
         match f {
-            Value::FnDef(def, args) => {
+            Value::FnDef(def, mut args) => {
+                let mut vals = vals;
+                // Dynamic dispatch for trait methods called on `dyn Trait`.
+                if let Some(ty::GenericArg::Type(self_ty)) = args.first()
+                    && matches!(self_ty.kind(), TyKind::Dynamic(..))
+                    && let Some(Value::DynPtr { ptr, concrete_ty }) = vals.first().cloned()
+                {
+                    vals[0] = Value::Ptr(ptr);
+                    let mut new_args = args.to_vec();
+                    new_args[0] = ty::GenericArg::Type(concrete_ty);
+                    args = tcx.mk_args(&new_args);
+                }
                 let (def, args) = self.resolve(def, args);
                 // The function traits' methods for what they're built in
                 // for: call the value with the tuple's elements.
@@ -796,14 +893,18 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
 
     /// Where a span is, as Rust prints it in a panic: `file:line:column`.
     pub fn location_str(&self, span: Span) -> String {
+        let (file, line, col) = self.location_parts(span);
+        let mut s = String::new();
+        let _ = write!(s, "{file}:{line}:{col}");
+        s
+    }
+
+    /// The file, line and column (both from 1) that `span` starts at.
+    fn location_parts(&self, span: Span) -> (String, usize, usize) {
         let sm = &self.tcx.sess.source_map;
         match (sm.lookup_source_file(span.lo()), sm.lookup_char_pos(span.lo())) {
-            (Some(f), Some(loc)) => {
-                let mut s = String::new();
-                let _ = write!(s, "{}:{}:{}", f.name, loc.line, loc.col + 1);
-                s
-            }
-            _ => "<unknown>".to_string(),
+            (Some(f), Some(loc)) => (f.name.to_string(), loc.line, loc.col + 1),
+            _ => ("<unknown>".to_string(), 0, 0),
         }
     }
 }
@@ -835,7 +936,9 @@ pub fn run_main_with_limit(tcx: TyCtxt<'_>, out: &mut dyn Output, step_limit: u6
         Ok(_) => RunResult::Exited,
         Err(InterpError::Panic(msg, span)) => {
             let loc = interp.location_str(span);
-            interp.out.stderr(&format!("thread 'main' panicked at {loc}:\n{msg}\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"));
+            // What std's panic handler prints (Vertex has no backtraces, so
+            // no note about them).
+            interp.out.stderr(&format!("thread 'main' panicked at {loc}:\n{msg}\n"));
             RunResult::Panicked
         }
         Err(InterpError::Ub(msg, span)) => {

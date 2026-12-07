@@ -280,7 +280,9 @@ name = "vsc_builtin_macros"
 version = "0.1.0"
 dependencies = [
  "vsc_ast",
+ "vsc_ast_pretty",
  "vsc_errors",
+ "vsc_lexer",
  "vsc_parse",
  "vsc_parse_format",
  "vsc_session",

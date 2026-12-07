@@ -67,7 +67,7 @@ pub fn codegen_const<'tcx>(
             ConstKind::Unevaluated(def_id, args) => {
                 eval_const_item_to_operand(cx, def_id, args, layout)
             }
-            ConstKind::Param(_) | ConstKind::Error => OperandRef {
+            ConstKind::Param(_) | ConstKind::Infer(_) | ConstKind::Error => OperandRef {
                 val: undef_operand_value(cx, layout),
                 layout,
             },

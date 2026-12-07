@@ -810,7 +810,7 @@ pub fn walk_builtin<'a, V: Visitor<'a>>(v: &mut V, b: &'a BuiltinCall) {
             v.visit_expr(cond);
             fmt(v, msg);
         }
-        BuiltinKind::AssertEq { left, right, msg } => {
+        BuiltinKind::AssertEq { left, right, msg, .. } => {
             v.visit_expr(left);
             v.visit_expr(right);
             fmt(v, msg);

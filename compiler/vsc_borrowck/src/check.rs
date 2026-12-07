@@ -121,15 +121,11 @@ impl<'mir, 'tcx> BorrowckCtxt<'mir, 'tcx> {
                 continue;
             }
             let b = &self.borrow_set.borrows[b_idx];
-            // Two-phase mutable borrow only conflicts with shared accesses once
-            // its call site is reached.
-            if is_shared_access
-                && let Some(call_loc) = b.two_phase_call
-                && loc != call_loc
-                && b.reserve_location.block == call_loc.block
-                && loc.block == call_loc.block
-                && loc.statement_index < call_loc.statement_index
-            {
+            // Two-phase mutable borrow is a single-use non-escaping `Temp` passed
+            // directly to `call_loc`, so while it is active and live before
+            // activation at `call_loc` (including while evaluating sibling call
+            // arguments across basic blocks), shared accesses do not conflict.
+            if is_shared_access && b.two_phase_call.is_some() {
                 continue;
             }
             if holders_live(&self.borrow_set.holders[b_idx], &live_set, self.body) {
@@ -162,6 +158,10 @@ impl<'mir, 'tcx> BorrowckCtxt<'mir, 'tcx> {
                 for arg in args {
                     self.check_operand(loc, arg, term.span);
                 }
+                // Activate any two-phase mutable borrows consumed by this call:
+                // check that no other active borrow (e.g. a shared borrow created
+                // during argument evaluation that outlives the call) conflicts.
+                self.check_two_phase_activations(loc);
                 self.check_assign_lhs(loc, destination, term.span);
             }
             TerminatorKind::SwitchInt { discr, .. } | TerminatorKind::Assert { cond: discr, .. } => {
@@ -178,6 +178,54 @@ impl<'mir, 'tcx> BorrowckCtxt<'mir, 'tcx> {
             | TerminatorKind::InlineAsm { .. }
             | TerminatorKind::Goto { .. }
             | TerminatorKind::Unreachable => {}
+        }
+    }
+
+    fn check_two_phase_activations(&mut self, call_loc: Location) {
+        let activating: Vec<BorrowIndex> = self
+            .borrow_set
+            .borrows
+            .indices()
+            .filter(|&b_idx| self.borrow_set.borrows[b_idx].two_phase_call == Some(call_loc))
+            .collect();
+        if activating.is_empty() {
+            return;
+        }
+        let active = self.active_borrows_at(call_loc, false);
+        for act_idx in activating {
+            let act = &self.borrow_set.borrows[act_idx];
+            let act_place = act.borrowed_place.clone();
+            let act_span = act.span;
+            for &other_idx in &active {
+                if other_idx == act_idx {
+                    continue;
+                }
+                let other = &self.borrow_set.borrows[other_idx];
+                if places_conflict(self.tcx, self.body, &other.borrowed_place, &act_place) {
+                    let name = self.place_name(&act_place);
+                    let code = if other.kind == BorrowKind::Mut { 499 } else { 502 };
+                    if !self.reported.insert((code, act_span.lo().0)) {
+                        break;
+                    }
+                    let msg = if other.kind == BorrowKind::Mut {
+                        format!("cannot borrow `{name}` as mutable more than once at a time")
+                    } else {
+                        format!("cannot borrow `{name}` as mutable because it is also borrowed as immutable")
+                    };
+                    let mut diag = self.tcx.dcx().struct_span_err(act_span, msg);
+                    diag.code(ErrCode(code));
+                    diag.span_label(
+                        other.span,
+                        if other.kind == BorrowKind::Mut {
+                            "first mutable borrow occurs here"
+                        } else {
+                            "immutable borrow occurs here"
+                        },
+                    );
+                    diag.emit();
+                    break;
+                }
+            }
         }
     }
 
@@ -490,6 +538,27 @@ impl<'mir, 'tcx> BorrowckCtxt<'mir, 'tcx> {
                     format!("cannot assign to `*{name}`, which is behind a `&` reference")
                 };
                 self.emit_code(span, code, action, None);
+            } else if let TyKind::Adt(adt, args) = *ptr_ty.kind()
+                && self.tcx.is_lang_item(adt.did(), LangItem::Class)
+                && args.len() == 1
+                && let TyKind::Adt(inner_adt, _) = *args[0].expect_ty().kind()
+                && let Some(PlaceElem::Field(field_idx, _)) = place.projection.get(last_deref + 1)
+                && let Some(field) = inner_adt.non_enum_variant().fields.get(*field_idx)
+                && !field.is_var
+            {
+                let class_name = self.tcx.item_name(inner_adt.did());
+                let field_name = field.name;
+                let action = if verb == "borrow" {
+                    format!("cannot mutably borrow immutable class field `{class_name}.{field_name}`")
+                } else {
+                    format!("cannot assign to immutable class field `{class_name}.{field_name}`")
+                };
+                self.emit_code(
+                    span,
+                    code,
+                    action,
+                    Some("declare the field with `var` to allow changing it through shared references".to_string()),
+                );
             }
         }
     }

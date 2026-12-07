@@ -90,7 +90,7 @@ pub fn super_fold_const<'tcx, F: TypeFolder<'tcx>>(f: &mut F, c: Const<'tcx>) ->
             let t = f.fold_ty(t);
             f.tcx().mk_const(ConstKind::Value(t, v))
         }
-        ConstKind::Param(_) | ConstKind::Error => c,
+        ConstKind::Param(_) | ConstKind::Infer(_) | ConstKind::Error => c,
     }
 }
 

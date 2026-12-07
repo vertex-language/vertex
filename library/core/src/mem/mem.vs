@@ -7,6 +7,8 @@ import { Deref, DerefMut } from "core/ops"
 import {
     sizeOf as intrinsicSizeOf,
     alignOf as intrinsicAlignOf,
+    sizeOfVal as intrinsicSizeOfVal,
+    alignOfVal as intrinsicAlignOfVal,
     needsDrop as intrinsicNeedsDrop,
     transmute as intrinsicTransmute
 } from "core/intrinsics"
@@ -49,6 +51,16 @@ public func sizeOf<T>() -> uint {
 /// Returns the ABI-required minimum alignment of a type in bytes.
 public func alignOf<T>() -> uint {
     intrinsicAlignOf<T>()
+}
+
+/// Returns the size of the pointed-to value in bytes (supports `dyn Trait` and slices).
+public func sizeOfVal<T>(val: &T) -> uint {
+    intrinsicSizeOfVal(val)
+}
+
+/// Returns the ABI-required minimum alignment of the pointed-to value in bytes.
+public func alignOfVal<T>(val: &T) -> uint {
+    intrinsicAlignOfVal(val)
 }
 
 /// Returns `true` if dropping values of type `T` matters.

@@ -31,6 +31,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         for &arm in arms {
             let arm = &self.thir.arms[arm];
             let next = self.new_block();
+            let arm_start = self.locals.len();
             let mut binds = Vec::new();
             let mut ok = self.test_pattern(cur, place.clone(), &arm.pattern, next, &mut binds);
             self.emit_bindings(ok, binds);
@@ -40,6 +41,17 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 ok = yes;
             }
             let end = self.expr_into_dest(dest.clone(), ok, arm.body);
+            for idx in (arm_start..self.locals.len()).rev() {
+                let local = vsc_index::Idx::new(idx);
+                let ty = self.locals[local].ty;
+                if (!super::expr::is_copy(ty) || super::expr::is_class_handle(self.tcx, ty))
+                    && self.emitted_storage_dead.insert(local)
+                {
+                    self.blocks[end]
+                        .statements
+                        .push(Statement { span, kind: StatementKind::StorageDead(local) });
+                }
+            }
             self.goto(end, join, span);
             cur = next;
         }

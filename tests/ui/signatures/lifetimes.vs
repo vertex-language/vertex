@@ -3,7 +3,7 @@
 // Exception 13: lifetimes are regions. Elided input references each get a
 // region, and an elided output follows Rust's elision rules.
 
-package main
+@noCore package main
 
 @lang("String")
 struct String { len: uint }

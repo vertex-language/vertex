@@ -24,9 +24,13 @@ struct Collector<'tcx> {
     spans: vsc_data_structures::FxHashMap<LangItem, Span>,
 }
 
-/// The name in `@lang(name)` or `@lang("name")`.
+/// The name in `@lang(name)` or `@lang("name")`. `@panicHandler` is the
+/// `panicImpl` lang item, as Rust's `#[panic_handler]` is `panic_impl`.
 fn lang_attr(a: &Attribute) -> Option<(String, Span)> {
     let AttrKind::Normal(n) = &a.kind else { return None };
+    if a.name()?.as_str() == "panicHandler" {
+        return Some(("panicImpl".to_string(), a.span));
+    }
     if a.name()?.as_str() != "lang" {
         return None;
     }

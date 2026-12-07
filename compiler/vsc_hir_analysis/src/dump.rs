@@ -10,6 +10,9 @@ use vsc_span::def_id::DefId;
 pub fn dump_signatures(tcx: TyCtxt<'_>) -> String {
     let mut out = String::new();
     for (local, info) in tcx.defs.iter_enumerated() {
+        if !tcx.is_local_crate_def(local) {
+            continue;
+        }
         let def = local.to_def_id();
         let path = || tcx.def_path_str(def);
         let line = match info.kind {

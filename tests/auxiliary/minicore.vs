@@ -2,7 +2,10 @@
 // tests/auxiliary/minicore.rs). A test with `//@ add-core-stubs` gets this
 // file in its package. Functions marked `@intrinsic` are carried out by the
 // MIR interpreter; their bodies are stubs. The rest is ordinary code.
+// `@noCore` keeps the real core library out, as rustc's minicore tests use
+// `#![no_core]`.
 
+@noCore
 package main
 
 @lang("String")

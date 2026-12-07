@@ -10,7 +10,10 @@ import {
     copyNonoverlapping as intrinsicCopyNonoverlapping,
     writeBytes as intrinsicWriteBytes,
     volatileLoad,
-    volatileStore
+    volatileStore,
+    readViaCopy,
+    writeViaMove,
+    sizeOf
 } from "core/intrinsics"
 
 /// Creates a null raw pointer.
@@ -29,13 +32,13 @@ public unsafe func dropInPlace<T>(_toDrop: *mut T) {}
 
 /// Reads the value from `src` without moving it.
 public unsafe func read<T>(src: *const T) -> T {
-    unsafe { volatileLoad(src) }
+    unsafe { readViaCopy(src) }
 }
 
 /// Overwrites a memory location with the given value without reading or
 /// dropping the old value.
 public unsafe func write<T>(dst: *mut T, src: T) {
-    unsafe { volatileStore(dst, src) }
+    unsafe { writeViaMove(dst, src) }
 }
 
 /// Performs a volatile read of the value from `src` without moving it.
@@ -117,5 +120,60 @@ implement<T> NonNull<T> {
 
     public unsafe func asMut<a>(&mut self) -> &a mut T {
         unsafe { &mut *self.pointer }
+    }
+}
+
+// Methods on raw pointers (Rust's `impl<T> *const T` and `*mut T`).
+
+implement<T> *const T {
+    /// Returns `true` if the pointer is null.
+    @intrinsic("ptr_is_null")
+    public func isNull(self) -> bool {
+        self as uint == 0
+    }
+
+    /// The pointer `count` elements after this one.
+    @intrinsic("ptr_add")
+    public unsafe func add(self, count: uint) -> *const T {
+        (self as uint + count * sizeOf<T>()) as *const T
+    }
+
+    /// Casts to a pointer of another type.
+    public func cast<U>(self) -> *const U {
+        self as *const U
+    }
+
+    /// Reads the value without moving it.
+    public unsafe func read(self) -> T {
+        unsafe { read(self) }
+    }
+}
+
+implement<T> *mut T {
+    /// Returns `true` if the pointer is null.
+    @intrinsic("ptr_is_null")
+    public func isNull(self) -> bool {
+        self as uint == 0
+    }
+
+    /// The pointer `count` elements after this one.
+    @intrinsic("ptr_add")
+    public unsafe func add(self, count: uint) -> *mut T {
+        (self as uint + count * sizeOf<T>()) as *mut T
+    }
+
+    /// Casts to a pointer of another type.
+    public func cast<U>(self) -> *mut U {
+        self as *mut U
+    }
+
+    /// Reads the value without moving it.
+    public unsafe func read(self) -> T {
+        unsafe { read(self as *const T) }
+    }
+
+    /// Overwrites the value without reading or dropping the old one.
+    public unsafe func write(self, value: T) {
+        unsafe { write(self, value) }
     }
 }

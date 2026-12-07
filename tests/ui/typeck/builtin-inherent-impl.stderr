@@ -1,0 +1,24 @@
+error[E0390]: cannot define inherent methods for `int32`
+ --> $DIR/builtin-inherent-impl.vs:5:1
+  |
+5 | implement int32 { //~ ERROR cannot define inherent methods for `int32`
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+6 |     func double(self) -> int32 { self * 2 }
+7 | }
+  | ^ not a struct, enum, union or class of this crate
+  |
+  = help: define a trait with the methods and implement it for the type
+
+error[E0390]: cannot define inherent methods for `&a string`
+  --> $DIR/builtin-inherent-impl.vs:9:1
+   |
+ 9 | implement<a> &a string { //~ ERROR cannot define inherent methods for `&a string`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+10 |     func shout(self) {}
+11 | }
+   | ^ not a struct, enum, union or class of this crate
+   |
+   = help: define a trait with the methods and implement it for the type
+
+error: aborting due to 2 previous errors
+

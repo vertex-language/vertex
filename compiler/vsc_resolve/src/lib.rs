@@ -120,6 +120,9 @@ pub(crate) struct Resolver<'a> {
     extern_crates: FxHashMap<Symbol, LocalDefId>,
     /// Crates already reported as missing, to report each once.
     missing_crates: FxHashSet<Symbol>,
+    /// The standard library's `prelude` package, whose names every file can
+    /// use without an import.
+    prelude: Option<LocalDefId>,
 }
 
 impl<'a> Resolver<'a> {
@@ -140,6 +143,7 @@ impl<'a> Resolver<'a> {
             flat_receiver_params: FxHashMap::default(),
             extern_crates: FxHashMap::default(),
             missing_crates: FxHashSet::default(),
+            prelude: None,
         }
     }
 
@@ -193,6 +197,7 @@ pub fn resolve_crate(psess: &ParseSess, krate: &Crate) -> ResolverOutputs {
     def_collector::collect_definitions(&mut r, krate);
     build_reduced_graph::build(&mut r, krate);
     imports::resolve_imports(&mut r, krate);
+    r.prelude = r.find_prelude();
     late::resolve_bodies(&mut r, krate);
     debug_assert_eq!(r.defs[CRATE_DEF_ID].kind, DefKind::Mod);
     ResolverOutputs {

@@ -54,6 +54,7 @@ implement<T> Option<T> {
         }
     }
 
+    @trackCaller
     public func expect(self, msg: &string) -> T {
         match self {
             Option.Some(x) => x
@@ -61,6 +62,7 @@ implement<T> Option<T> {
         }
     }
 
+    @trackCaller
     public func unwrap(self) -> T {
         match self {
             Option.Some(x) => x

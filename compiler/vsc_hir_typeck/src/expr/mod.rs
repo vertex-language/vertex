@@ -105,7 +105,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             hir::ExprKind::Cast(x, t) => {
                 let to = self.lower_ty(t);
                 let from = self.check_expr(x);
-                self.deferred_casts.borrow_mut().push((e.span, from, to));
+                self.deferred_casts.borrow_mut().push((x.hir_id, e.span, from, to));
                 to
             }
             hir::ExprKind::DropTemps(x) => self.check_expr_with_expectation(x, expected),

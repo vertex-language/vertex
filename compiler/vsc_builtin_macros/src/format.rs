@@ -33,8 +33,27 @@ pub fn parse_format_args(psess: &ParseSess, call_span: Span, args: Vec<P<Expr>>)
         LitKind::StrRaw(n) => lit_span.lo().0 + 2 + n as u32,
         _ => lit_span.lo().0 + 1,
     };
+    // As in Rust, the format string is parsed after its escapes are
+    // processed (`"\n"` is a newline, `"\u{7B}"` a literal `{`); `map` takes
+    // each byte of the processed text back to the source for spans.
+    let raw = lit.symbol.as_str();
+    let (text, map): (String, Vec<usize>) = if matches!(lit.kind, LitKind::Str) && raw.contains('\\') {
+        let mut text = String::new();
+        let mut map = Vec::new();
+        vsc_lexer::unescape::unescape_unicode(raw, vsc_lexer::unescape::Mode::Str, &mut |range, res| {
+            if let Ok(c) = res {
+                map.extend(std::iter::repeat_n(range.start, c.len_utf8()));
+                text.push(c);
+            }
+        });
+        map.push(raw.len());
+        (text, map)
+    } else {
+        (raw.to_string(), (0..=raw.len()).collect())
+    };
     let inner = |range: std::ops::Range<usize>| {
-        Span::new(BytePos(content_start + range.start as u32), BytePos(content_start + range.end as u32))
+        let at = |i: usize| BytePos(content_start + map[i.min(map.len() - 1)] as u32);
+        Span::new(at(range.start), at(range.end))
     };
 
     // Explicit arguments: positional, then named.
@@ -76,8 +95,7 @@ pub fn parse_format_args(psess: &ParseSess, call_span: Span, args: Vec<P<Expr>>)
     }
     let explicit = arguments.len();
 
-    let text = lit.symbol.as_str();
-    let pieces = match fmt::parse(text) {
+    let pieces = match fmt::parse(&text) {
         Ok(p) => p,
         Err(e) => {
             let mut err = dcx
@@ -174,6 +192,7 @@ pub fn parse_format_args(psess: &ParseSess, call_span: Span, args: Vec<P<Expr>>)
                     "b" => FormatTrait::Binary,
                     "x" => FormatTrait::LowerHex,
                     "X" => FormatTrait::UpperHex,
+                    "T" => FormatTrait::TypeName,
                     other => {
                         let ty_span = a.format.ty_span.clone().map(inner).unwrap_or(span);
                         dcx.struct_span_err(ty_span, format!("unknown format trait `{other}`"))

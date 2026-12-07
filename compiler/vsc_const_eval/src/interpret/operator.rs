@@ -116,7 +116,7 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
         }
     }
 
-    pub fn cast(&self, kind: CastKind, v: Value<'tcx>, to: Ty<'tcx>) -> InterpResult<Value<'tcx>> {
+    pub fn cast(&self, kind: CastKind, v: Value<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> InterpResult<Value<'tcx>> {
         match kind {
             CastKind::IntToInt => {
                 let x: i128 = match v {
@@ -171,14 +171,41 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                     _ => Value::F64(f),
                 })
             }
-            CastKind::PtrToPtr => Ok(v),
-            CastKind::PointerCoercion(PointerCoercion::Unsize) => match v {
-                Value::Ptr(p) => {
-                    let len = self.array_len(&Location { alloc: p.alloc, path: p.path.clone(), slice: None })?;
-                    Ok(Value::SlicePtr { array: p, start: 0, len })
-                }
+            CastKind::PtrToPtr => match v {
+                Value::DynPtr { ptr, concrete_ty } => match *to.kind() {
+                    TyKind::RawPtr(inner, _) | TyKind::Ref(_, inner, _)
+                        if !matches!(inner.kind(), TyKind::Dynamic(..)) =>
+                    {
+                        Ok(Value::Ptr(ptr))
+                    }
+                    _ => Ok(Value::DynPtr { ptr, concrete_ty }),
+                },
                 other => Ok(other),
             },
+            CastKind::PointerCoercion(PointerCoercion::Unsize) => {
+                if let Some((concrete_ty, dst_pointee)) =
+                    vsc_middle::ty::unwrap_unsizing_types(self.tcx, from, to)
+                    && matches!(dst_pointee.kind(), TyKind::Dynamic(..))
+                {
+                    return match v {
+                        Value::Ptr(ptr) => Ok(Value::DynPtr { ptr, concrete_ty }),
+                        Value::Adt { variant, mut fields } if !fields.is_empty() => {
+                            if let Value::Ptr(ptr) = fields[0].clone() {
+                                fields[0] = Value::DynPtr { ptr, concrete_ty };
+                            }
+                            Ok(Value::Adt { variant, fields })
+                        }
+                        other => Ok(other),
+                    };
+                }
+                match v {
+                    Value::Ptr(p) => {
+                        let len = self.array_len(&Location { alloc: p.alloc, path: p.path.clone(), slice: None })?;
+                        Ok(Value::SlicePtr { array: p, start: 0, len })
+                    }
+                    other => Ok(other),
+                }
+            }
             CastKind::PointerCoercion(PointerCoercion::ReifyFnPointer) => Ok(v),
             CastKind::PointerCoercion(PointerCoercion::ToFunc) => Ok(Value::Func(Box::new(v))),
             CastKind::PointerExposeProvenance | CastKind::PointerWithExposedProvenance => {

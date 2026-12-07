@@ -1,0 +1,20 @@
+error[E0432]: unresolved import `Nope`
+ --> $DIR/prelude-errors.vs:6:10
+  |
+6 | import { Nope } from "option/Option" //~ ERROR unresolved import `Nope`
+  |          ^^^^ no `Nope` in `Option`
+
+error[E0432]: unresolved import `option/Option/Some`
+ --> $DIR/prelude-errors.vs:7:22
+  |
+7 | import { Some } from "option/Option/Some" //~ ERROR unresolved import `option/Option/Some`
+  |                      ^^^^^^^^^^^^^^^^^^^^ `Option` is an enum: an import path can only end in one
+
+error[E0432]: unresolved import `ops/Range`
+ --> $DIR/prelude-errors.vs:8:23
+  |
+8 | import { start } from "ops/Range" //~ ERROR unresolved import `ops/Range`
+  |                       ^^^^^^^^^^^ `Range` is a struct in `ops`, not a package
+
+error: aborting due to 3 previous errors
+

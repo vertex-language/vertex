@@ -247,6 +247,13 @@ impl<'tcx> TyCtxt<'tcx> {
         &self.gcx.sess.dcx
     }
 
+    /// `&static Location`: the hidden argument of `@trackCaller` functions
+    /// and what `Location.caller()` returns (Rust's `caller_location_ty`).
+    pub fn caller_location_ty(self) -> Option<Ty<'tcx>> {
+        let def = self.lang_items().get(vsc_hir::LangItem::PanicLocation)?;
+        Some(self.mk_ref(self.regions.re_static, self.type_of(def), crate::ty::Mutability::Not))
+    }
+
     pub fn overflow_checks(self) -> bool {
         self.gcx.options.cg.overflow_checks()
     }
@@ -352,6 +359,43 @@ impl<'tcx> TyCtxt<'tcx> {
 
     pub fn def_span(self, def: DefId) -> Span {
         self.info(def).span
+    }
+
+    /// A function's signature, without its attributes (what Rust's
+    /// `def_span` gives a function); other definitions' spans as they are.
+    pub fn fn_def_span(self, def: DefId) -> Span {
+        use crate::hir::map::Node;
+        match def.as_local().and_then(|l| self.hir_node(l)) {
+            Some(Node::Item(vsc_hir::Item { kind: vsc_hir::ItemKind::Fn { sig, .. }, .. })) => sig.span,
+            Some(Node::AssocItem(vsc_hir::AssocItem { kind: vsc_hir::AssocItemKind::Fn(sig, _), .. })) => sig.span,
+            _ => self.def_span(def),
+        }
+    }
+
+    /// Whether `def` belongs to the crate being compiled, not to an extern
+    /// crate (such as `core`) compiled along with it.
+    pub fn is_local_crate_def(self, def: LocalDefId) -> bool {
+        let mut cur = Some(def);
+        while let Some(d) = cur {
+            if self.hir_crate.extern_roots.contains(&d) {
+                return false;
+            }
+            cur = self.defs[d].parent;
+        }
+        true
+    }
+
+    /// The name of the crate `def` belongs to: this crate or one of the
+    /// extern crates compiled along with it.
+    pub fn crate_name_of(self, def: LocalDefId) -> Symbol {
+        let mut cur = Some(def);
+        while let Some(d) = cur {
+            if self.hir_crate.extern_roots.contains(&d) {
+                return self.defs[d].name;
+            }
+            cur = self.defs[d].parent;
+        }
+        self.crate_name
     }
 
     pub fn opt_parent(self, def: DefId) -> Option<DefId> {

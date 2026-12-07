@@ -7,7 +7,7 @@ use vsc_hir::LangItem;
 use vsc_middle::middle::codegen_fn_attrs::Linkage;
 use vsc_middle::mono::Visibility;
 use vsc_middle::ty::{
-    Binder, ClosureKind, FnSig, GenericArgsRef, Instance, PolyFnSig, Ty, TyKind,
+    Binder, FnSig, GenericArgsRef, Instance, PolyFnSig, Ty, TyKind,
 };
 use vsc_span::def_id::DefId;
 use vsc_target::callconv::{FnAbi, PassMode};
@@ -99,6 +99,58 @@ pub fn codegen_call<'a, 'tcx>(
             let instance = Instance::try_resolve(tcx, def_id, fn_args)
                 .unwrap_or_else(|| Instance::new_raw(def_id, fn_args));
 
+            if matches!(instance.def, vsc_middle::ty::InstanceKind::DropGlue(_, None)) {
+                return;
+            }
+
+            if let vsc_middle::ty::InstanceKind::Virtual(trait_item_id, vtable_idx) = instance.def {
+                let Some(&recv_op) = arg_ops.first() else {
+                    panic!("virtual call missing receiver");
+                };
+                let (data_ptr, vtable_ptr) = match recv_op.val {
+                    OperandValue::Pair(d, v) => (d, v),
+                    OperandValue::Ref(p) => {
+                        let loaded = bx.load_operand(PlaceRef { val: p, layout: recv_op.layout });
+                        let OperandValue::Pair(d, v) = loaded.val else {
+                            panic!("virtual call receiver is not a fat pointer: {:?}", loaded.val);
+                        };
+                        (d, v)
+                    }
+                    other => panic!("virtual call receiver is not a fat pointer: {other:?}"),
+                };
+                let ptr_size = tcx.data_layout.pointer_size().bytes();
+                let ptr_align = Align::from_bytes(ptr_size).unwrap();
+                let slot_ptr = bx.ptradd(vtable_ptr, (3 + vtable_idx as u64) * ptr_size);
+                let fn_ptr = bx.load(bx.cx.type_ptr(), slot_ptr, ptr_align);
+
+                let poly = tcx.fn_sig(trait_item_id);
+                let thin_ptr_ty = tcx.mk_ty(TyKind::RawPtr(tcx.types.u8, vsc_ast::Mutability::Mut));
+                let mut io: Vec<Ty<'tcx>> = poly
+                    .value
+                    .inputs_and_output
+                    .iter()
+                    .map(|&t| tcx.reveal_opaque(instance.instantiate_ty(tcx, t)))
+                    .collect();
+                if !io.is_empty() {
+                    io[0] = thin_ptr_ty;
+                }
+                let virtual_sig = FnSig {
+                    inputs_and_output: tcx.mk_type_list(&io),
+                    c_variadic: poly.value.c_variadic,
+                    safety: poly.value.safety,
+                    abi: poly.value.abi,
+                };
+                let fn_abi = bx.cx.fn_abi_of_fn_ptr(Binder::dummy(virtual_sig));
+                let mut call_args = Vec::with_capacity(arg_ops.len());
+                call_args.push(OperandRef {
+                    val: OperandValue::Immediate(data_ptr),
+                    layout: bx.cx.layout_of(thin_ptr_ty),
+                });
+                call_args.extend_from_slice(&arg_ops[1..]);
+                emit_abi_call(bx, fn_abi, fn_ptr, &call_args, dest);
+                return;
+            }
+
             if let vsc_middle::ty::InstanceKind::Intrinsic(intr_def) = instance.def
                 && crate::intrinsic::try_codegen_intrinsic(
                     bx,
@@ -122,10 +174,13 @@ pub fn codegen_call<'a, 'tcx>(
                 return;
             }
 
+            // Without a panic handler (a `@noCore` program's own panic
+            // functions, say), a panic prints a fixed message and exits.
             let li = tcx.lang_items();
-            if Some(instance.def_id()) == li.get(LangItem::Panic)
-                || Some(instance.def_id()) == li.get(LangItem::PanicFmt)
-                || Some(instance.def_id()) == li.get(LangItem::AssertFailed)
+            if li.get(LangItem::PanicImpl).is_none()
+                && (Some(instance.def_id()) == li.get(LangItem::Panic)
+                    || Some(instance.def_id()) == li.get(LangItem::PanicFmt)
+                    || Some(instance.def_id()) == li.get(LangItem::AssertFailed))
             {
                 bx.call_panic_abort("panicked at runtime");
                 return;
@@ -147,6 +202,14 @@ pub fn codegen_call<'a, 'tcx>(
 
             let llfn = bx.cx.get_fn(instance);
             let fn_abi = bx.cx.fn_abi_of_instance(instance);
+            let with_loc;
+            let call_args = match caller_location_arg(bx, instance) {
+                Some(loc) => {
+                    with_loc = call_args.iter().copied().chain([loc]).collect::<Vec<_>>();
+                    &with_loc[..]
+                }
+                None => call_args,
+            };
             emit_abi_call(bx, fn_abi, llfn, call_args, dest);
         }
         TyKind::FnPtr(sig) => {
@@ -158,6 +221,11 @@ pub fn codegen_call<'a, 'tcx>(
         }
         TyKind::Adt(adt, args) if tcx.is_lang_item(adt.did(), LangItem::Func) => {
             codegen_func_value_call(bx, func_op, args[0].expect_ty(), arg_ops, dest);
+        }
+        // A closure called directly (`f(x)`): MIR keeps the closure as the
+        // callee rather than going through `Fn::call`.
+        TyKind::Closure(cdef, cargs) => {
+            codegen_closure_call(bx, func_op, cdef, cargs, arg_ops, dest);
         }
         other => panic!("unsupported callee type {other:?}"),
     }
@@ -202,29 +270,71 @@ pub fn codegen_fn_trait_call<'a, 'tcx>(
                 .unwrap_or_else(|| Instance::new_raw(def_id, fn_args));
             let llfn = bx.cx.get_fn(inst);
             let fn_abi = bx.cx.fn_abi_of_instance(inst);
-            emit_abi_call(bx, fn_abi, llfn, &untupled, dest);
+            let mut args = untupled.clone();
+            args.extend(caller_location_arg(bx, inst));
+            emit_abi_call(bx, fn_abi, llfn, &args, dest);
         }
         TyKind::Closure(cdef, cargs) => {
-            let tmp = bx.alloca_layout(recv.layout, "fn_trait_closure");
-            bx.store_operand(recv.val, tmp);
-            let ref_ty = tcx.mk_ref(
-                tcx.regions.re_erased,
-                recv.layout.ty,
-                vsc_ast::Mutability::Not,
-            );
-            let ref_op = OperandRef {
-                val: OperandValue::Immediate(tmp.val.llval),
-                layout: bx.cx.layout_of(ref_ty),
-            };
-            let mut full_args = vec![ref_op];
-            full_args.extend(untupled);
-            let inst = Instance::resolve_closure(tcx, cdef, cargs, ClosureKind::Fn);
-            let llfn = bx.cx.get_fn(inst);
-            let fn_abi = bx.cx.fn_abi_of_instance(inst);
-            emit_abi_call(bx, fn_abi, llfn, &full_args, dest);
+            codegen_closure_call(bx, recv, cdef, cargs, &untupled, dest);
         }
         other => panic!("Fn trait call on unsupported receiver type {other:?}"),
     }
+}
+
+/// The location argument for a call to `instance` if it is `@trackCaller`:
+/// in a `@trackCaller` function its own caller's, else the call's own
+/// (Rust's `get_caller_location`).
+pub fn caller_location_arg<'a, 'tcx>(
+    bx: &Builder<'a, 'tcx>,
+    instance: Instance<'tcx>,
+) -> Option<OperandRef<'tcx, ObsVal>> {
+    if !instance.def.requires_caller_location(bx.cx.tcx) {
+        return None;
+    }
+    current_caller_location(bx)
+}
+
+/// The location that `Location.caller()` gives at this point.
+pub fn current_caller_location<'a, 'tcx>(bx: &Builder<'a, 'tcx>) -> Option<OperandRef<'tcx, ObsVal>> {
+    let loc_ty = bx.cx.tcx.caller_location_ty()?;
+    let val = match bx.caller_location.get() {
+        Some(v) => v,
+        None => bx.cx.const_caller_location(bx.span.get())?,
+    };
+    Some(OperandRef { val: OperandValue::Immediate(val), layout: bx.cx.layout_of(loc_ty) })
+}
+
+/// Calls the body of the closure `recv` (of type `Closure(cdef, cargs)`)
+/// with `args`. The body takes its environment by reference, or by value
+/// when it is an `FnOnce` body, so the closure is passed accordingly.
+fn codegen_closure_call<'a, 'tcx>(
+    bx: &mut Builder<'a, 'tcx>,
+    recv: OperandRef<'tcx, ObsVal>,
+    cdef: DefId,
+    cargs: GenericArgsRef<'tcx>,
+    args: &[OperandRef<'tcx, ObsVal>],
+    dest: PlaceRef<'tcx, ObsVal>,
+) {
+    let tcx = bx.cx.tcx;
+    // The body itself, whatever its kind: the caller holds the closure.
+    let inst = Instance::new_raw(cdef, tcx.erase_regions_args(cargs));
+    let llfn = bx.cx.get_fn(inst);
+    let fn_abi = bx.cx.fn_abi_of_instance(inst);
+    let env_by_ref = fn_abi
+        .args
+        .first()
+        .is_some_and(|a| matches!(a.layout.ty.kind(), TyKind::Ref(..)));
+    let env_op = if env_by_ref {
+        let tmp = bx.alloca_layout(recv.layout, "closure_env");
+        bx.store_operand(recv.val, tmp);
+        let ref_ty = tcx.mk_ref(tcx.regions.re_erased, recv.layout.ty, vsc_ast::Mutability::Not);
+        OperandRef { val: OperandValue::Immediate(tmp.val.llval), layout: bx.cx.layout_of(ref_ty) }
+    } else {
+        recv
+    };
+    let mut full_args = vec![env_op];
+    full_args.extend_from_slice(args);
+    emit_abi_call(bx, fn_abi, llfn, &full_args, dest);
 }
 
 fn codegen_func_value_call<'a, 'tcx>(
@@ -558,7 +668,7 @@ pub fn get_or_emit_fn_def_trampoline<'tcx>(
         .borrow_mut()
         .insert((def_id, fn_args), tramp);
 
-    emit_trampoline_body(cx, tramp, env_abi, target_abi, target_fn, false);
+    emit_trampoline_body(cx, tramp, env_abi, target_abi, target_fn, false, Some(target_inst));
     tramp
 }
 
@@ -589,6 +699,7 @@ pub fn get_or_emit_fn_ptr_trampoline<'tcx>(
         target_abi,
         ObsVal::undef(ir::Type::Ptr),
         true,
+        None,
     );
     tramp
 }
@@ -600,6 +711,7 @@ fn emit_trampoline_body<'tcx>(
     target_abi: &FnAbi<'tcx, Ty<'tcx>>,
     static_target: ObsVal,
     target_is_env: bool,
+    target_inst: Option<Instance<'tcx>>,
 ) {
     let bb = Builder::append_block(cx, tramp, "entry");
     let mut bx = Builder::build(cx, tramp, bb);
@@ -617,10 +729,16 @@ fn emit_trampoline_body<'tcx>(
     } else {
         static_target
     };
-    let forward_ops: Vec<_> = arg_places[1..]
+    let mut forward_ops: Vec<_> = arg_places[1..]
         .iter()
         .map(|&p| bx.load_operand(p))
         .collect();
+    // A `@trackCaller` target called through a `func` value reports its
+    // own definition as the location, as through a function pointer.
+    if let Some(inst) = target_inst {
+        bx.span.set(cx.tcx.fn_def_span(inst.def_id()));
+        forward_ops.extend(caller_location_arg(&bx, inst));
+    }
     let ret_place = bx.alloca_layout(env_abi.ret.layout, "tramp_ret");
     emit_abi_call(&mut bx, target_abi, callee_val, &forward_ops, ret_place);
     codegen_return(&mut bx, ret_place, env_abi);

@@ -3,11 +3,27 @@
 use vsc_hir::def::DefKind;
 use vsc_infer::InferCtxt;
 use vsc_middle::ty::{
-    GenericArg, GenericArgsRef, Instance, InstanceKind, TraitRef, TyCtxt, TyKind,
+    GenericArg, GenericArgsRef, Instance, InstanceKind, TraitRef, Ty, TyCtxt, TyKind,
 };
 use vsc_span::DUMMY_SP;
 use vsc_span::def_id::DefId;
 use vsc_trait_selection::{Candidate, ParamEnv, Selection, SelectionCtxt};
+
+fn normalize_mono_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Ty<'tcx> {
+    let ty = tcx.reveal_opaque(tcx.erase_regions(ty));
+    let infcx = InferCtxt::new(tcx);
+    let param_env = ParamEnv::default();
+    let selcx = SelectionCtxt::new(&infcx, &param_env);
+    let fulfill = vsc_trait_selection::FulfillCtxt::default();
+    let norm = vsc_trait_selection::normalize(&selcx, &fulfill, ty, DUMMY_SP);
+    let _ = fulfill.select_where_possible(&selcx);
+    let resolved = tcx.reveal_opaque(tcx.erase_regions(infcx.resolve_vars_if_possible(norm)));
+    if resolved == tcx.types.error || matches!(resolved.kind(), TyKind::Infer(_)) {
+        ty
+    } else {
+        resolved
+    }
+}
 
 pub(crate) fn resolve_instance_raw<'tcx>(
     tcx: TyCtxt<'tcx>,
@@ -17,11 +33,17 @@ pub(crate) fn resolve_instance_raw<'tcx>(
     let revealed_args: Vec<GenericArg<'tcx>> = args
         .iter()
         .map(|a| match *a {
-            GenericArg::Type(t) => GenericArg::Type(tcx.reveal_opaque(t)),
+            GenericArg::Type(t) => GenericArg::Type(normalize_mono_ty(tcx, t)),
             other => other,
         })
         .collect();
     let args = tcx.mk_args(&revealed_args);
+
+    if tcx.is_lang_item(def_id, vsc_hir::LangItem::DropInPlace)
+        && let Some(GenericArg::Type(ty)) = args.first()
+    {
+        return Some(Instance::resolve_drop_in_place(tcx, *ty));
+    }
 
     match tcx.def_kind(def_id) {
         DefKind::AssocFn | DefKind::AssocConst => {
@@ -70,13 +92,29 @@ fn resolve_associated_item<'tcx>(
     let trait_args = tcx.mk_args(&args[..trait_arg_count]);
     let self_ty = trait_args.first().map(|a| a.expect_ty()).unwrap_or(tcx.types.error);
 
+    if let TyKind::Dynamic(preds, _) = *self_ty.kind()
+        && let Some((principal_def, principal_args)) = vsc_middle::ty::principal_trait(tcx, preds)
+    {
+        let methods = vsc_middle::ty::vtable_methods(tcx, principal_def, principal_args, self_ty);
+        if let Some(idx) = methods.iter().position(|(def, _)| *def == trait_item_id) {
+            return Some(Instance { def: InstanceKind::Virtual(trait_item_id, idx), args });
+        }
+    }
+
     let infcx = InferCtxt::new(tcx);
     let param_env = ParamEnv::default();
     let selcx = SelectionCtxt::new(&infcx, &param_env);
     let trait_ref = TraitRef { def_id: trait_id, args: trait_args };
 
     match selcx.select(trait_ref, DUMMY_SP) {
-        Selection::Selected(Candidate::Impl(impl_def_id, impl_args), _) => {
+        Selection::Selected(Candidate::Impl(impl_def_id, impl_args), nested) => {
+            if !nested.is_empty() {
+                let fulfill = vsc_trait_selection::FulfillCtxt::default();
+                for o in nested {
+                    fulfill.register(o);
+                }
+                let _ = fulfill.select_where_possible(&selcx);
+            }
             let resolved_impl_args: Vec<GenericArg<'tcx>> = impl_args
                 .iter()
                 .map(|a| match a {
@@ -84,7 +122,7 @@ fn resolve_associated_item<'tcx>(
                         GenericArg::Type(tcx.erase_regions(infcx.resolve_vars_if_possible(*t)))
                     }
                     GenericArg::Region(_) => GenericArg::Region(tcx.regions.re_erased),
-                    GenericArg::Const(c) => GenericArg::Const(*c),
+                    GenericArg::Const(c) => GenericArg::Const(infcx.resolve_const(*c)),
                 })
                 .collect();
 

@@ -20,13 +20,13 @@ error[E0422]: cannot find struct, variant or union type `Task` in this scope
 5 |     let b = Task { done: false } //~ ERROR cannot find struct, variant or union type `Task` in this scope
   |             ^^^^ not found in this scope
 
-error[E0412]: cannot find type `Vec` in this scope
+error[E0412]: cannot find type `HashMap` in this scope
  --> $DIR/not-found.vs:6:12
   |
-6 |     let c: Vec<int64> = b //~ ERROR cannot find type `Vec` in this scope
-  |            ^^^ not found in this scope
+6 |     let c: HashMap<int64, int64> = b //~ ERROR cannot find type `HashMap` in this scope
+  |            ^^^^^^^ not found in this scope
   |
-  = note: `Vec` comes from the standard library, which vsc can't build yet
+  = note: `HashMap` comes from the standard library, which vsc can't build yet
 
 error: aborting due to 4 previous errors
 

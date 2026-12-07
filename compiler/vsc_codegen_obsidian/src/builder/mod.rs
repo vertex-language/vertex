@@ -24,6 +24,12 @@ pub struct Builder<'a, 'tcx> {
     pub cx: &'a CodegenCx<'tcx>,
     pub func_sym: ir::Sym,
     pub cur_block: Cell<ir::Block>,
+    /// In a `@trackCaller` function, its caller's location (the hidden
+    /// last argument), which calls made from it pass on.
+    pub caller_location: Cell<Option<ObsVal>>,
+    /// The span of the MIR terminator being lowered, for the locations
+    /// that calls to `@trackCaller` functions pass.
+    pub span: Cell<vsc_span::Span>,
 }
 
 impl<'a, 'tcx> Builder<'a, 'tcx> {
@@ -54,6 +60,8 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             cx,
             func_sym,
             cur_block: Cell::new(bb.block),
+            caller_location: Cell::new(None),
+            span: Cell::new(vsc_span::DUMMY_SP),
         }
     }
 
@@ -637,6 +645,122 @@ fn is_str_slice_ref(ty: Ty<'_>) -> bool {
         ty.kind(),
         TyKind::Ref(_, inner, _) if matches!(inner.kind(), TyKind::Str)
     )
+}
+
+impl<'a, 'tcx> Builder<'a, 'tcx> {
+    /// Allocates `size` bytes aligned to `align` for a reference-counted class object.
+    pub fn emit_class_alloc(&self, size: u64, align: u64) -> ObsVal {
+        let size = size.max(1);
+        if self.cx.has_global_allocator() {
+            let (fn_ty, fn_val) = self.cx.vertex_alloc_fn();
+            self.call_raw(
+                fn_ty,
+                fn_val,
+                &mut [self.cx.const_usize(size), self.cx.const_usize(align)],
+            )
+        } else {
+            let malloc = self.cx.c_malloc();
+            let malloc_ty =
+                self.cx
+                    .type_func(&[self.cx.type_isize()], self.cx.type_ptr(), false);
+            self.call_raw(malloc_ty, malloc, &mut [self.cx.const_usize(size)])
+        }
+    }
+
+    /// Deallocates a reference-counted class object's heap header + payload.
+    pub fn emit_class_dealloc(&self, ptr: ObsVal, size: u64, align: u64) {
+        let size = size.max(1);
+        if self.cx.has_global_allocator() {
+            let (fn_ty, fn_val) = self.cx.vertex_dealloc_fn();
+            let _ = self.call_raw(
+                fn_ty,
+                fn_val,
+                &mut [ptr, self.cx.const_usize(size), self.cx.const_usize(align)],
+            );
+        } else {
+            let free_fn = self.cx.c_free();
+            let free_ty = self.cx.type_func(&[self.cx.type_ptr()], self.cx.type_void(), false);
+            let _ = self.call_raw(free_ty, free_fn, &mut [ptr]);
+        }
+    }
+
+    /// Increments the strong reference count at `header_ptr[0]` by `delta`.
+    /// Uses atomic `fetch_add(Relaxed)` for thread-safe (`Send + Sync`) classes
+    /// and a plain load/add/store for single-threaded classes.
+    pub fn emit_class_retain(&self, header_ptr: ObsVal, inner_ty: Ty<'tcx>, delta: u64) {
+        let ptr_size = (self.cx.tcx.target.pointer_width / 8) as u64;
+        let ptr_align = Align::from_bytes(ptr_size).unwrap();
+        let delta_v = self.cx.const_usize(delta);
+        if vsc_trait_selection::class_is_atomic(self.cx.tcx, inner_ty) {
+            let _ = self.atomic_rmw(
+                obsidian::ir::AtomicRmwOp::Add,
+                obsidian::ir::MemOrder::Relaxed,
+                header_ptr,
+                delta_v,
+            );
+        } else {
+            let cur = self.load(self.cx.type_isize(), header_ptr, ptr_align);
+            let next = self.add(cur, delta_v);
+            self.store(next, header_ptr, ptr_align);
+        }
+    }
+
+    /// Increments the weak reference count at `header_ptr[ptr_size]` by 1.
+    pub fn emit_class_retain_weak(&self, header_ptr: ObsVal, inner_ty: Ty<'tcx>) {
+        let ptr_size = (self.cx.tcx.target.pointer_width / 8) as u64;
+        let ptr_align = Align::from_bytes(ptr_size).unwrap();
+        let weak_ptr = self.ptradd(header_ptr, ptr_size);
+        let one = self.cx.const_usize(1);
+        if vsc_trait_selection::class_is_atomic(self.cx.tcx, inner_ty) {
+            let _ = self.atomic_rmw(
+                obsidian::ir::AtomicRmwOp::Add,
+                obsidian::ir::MemOrder::Relaxed,
+                weak_ptr,
+                one,
+            );
+        } else {
+            let cur = self.load(self.cx.type_isize(), weak_ptr, ptr_align);
+            let next = self.add(cur, one);
+            self.store(next, weak_ptr, ptr_align);
+        }
+    }
+
+    /// Decrements the weak reference count at `header_ptr[ptr_size]` by 1 and
+    /// deallocates the header if the weak count reaches 0.
+    pub fn emit_class_release_weak(&self, header_ptr: ObsVal, inner_ty: Ty<'tcx>) {
+        let inner_layout = self.cx.layout_of(inner_ty);
+        let (ptr_size, _, total_size, total_align) = self.cx.class_header_layout(inner_layout);
+        let ptr_align = Align::from_bytes(ptr_size).unwrap();
+        let weak_ptr = self.ptradd(header_ptr, ptr_size);
+        let one = self.cx.const_usize(1);
+        let atomic = vsc_trait_selection::class_is_atomic(self.cx.tcx, inner_ty);
+        let is_zero = if atomic {
+            let old = self.atomic_rmw(
+                obsidian::ir::AtomicRmwOp::Sub,
+                obsidian::ir::MemOrder::Release,
+                weak_ptr,
+                one,
+            );
+            self.icmp(IntPredicate::IntEQ, old, one)
+        } else {
+            let cur = self.load(self.cx.type_isize(), weak_ptr, ptr_align);
+            let next = self.sub(cur, one);
+            self.store(next, weak_ptr, ptr_align);
+            self.icmp(IntPredicate::IntEQ, next, self.cx.const_usize(0))
+        };
+        let dealloc_bb = self.append_block_here("class_weak_dealloc");
+        let done_bb = self.append_block_here("class_weak_done");
+        self.cond_br(is_zero, dealloc_bb, done_bb);
+
+        self.position_at_end(dealloc_bb);
+        if atomic {
+            self.mem_fence(obsidian::ir::MemOrder::Acquire);
+        }
+        self.emit_class_dealloc(header_ptr, total_size, total_align);
+        self.br(done_bb);
+
+        self.position_at_end(done_bb);
+    }
 }
 
 impl<'tcx> CodegenCx<'tcx> {

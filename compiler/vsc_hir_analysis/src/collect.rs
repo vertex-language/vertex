@@ -103,7 +103,17 @@ fn type_of<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Ty<'tcx> {
         DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Class => tcx.mk_adt(tcx.adt_def(def), tcx.identity_args(def)),
         DefKind::ForeignTy => tcx.mk_ty(TyKind::Foreign(def)),
         kind => match node(tcx, def) {
-            Some(Node::Field(f)) => lower(def, ElidedRegions::Error, &f.ty),
+            Some(Node::Field(f)) => {
+                let ty = lower(def, ElidedRegions::Error, &f.ty);
+                if f.is_weak {
+                    match tcx.require_lang_item(vsc_hir::LangItem::Weak, f.span) {
+                        Some(weak_def) => tcx.mk_adt(tcx.adt_def(weak_def), tcx.mk_args(&[GenericArg::Type(ty)])),
+                        None => tcx.types.error,
+                    }
+                } else {
+                    ty
+                }
+            }
             Some(Node::Item(i)) => match &i.kind {
                 hir::ItemKind::Const(t, ..) | hir::ItemKind::Static(t, ..) => lower(def, ElidedRegions::Static, t),
                 hir::ItemKind::TyAlias(t, _) => lower(def, ElidedRegions::Error, t),
@@ -307,7 +317,11 @@ fn adt_def(tcx: TyCtxt<'_>, def: DefId) -> AdtDefData {
         },
         name,
         discr,
-        fields: data.fields().iter().map(|f| FieldDef { did: f.def_id.to_def_id(), name: f.ident.name }).collect(),
+        fields: data
+            .fields()
+            .iter()
+            .map(|f| FieldDef { did: f.def_id.to_def_id(), name: f.ident.name, is_var: f.is_var, is_weak: f.is_weak })
+            .collect(),
     };
     let (kind, is_class, variants) = match &item.kind {
         hir::ItemKind::Struct(data, _) => (AdtKind::Struct, false, vec![variant(def, item.ident.name, data, None)]),

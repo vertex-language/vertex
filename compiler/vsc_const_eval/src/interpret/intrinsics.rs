@@ -126,6 +126,54 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                 path.push(i);
                 Value::Ptr(Pointer { alloc: loc.alloc, path })
             }
+            "read_via_copy" | "volatile_load" => {
+                let loc = self.deref_value(&vals[0])?;
+                self.read(&loc)?
+            }
+            "write_via_move" | "volatile_store" => {
+                let loc = self.deref_value(&vals[0])?;
+                self.write(&loc, vals[1].clone())?;
+                Value::unit()
+            }
+            // A `&string` is its bytes' slice here, as natively.
+            "str_as_bytes" | "str_from_bytes" => vals[0].clone(),
+            // A slice's first element: its array, one step in.
+            "slice_as_ptr" => match &vals[0] {
+                Value::SlicePtr { array, start, .. } => {
+                    let mut path = array.path.clone();
+                    path.push(*start);
+                    Value::Ptr(Pointer { alloc: array.alloc, path })
+                }
+                _ => return self.ub("`asPtr` of a value that isn't a slice"),
+            },
+            // A pointer to an array element and a length make a slice of it.
+            "slice_from_raw_parts" => match &vals[0] {
+                Value::Ptr(p) if !p.path.is_empty() => {
+                    let mut path = p.path.clone();
+                    let start = path.pop().unwrap();
+                    Value::SlicePtr { array: Pointer { alloc: p.alloc, path }, start, len: self.as_usize(&vals[1])? }
+                }
+                _ => return self.ub("`fromRawParts` of a pointer that isn't into an array"),
+            },
+            // Every pointer the interpreter makes points somewhere.
+            "ptr_is_null" => Value::Bool(match &vals[0] {
+                Value::Int(i) => i.bits == 0,
+                _ => false,
+            }),
+            // An element pointer moves along its array.
+            "ptr_add" => match &vals[0] {
+                Value::Ptr(p) if !p.path.is_empty() => {
+                    let mut path = p.path.clone();
+                    *path.last_mut().unwrap() += self.as_usize(&vals[1])?;
+                    Value::Ptr(Pointer { alloc: p.alloc, path })
+                }
+                _ => return self.ub("pointer arithmetic outside an array"),
+            },
+            // `Location.caller()`, called from the current frame.
+            "caller_location" => {
+                let span = self.caller_span();
+                self.caller_location_value(span)
+            }
             "slice_len" => match &vals[0] {
                 Value::SlicePtr { len, .. } => self.usize(*len),
                 _ => return self.ub("`sliceLen` of a value that isn't a slice"),
@@ -188,11 +236,75 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                 };
                 self.usize(layout.align.bytes() as usize)
             }
+            "size_of_val" => {
+                let ty = match vals.first() {
+                    Some(Value::DynPtr { concrete_ty, .. }) => *concrete_ty,
+                    _ => match ty_arg(0) {
+                        Some(t) => t,
+                        None => return self.ub("`size_of_val` missing type argument"),
+                    },
+                };
+                if let Some(Value::SlicePtr { len, .. }) = vals.first() {
+                    match *ty.kind() {
+                        TyKind::Str => return Ok(Some(self.usize(*len))),
+                        TyKind::Slice(elem) => {
+                            if let Ok(el) = self.tcx.layout_of(elem) {
+                                let stride = el.size.align_to(el.align).bytes() as usize;
+                                return Ok(Some(self.usize(len * stride)));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let Ok(layout) = self.tcx.layout_of(ty) else {
+                    return self.ub("`size_of_val` on type without layout");
+                };
+                self.usize(layout.size.bytes() as usize)
+            }
+            "align_of_val" => {
+                let ty = match vals.first() {
+                    Some(Value::DynPtr { concrete_ty, .. }) => *concrete_ty,
+                    _ => match ty_arg(0) {
+                        Some(t) => t,
+                        None => return self.ub("`align_of_val` missing type argument"),
+                    },
+                };
+                if let TyKind::Str = *ty.kind() {
+                    return Ok(Some(self.usize(1)));
+                }
+                if let TyKind::Slice(elem) = *ty.kind() {
+                    if let Ok(el) = self.tcx.layout_of(elem) {
+                        return Ok(Some(self.usize(el.align.bytes() as usize)));
+                    }
+                }
+                let Ok(layout) = self.tcx.layout_of(ty) else {
+                    return self.ub("`align_of_val` on type without layout");
+                };
+                self.usize(layout.align.bytes() as usize)
+            }
             "needs_drop" => {
                 let Some(ty) = ty_arg(0) else {
                     return self.ub("`needs_drop` missing type argument");
                 };
                 Value::Bool(self.tcx.needs_drop_raw(ty))
+            }
+            "wrapping_add" | "wrapping_sub" | "wrapping_mul" => {
+                let op = match name.as_str() {
+                    "wrapping_add" => BinOp::Add,
+                    "wrapping_sub" => BinOp::Sub,
+                    _ => BinOp::Mul,
+                };
+                let (v, _) = self.checked_op(op, vals[0].clone(), vals[1].clone())?;
+                v
+            }
+            "add_with_overflow" | "sub_with_overflow" | "mul_with_overflow" => {
+                let op = match name.as_str() {
+                    "add_with_overflow" => BinOp::Add,
+                    "sub_with_overflow" => BinOp::Sub,
+                    _ => BinOp::Mul,
+                };
+                let (v, ovf) = self.checked_op(op, vals[0].clone(), vals[1].clone())?;
+                Value::Tuple(vec![v, Value::Bool(ovf)])
             }
             "black_box" => vals[0].clone(),
             "spin_loop" | "spin_hint" => Value::unit(),

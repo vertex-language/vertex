@@ -26,6 +26,9 @@ pub struct Crate {
     /// Every owner's nodes, by definition. Definitions that aren't owners
     /// (fields, parameters, locals' closures) are `None`.
     pub owners: IndexVec<LocalDefId, Option<OwnerInfo>>,
+    /// The root packages of the source-level extern crates (`core`, and
+    /// `--extern` crates) compiled along with this one.
+    pub extern_roots: Vec<LocalDefId>,
 }
 
 impl Crate {
@@ -307,6 +310,8 @@ impl VariantData {
 pub struct FieldDef {
     pub span: Span,
     pub vis_span: Span,
+    pub is_var: bool,
+    pub is_weak: bool,
     pub ident: Ident,
     pub hir_id: HirId,
     pub def_id: LocalDefId,

@@ -1,0 +1,2 @@
+thread 'main' panicked at $DIR/track-caller-func-value.vs:9:1:
+negative: -1

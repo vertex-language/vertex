@@ -1,14 +1,43 @@
 //! Looking names up in packages and files (rustc's `ident.rs`).
 
 use vsc_hir::def::{Namespace, PrimTy, Res};
-use vsc_span::def_id::LocalDefId;
+use vsc_span::def_id::{CRATE_DEF_ID, LocalDefId};
 use vsc_span::{Symbol, sym};
 
-use crate::{Binding, Resolver};
+use crate::{Binding, Resolver, Visibility};
 
 impl Resolver<'_> {
     pub(crate) fn module_binding(&self, module: LocalDefId, name: Symbol, ns: Namespace) -> Option<Binding> {
         self.modules.get(&module)?.bindings.get(&(name, ns)).copied()
+    }
+
+    /// The `prelude` package of `std` (or of `core`, until `std` can be
+    /// built), as Rust injects `use std::prelude::rust_2024::*`. A crate
+    /// marked `@noCore` gets none, unless it is the standard library itself.
+    pub(crate) fn find_prelude(&self) -> Option<LocalDefId> {
+        let prelude = Symbol::intern("prelude");
+        let mut roots: Vec<LocalDefId> = Vec::new();
+        for k in [sym::std, sym::core] {
+            if let Some(&root) = self.extern_crates.get(&k) {
+                roots.push(root);
+            } else if self.crate_name == k {
+                roots.push(CRATE_DEF_ID);
+            }
+        }
+        roots.into_iter().find_map(|root| self.modules.get(&root)?.children.get(&prelude).copied())
+    }
+
+    /// A name from the prelude: the prelude package's public items and the
+    /// names its files import (the prelude's imports are its exports, as
+    /// Rust's prelude is a list of `pub use`).
+    pub(crate) fn prelude_res(&self, name: Symbol, ns: Namespace) -> Option<Res> {
+        let module = self.modules.get(&self.prelude?)?;
+        if let Some(b) = module.bindings.get(&(name, ns))
+            && matches!(b.vis, Visibility::Public)
+        {
+            return Some(b.res);
+        }
+        module.files.iter().find_map(|f| f.imports.get(&(name, ns)).map(|&(res, _)| res))
     }
 
     pub(crate) fn import_res(&self, package: LocalDefId, file: usize, name: Symbol, ns: Namespace) -> Option<Res> {
@@ -27,6 +56,7 @@ pub(crate) fn builtin_value(name: Symbol) -> Option<Res> {
         sym::vec,
         sym::assert,
         sym::assertEq,
+        sym::assertNe,
         sym::panic,
         sym::todo,
         sym::unreachable,

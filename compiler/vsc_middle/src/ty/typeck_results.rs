@@ -77,20 +77,28 @@ impl<'tcx> TypeckResults<'tcx> {
     }
 }
 
+/// An overloaded `Deref` or `DerefMut` step recorded on an adjustment.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct OverloadedDeref<'tcx> {
+    pub mutbl: Mutability,
+    pub method: DefId,
+    pub args: GenericArgsRef<'tcx>,
+}
+
 /// An implicit conversion (rustc's `ty::adjustment`).
 #[derive(Clone, Copy, Debug)]
 pub struct Adjustment<'tcx> {
-    pub kind: Adjust,
+    pub kind: Adjust<'tcx>,
     /// The type after this step.
     pub target: Ty<'tcx>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Adjust {
+pub enum Adjust<'tcx> {
     /// `never` to any type.
     NeverToAny,
-    /// `*x`, for autoderef.
-    Deref,
+    /// `*x`, for autoderef (`None` for built-in refs/classes, `Some` for `Deref`/`DerefMut`).
+    Deref(Option<OverloadedDeref<'tcx>>),
     /// `&x` or `&mut x`, for autoref and reborrows.
     Borrow(Mutability),
     /// `&[T; N]` to `&[T]`.

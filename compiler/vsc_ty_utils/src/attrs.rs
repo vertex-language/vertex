@@ -156,9 +156,14 @@ pub(crate) fn adt_destructor(tcx: TyCtxt<'_>, def_id: DefId) -> Option<DefId> {
         if trait_ref.def_id != drop_trait {
             continue;
         }
-        if let TyKind::Adt(adt_def, _) = *trait_ref.self_ty().kind()
-            && adt_def.did() == def_id
-        {
+        let matches_def = match *trait_ref.self_ty().kind() {
+            TyKind::Adt(adt_def, args) if tcx.is_lang_item(adt_def.did(), LangItem::Class) && args.len() == 1 => {
+                matches!(*args[0].expect_ty().kind(), TyKind::Adt(inner, _) if inner.did() == def_id)
+            }
+            TyKind::Adt(adt_def, _) => adt_def.did() == def_id,
+            _ => false,
+        };
+        if matches_def {
             if let Some(assoc) = tcx
                 .associated_items(imp_def)
                 .iter()
@@ -187,8 +192,17 @@ pub(crate) fn codegen_fn_attrs(tcx: TyCtxt<'_>, def_id: DefId) -> CodegenFnAttrs
         parse_codegen_attr(tcx, def_id, attr, &mut attrs);
     }
 
+    // The `@panicHandler` function goes by a fixed symbol, which `core`'s
+    // declaration of it links to (Rust's `rust_begin_unwind`).
+    if tcx.lang_items().get(LangItem::PanicImpl) == Some(def_id) {
+        attrs.symbol_name = Some(Symbol::intern(PANIC_HANDLER_SYMBOL));
+    }
+
     attrs
 }
+
+/// The symbol of the `@panicHandler` function.
+pub const PANIC_HANDLER_SYMBOL: &str = "__vertex_panic_handler";
 
 fn parse_codegen_attr(
     tcx: TyCtxt<'_>,

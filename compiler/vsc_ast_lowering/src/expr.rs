@@ -266,7 +266,8 @@ impl LoweringContext<'_> {
             }
             let method = &path.segments[n - 1];
             let seg = self.lower_path_segment(method, Res::Err);
-            let span = method.ident.span.to(e.span);
+            // From the method's name to the `)` (Rust's `fn_span`).
+            let span = vsc_span::Span::new(method.ident.span.lo(), e.span.hi());
             hir::ExprKind::MethodCall(Box::new(seg), Box::new(receiver), self.lower_exprs(args), span)
         };
         let hir_id = self.lower_node_id(e.id);

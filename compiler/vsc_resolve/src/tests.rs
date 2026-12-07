@@ -115,11 +115,18 @@ fn imports_are_per_file() {
 
 #[test]
 fn missing_crates() {
-    let (_, errors) = one("package main\nimport \"std/fs\"\nimport \"std/io\"\nimport \"net/http\"\nimport \"./nothere\"\n");
-    assert_eq!(errors.matches("error[E0463]: can't find crate for `std`").count(), 1, "{errors}");
-    assert!(errors.contains("vsc can't build the standard library yet"), "{errors}");
-    assert!(errors.contains("error[E0463]: can't find crate for `net`"), "{errors}");
+    let (_, errors) = one(
+        "package main\nimport \"fs\"\nimport \"http\"\nimport \"@acme/web\"\nimport \"./nothere\"\nimport \"../up\"\nimport \"std/io\"\n",
+    );
+    assert!(errors.contains("error[E0463]: can't find package `fs`"), "{errors}");
+    assert!(errors.contains("`fs` is part of the standard library, which vsc can't build yet"), "{errors}");
+    assert!(errors.contains("error[E0463]: can't find package `http`"), "{errors}");
+    assert!(errors.contains("add `http` to `[dependencies]` in `vs.mod`"), "{errors}");
+    assert!(errors.contains("error[E0463]: can't find package `@acme/web`"), "{errors}");
     assert!(errors.contains("error[E0432]: unresolved import `./nothere`"), "{errors}");
+    assert!(errors.contains("`../` goes above the crate root"), "{errors}");
+    assert!(errors.contains("standard library paths don't start with `std/`"), "{errors}");
+    assert!(errors.contains("write `import \"io\"`"), "{errors}");
 }
 
 #[test]
@@ -281,7 +288,7 @@ fn guide_program_resolves_except_std() {
     let (_, errors) = one(&src);
     // Without the standard library, the remaining errors are all std names.
     for line in errors.lines().filter(|l| l.starts_with("error")) {
-        let ok = line.contains("can't find crate")
+        let ok = line.contains("can't find package")
             || ["Vec", "Option", "Result", "Ok", "Err", "Some", "None", "From", "Debug", "Clone", "Copy", "PartialEq", "HashMap"]
                 .iter()
                 .any(|n| line.contains(&format!("`{n}`")))
@@ -305,10 +312,10 @@ fn extern_core_library_resolves_and_enforces_visibility() {
         &main,
         r#"
 package app
-import { Option } from "core/option"
-import { Result } from "core/result"
-import { Ordering, min } from "core/cmp"
-import { StepBy } from "core/iter"
+import { Option } from "option"
+import { Result } from "result"
+import { Ordering, min } from "cmp"
+import { StepBy } from "iter"
 
 func ok(x: Option<int64>) -> Result<int64, Ordering> {
     match x {
@@ -324,7 +331,37 @@ func ok(x: Option<int64>) -> Result<int64, Ordering> {
     let psess = ParseSess::with_buffer(buf.clone());
     let cfg = default_configuration(&TargetInfo::host(), true, false);
     let ecfg = vsc_expand::ExpansionConfig { crate_name: Some("app"), cfg: &cfg };
-    let krate = vsc_expand::expand_crate_with_externs(&psess, &main, &ecfg, &[], Some(&core_path)).unwrap();
+    let krate = vsc_expand::expand_crate_with_externs(&psess, &main, &ecfg, &[], &[("core", core_path.as_path())]).unwrap();
+    let _ = crate::resolve_crate(&psess, &krate);
+    let _ = std::fs::remove_dir_all(&dir);
+    no_errors(&buf.contents());
+}
+
+#[test]
+fn relative_parent_and_scoped_imports_resolve() {
+    let dir = std::env::temp_dir().join(format!("vsc-resolve-paths-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let write = |rel: &str, src: &str| {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, src).unwrap();
+    };
+    write(
+        "app/main.vs",
+        "package main\nimport geo from \"./geometry\"\nimport web, { hello } from \"@acme/web\"\nimport router from \"@acme/web/router\"\nfunc main() -> int32 { hello() + router.depth() + geo.area() }\n",
+    );
+    write("app/geometry/geometry.vs", "package geometry\nimport shapes from \"./shapes\"\npublic func area() -> int32 { shapes.sides() }\n");
+    write("app/geometry/shapes/shapes.vs", "package shapes\nimport \"../../shared\"\npublic func sides() -> int32 { shared.base() }\n");
+    write("app/shared/shared.vs", "package shared\npublic func base() -> int32 { 4 }\n");
+    write("web/lib.vs", "package web\npublic func hello() -> int32 { 1 }\n");
+    write("web/router/router.vs", "package router\npublic func depth() -> int32 { 2 }\n");
+
+    let buf = SharedBuffer::new();
+    let psess = ParseSess::with_buffer(buf.clone());
+    let cfg = default_configuration(&TargetInfo::host(), true, false);
+    let ecfg = vsc_expand::ExpansionConfig { crate_name: Some("app"), cfg: &cfg };
+    let externs = vec![("@acme/web".to_string(), dir.join("web"))];
+    let krate = vsc_expand::expand_crate_with_externs(&psess, &dir.join("app/main.vs"), &ecfg, &externs, &[]).unwrap();
     let _ = crate::resolve_crate(&psess, &krate);
     let _ = std::fs::remove_dir_all(&dir);
     no_errors(&buf.contents());

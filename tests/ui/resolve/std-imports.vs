@@ -1,7 +1,13 @@
-// Until library/ can be built, only the crate's own packages can be imported.
+// Import paths: bare names are the Vertex project's (std and official
+// packages), `@scope/name` is a community package, `./` and `../` are this
+// crate's own folders. Packages planned for std that it doesn't have yet
+// can't be found.
 
-import "std/fs" //~ ERROR can't find crate for `std`
-import "std/io"
+import "fs" //~ ERROR can't find package `fs`
+import "std/io" //~ ERROR unresolved import `std/io`
+import "net/http" //~ ERROR can't find package `net`
+import "@acme/web" //~ ERROR can't find package `@acme/web`
 import "./missing" //~ ERROR unresolved import `./missing`
+import "../above" //~ ERROR unresolved import `../above`
 
 func main() {}

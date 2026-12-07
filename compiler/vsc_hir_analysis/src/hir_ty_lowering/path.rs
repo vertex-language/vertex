@@ -43,6 +43,10 @@ impl<'tcx> ItemCtxt<'tcx> {
         let last_args = path.segments.last().and_then(|s| s.args.as_deref());
         match path.res {
             Res::Def(DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Class, def) => {
+                if tcx.is_lang_item(def, LangItem::Str) {
+                    self.no_generic_args(path);
+                    return tcx.types.str_;
+                }
                 let args = self.lower_generic_args(def, last_args, None, span);
                 let adt = tcx.adt_def(def);
                 let ty = tcx.mk_adt(adt, args);

@@ -1,19 +1,19 @@
 //@ run-pass
 //@ no-core-stubs
 
-import { Option } from "core/option"
-import { Iterator, empty, repeat } from "core/iter"
-import { sizeOf, alignOf, needsDrop } from "core/mem"
-import { NonZeroUint32, Wrapping, Saturating, countOnesU32, leadingZerosU32, trailingZerosU32, swapBytesU32, rotateLeftU32Val, isPowerOfTwoU32, sqrtF64, absF64, floorF64, ceilF64 } from "core/num"
-import { isAsciiDigit, isAsciiAlphabetic, toAsciiUppercase, toAsciiLowercase, eqIgnoreAsciiCase } from "core/ascii"
-import { Duration } from "core/time"
-import { Hasher, Hash, FnvHasher } from "core/hash"
-import { thenSome } from "core/bool"
-import { lenUtf8, toDigit } from "core/char"
-import { len as arrayLen } from "core/array"
-import { len as sliceLen, first, last, get, iter as sliceIter } from "core/slice"
-import { blackBox, spinLoop } from "core/hint"
-import { RangeInclusive } from "core/ops"
+import { Option } from "option"
+import { Iterator, empty, repeat } from "iter"
+import { sizeOf, alignOf, needsDrop } from "mem"
+import { NonZeroUint32, Wrapping, Saturating, countOnesU32, leadingZerosU32, trailingZerosU32, swapBytesU32, rotateLeftU32Val, isPowerOfTwoU32, sqrtF64, absF64, floorF64, ceilF64 } from "num"
+import { isAsciiDigit, isAsciiAlphabetic, toAsciiUppercase, toAsciiLowercase, eqIgnoreAsciiCase } from "ascii"
+import { Duration } from "time"
+import { Hasher, Hash, FnvHasher } from "hash"
+import { thenSome } from "bool"
+import { lenUtf8, toDigit } from "char"
+import { len as arrayLen } from "array"
+import { len as sliceLen, first, last, get, iter as sliceIter } from "slice"
+import { blackBox, spinLoop } from "hint"
+import { RangeInclusive } from "ops"
 
 func main() {
     // Range and iterator adapters

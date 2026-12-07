@@ -102,7 +102,20 @@ impl<'tcx> Cx<'tcx> {
             for adj in adjs {
                 let kind = match adj.kind {
                     Adjust::NeverToAny => ExprKind::NeverToAny { source: id },
-                    Adjust::Deref => ExprKind::Deref { arg: id },
+                    Adjust::Deref(None) => ExprKind::Deref { arg: id },
+                    Adjust::Deref(Some(od)) => {
+                        let self_ty = self.thir.exprs[id].ty;
+                        let ref_ty = self.tcx.mk_ref(self.tcx.regions.re_erased, self_ty, od.mutbl);
+                        let borrow_kind = if od.mutbl.is_mut() { BorrowKind::Mut } else { BorrowKind::Shared };
+                        let borrowed = self.push(ExprKind::Borrow { borrow_kind, arg: id }, ref_ty, e.span);
+                        let fun = self.push(ExprKind::ZstLiteral, self.tcx.mk_fn_def(od.method, od.args), e.span);
+                        let target_ref_ty = self.tcx.mk_ref(self.tcx.regions.re_erased, adj.target, od.mutbl);
+                        let call = self.push(ExprKind::Call { fun, args: vec![borrowed], fn_span: e.span }, target_ref_ty, e.span);
+                        ExprKind::Deref { arg: call }
+                    }
+                    Adjust::Borrow(m) if matches!(adj.target.kind(), TyKind::RawPtr(..)) => {
+                        ExprKind::RawBorrow { mutability: m, arg: id }
+                    }
                     Adjust::Borrow(Mutability::Not) => ExprKind::Borrow { borrow_kind: BorrowKind::Shared, arg: id },
                     Adjust::Borrow(Mutability::Mut) => ExprKind::Borrow { borrow_kind: BorrowKind::Mut, arg: id },
                     Adjust::Unsize => ExprKind::PointerCoercion { cast: PointerCoercion::Unsize, source: id },
@@ -205,7 +218,9 @@ impl<'tcx> Cx<'tcx> {
                 let fun = self.push(if ok { ExprKind::ZstLiteral } else { ExprKind::Error }, fun_ty, *span);
                 let mut all = vec![self.mirror_expr(recv)];
                 all.extend(self.mirror_exprs(args));
-                ExprKind::Call { fun, args: all, fn_span: e.span }
+                // As in Rust, a method call's `fn_span` runs from the name
+                // on: `@trackCaller` locations point at the method.
+                ExprKind::Call { fun, args: all, fn_span: *span }
             }
             hir::ExprKind::Tup(es) => ExprKind::Tuple { fields: self.mirror_exprs(es) },
             hir::ExprKind::Array(es) => ExprKind::Array { fields: self.mirror_exprs(es) },
@@ -231,6 +246,17 @@ impl<'tcx> Cx<'tcx> {
             }
             hir::ExprKind::AssignOp(op, a, b) => ExprKind::AssignOp { op: op.node, lhs: self.mirror_expr(a), rhs: self.mirror_expr(b) },
             hir::ExprKind::Assign(a, b, _) => ExprKind::Assign { lhs: self.mirror_expr(a), rhs: self.mirror_expr(b) },
+            hir::ExprKind::Unary(UnOp::Deref, x) if self.is_overloaded(e) => {
+                let arg = self.mirror_expr(x);
+                let mutbl = match self.results.type_dependent_defs.get(&e.hir_id) {
+                    Some(&(_, m)) if self.tcx.lang_items().get(LangItem::DerefMut).is_some_and(|dm| self.tcx.opt_parent(m) == Some(dm)) => Mutability::Mut,
+                    _ => Mutability::Not,
+                };
+                let ref_ty = tcx.mk_ref(tcx.regions.re_erased, ty, mutbl);
+                let call_kind = self.overloaded_call(e, vec![arg]);
+                let call = self.push(call_kind, ref_ty, e.span);
+                ExprKind::Deref { arg: call }
+            }
             hir::ExprKind::Unary(UnOp::Deref, x) => ExprKind::Deref { arg: self.mirror_expr(x) },
             hir::ExprKind::Unary(_, x) if self.is_overloaded(e) => {
                 let args = vec![self.mirror_expr(x)];

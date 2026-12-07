@@ -6,6 +6,7 @@ import { Option } from "core/option"
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { Default } from "core/default"
+import { Debug, Formatter, Result as FmtResult } from "core/fmt"
 import { FnOnce } from "core/ops"
 
 /// An `Ordering` is the result of a comparison between two values.
@@ -20,6 +21,16 @@ implement Copy for Ordering {}
 
 implement Clone for Ordering {
     func clone(&self) -> Ordering { *self }
+}
+
+implement Debug for Ordering {
+    func fmt(&self, f: &mut Formatter) -> FmtResult {
+        match self {
+            Ordering.Less => f.writeStr("Less")
+            Ordering.Equal => f.writeStr("Equal")
+            Ordering.Greater => f.writeStr("Greater")
+        }
+    }
 }
 
 implement Ordering {

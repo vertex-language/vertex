@@ -33,7 +33,8 @@ pub fn extern_abi_from_symbol(abi: Option<Symbol>) -> ExternAbi {
     match abi.as_str() {
         "C" | "c" => ExternAbi::C { unwind: false },
         "C-unwind" => ExternAbi::C { unwind: true },
-        "Rust" => ExternAbi::Rust,
+        // Vertex's own calling convention is Rust's.
+        "Vertex" | "Rust" => ExternAbi::Rust,
         "rust-call" => ExternAbi::RustCall,
         "rust-cold" => ExternAbi::RustCold,
         "rust-intrinsic" => ExternAbi::Intrinsic,

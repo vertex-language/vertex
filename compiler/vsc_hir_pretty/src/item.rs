@@ -13,7 +13,10 @@ impl<'a> Printer<'a> {
     // -----------------------------------------------------------------------
 
     pub(super) fn mod_items(&mut self, m: &Mod) {
-        for (i, &id) in m.item_ids.iter().enumerate() {
+        // Only this crate: extern crates are compiled along with it, but
+        // like rustc's `-Z unpretty=hir`, the dump shows just this one.
+        let ids = m.item_ids.iter().filter(|id| !self.krate.extern_roots.contains(&id.owner_id));
+        for (i, &id) in ids.enumerate() {
             if i > 0 {
                 self.nl();
             }

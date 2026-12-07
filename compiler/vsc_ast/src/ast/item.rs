@@ -337,6 +337,10 @@ pub struct FieldDef {
     pub id: NodeId,
     pub span: Span,
     pub vis: Visibility,
+    /// `var` on a class field: mutable through shared class references.
+    pub is_var: bool,
+    /// `weak var` on a class field: sugar for `var f: Weak<T>`.
+    pub is_weak: bool,
     /// `None` for tuple fields.
     pub ident: Option<Ident>,
     pub ty: P<Ty>,

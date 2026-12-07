@@ -131,6 +131,7 @@ symbols! {
         vec,
         assert,
         assertEq,
+        assertNe,
         panic,
         todo,
         unreachable,
@@ -247,6 +248,7 @@ symbols! {
         panicHandler,
         threadLocal,
         thread_local,
+        weak,
     }
 }
 

@@ -398,7 +398,7 @@ impl Printer {
                     fmt(self, f, &mut sep);
                 }
             }
-            BuiltinKind::AssertEq { left, right, msg } => {
+            BuiltinKind::AssertEq { left, right, msg, .. } => {
                 sep(self);
                 self.expr(left);
                 sep(self);

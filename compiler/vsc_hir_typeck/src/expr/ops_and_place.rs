@@ -139,8 +139,12 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             UnOp::Deref => match *t.kind() {
                 TyKind::Ref(_, inner, _) | TyKind::RawPtr(inner, _) => inner,
                 _ => {
-                    self.err(e.span, format!("type `{}` cannot be dereferenced", self.ty_str(t))).with_code(ErrCode(614)).emit();
-                    tcx.types.error
+                    if let Some(out) = self.check_overloaded_deref(e, x, t) {
+                        out
+                    } else {
+                        self.err(e.span, format!("type `{}` cannot be dereferenced", self.ty_str(t))).with_code(ErrCode(614)).emit();
+                        tcx.types.error
+                    }
                 }
             },
             UnOp::Not => match t.kind() {
@@ -173,11 +177,14 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
     }
 
     /// `x as T`, once both types are known.
-    pub fn check_cast(&self, span: Span, from: Ty<'tcx>, to: Ty<'tcx>) {
+    pub fn check_cast(&self, src_id: hir::HirId, span: Span, from: Ty<'tcx>, to: Ty<'tcx>) {
         let infcx = self.infcx;
         let from = infcx.resolve_vars_if_possible(from);
         let to = infcx.resolve_vars_if_possible(to);
         if self.references_error(from) || self.references_error(to) {
+            return;
+        }
+        if self.try_coerce_unsize(src_id, from, to) {
             return;
         }
         if infcx.probe(|| self.try_coerce(None, from, to).is_ok()) {
@@ -241,14 +248,22 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         t
     }
 
-    /// The type's next step for autoderef: through references, and through
-    /// a class value to the class (exception 3).
+    /// The type's next step for autoderef: through references, through a
+    /// class value to the class (exception 3), and through `Deref` impls.
     pub fn autoderef_step(&self, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
         match *self.infcx.shallow_resolve(t).kind() {
             TyKind::Ref(_, inner, _) => Some(inner),
             TyKind::Adt(d, args) if self.tcx.is_lang_item(d.did(), LangItem::Class) && args.len() == 1 => Some(args[0].expect_ty()),
             _ => None,
         }
+    }
+
+    pub fn autoderef_step_full(&self, t: Ty<'tcx>, span: Span, register: bool) -> Option<(Ty<'tcx>, Option<OverloadedDeref<'tcx>>)> {
+        if let Some(inner) = self.autoderef_step(t) {
+            return Some((inner, None));
+        }
+        let (target, od) = self.try_overloaded_deref(t, Mutability::Not, span, register)?;
+        Some((target, Some(od)))
     }
 
     pub(super) fn check_field(&self, e: &hir::Expr, base: &hir::Expr, ident: Ident) -> Ty<'tcx> {
@@ -264,7 +279,6 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                         self.write_adjustments(base.hir_id, adj);
                         return self.instantiate_type_of(f.did, args, e.span);
                     }
-                    break;
                 }
                 TyKind::Tuple(tys) => {
                     if let Ok(i) = ident.as_str().parse::<usize>() {
@@ -279,9 +293,9 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                 TyKind::Error => return t,
                 _ => {}
             }
-            match self.autoderef_step(t) {
-                Some(next) => {
-                    adj.push(Adjustment { kind: Adjust::Deref, target: next });
+            match self.autoderef_step_full(t, e.span, true) {
+                Some((next, od)) => {
+                    adj.push(Adjustment { kind: Adjust::Deref(od), target: next });
                     t = self.structurally_resolve(next, base.span);
                 }
                 None => break,
@@ -310,7 +324,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         let it = self.check_expr(idx);
         let mut t = self.structurally_resolve(bt, base.span);
         let mut adj = Vec::new();
-        loop {
+        for _ in 0..16 {
             let elem = match *t.kind() {
                 TyKind::Array(elem, _) | TyKind::Slice(elem) => Some((elem, tcx.mk_ty(TyKind::Slice(elem)))),
                 TyKind::Str => Some((tcx.types.error, tcx.types.str_)),
@@ -337,16 +351,20 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                 self.demand_coerce(idx, it, tcx.types.usize);
                 return elem;
             }
-            match self.autoderef_step(t) {
-                Some(next) => {
-                    adj.push(Adjustment { kind: Adjust::Deref, target: next });
+            if let Some((method, args)) = self.lookup_op_method(LangItem::Index, "index", t, Some(it), e.span) {
+                adj.push(Adjustment { kind: Adjust::Borrow(Mutability::Not), target: tcx.mk_ref(tcx.regions.re_erased, t, Mutability::Not) });
+                self.write_adjustments(base.hir_id, adj);
+                self.write_resolution(e.hir_id, DefKind::AssocFn, method);
+                self.write_args(e.hir_id, args);
+                return self.op_output(LangItem::Index, args, e.span);
+            }
+            match self.autoderef_step_full(t, e.span, true) {
+                Some((next, od)) => {
+                    adj.push(Adjustment { kind: Adjust::Deref(od), target: next });
                     t = self.structurally_resolve(next, base.span);
                 }
                 None => break,
             }
-        }
-        if let Some(elem) = self.check_overloaded_index(e, base, bt, it) {
-            return elem;
         }
         self.err(e.span, format!("cannot index into a value of type `{}`", self.ty_str(bt))).with_code(ErrCode(608)).emit();
         tcx.types.error

@@ -313,7 +313,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             let (Some(fn_once), Some(output_item)) = (fn_once, output_item) else { continue };
             self.register_trait(tr, e.span);
             self.select_where_possible();
-            let mut adj: Vec<Adjustment<'tcx>> = derefs.iter().map(|&target| Adjustment { kind: Adjust::Deref, target }).collect();
+            let mut adj: Vec<Adjustment<'tcx>> = derefs.iter().map(|&target| Adjustment { kind: Adjust::Deref(None), target }).collect();
             if let Some(m) = borrow {
                 adj.push(Adjustment { kind: Adjust::Borrow(m), target: tcx.mk_ref(tcx.regions.re_erased, t, m) });
             }

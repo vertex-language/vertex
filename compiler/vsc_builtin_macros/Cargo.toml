@@ -7,10 +7,10 @@ license.workspace = true
 
 [dependencies]
 vsc_ast.workspace = true
+vsc_ast_pretty.workspace = true
 vsc_errors.workspace = true
+vsc_lexer.workspace = true
+vsc_parse.workspace = true
 vsc_parse_format.workspace = true
 vsc_session.workspace = true
 vsc_span.workspace = true
-
-[dev-dependencies]
-vsc_parse.workspace = true

@@ -60,7 +60,8 @@ pub fn lower_to_hir(psess: &ParseSess, krate: &ast::Crate, resolver: &ResolverOu
         assoc_children: None,
     };
     item::lower_crate(&mut lcx, krate);
-    hir::Crate { owners: lcx.owners }
+    let extern_roots = krate.extern_crates.iter().map(|e| resolver.node_id_to_def_id[&e.id]).collect();
+    hir::Crate { owners: lcx.owners, extern_roots }
 }
 
 pub(crate) struct LoweringContext<'a> {

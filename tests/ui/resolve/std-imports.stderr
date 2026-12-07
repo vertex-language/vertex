@@ -1,16 +1,49 @@
-error[E0463]: can't find crate for `std`
- --> $DIR/std-imports.vs:3:8
+error[E0463]: can't find package `fs`
+ --> $DIR/std-imports.vs:6:8
   |
-3 | import "std/fs" //~ ERROR can't find crate for `std`
-  |        ^^^^^^^^ can't find crate
+6 | import "fs" //~ ERROR can't find package `fs`
+  |        ^^^^ the standard library doesn't have this package yet
   |
-  = note: vsc can't build the standard library yet, so only this crate's own packages can be imported
+  = note: `fs` is planned for the standard library, which is still being written
+
+error[E0432]: unresolved import `std/io`
+ --> $DIR/std-imports.vs:7:8
+  |
+7 | import "std/io" //~ ERROR unresolved import `std/io`
+  |        ^^^^^^^^ standard library paths don't start with `std/`
+  |
+  = help: write `import "io"`
+
+error[E0463]: can't find package `net`
+ --> $DIR/std-imports.vs:8:8
+  |
+8 | import "net/http" //~ ERROR can't find package `net`
+  |        ^^^^^^^^^^ the standard library doesn't have this package yet
+  |
+  = note: `net` is planned for the standard library, which is still being written
+  = help: `http` is its own package: `import "http"`
+
+error[E0463]: can't find package `@acme/web`
+ --> $DIR/std-imports.vs:9:8
+  |
+9 | import "@acme/web" //~ ERROR can't find package `@acme/web`
+  |        ^^^^^^^^^^^ not in the standard library or this crate's dependencies
+  |
+  = help: add `@acme/web` to `[dependencies]` in `vs.mod`, or pass `--extern @acme/web=PATH`
 
 error[E0432]: unresolved import `./missing`
- --> $DIR/std-imports.vs:5:8
-  |
-5 | import "./missing" //~ ERROR unresolved import `./missing`
-  |        ^^^^^^^^^^^ no package `missing` in `test`
+  --> $DIR/std-imports.vs:10:8
+   |
+10 | import "./missing" //~ ERROR unresolved import `./missing`
+   |        ^^^^^^^^^^^ no package `missing` in `test`
 
-error: aborting due to 2 previous errors
+error[E0432]: unresolved import `../above`
+  --> $DIR/std-imports.vs:11:8
+   |
+11 | import "../above" //~ ERROR unresolved import `../above`
+   |        ^^^^^^^^^^ `../` goes above the crate root
+   |
+   = note: `../` reaches this crate's other packages; import another crate by its name
+
+error: aborting due to 6 previous errors
 

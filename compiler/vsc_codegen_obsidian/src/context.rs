@@ -7,7 +7,7 @@ use obsidian::ir;
 use vsc_middle::middle::codegen_fn_attrs::{CodegenFnAttrFlags, Linkage};
 use vsc_middle::mono::Visibility;
 use vsc_middle::ty::layout::{LayoutCx, TyAndLayout};
-use vsc_middle::ty::{GenericArgsRef, Instance, PolyFnSig, Ty, TyCtxt};
+use vsc_middle::ty::{GenericArgsRef, Instance, PolyFnSig, Ty, TyCtxt, TyKind};
 use vsc_span::def_id::DefId;
 use vsc_target::callconv::FnAbi;
 
@@ -33,8 +33,12 @@ pub struct CodegenCx<'tcx> {
     pub instances: RefCell<HashMap<Instance<'tcx>, ObsVal>>,
     pub statics: RefCell<HashMap<DefId, ObsVal>>,
     pub const_str_globals: RefCell<HashMap<String, ObsVal>>,
+    /// `Location` constants for `@trackCaller` calls, by file, line and column.
+    pub caller_locations: RefCell<HashMap<(String, u32, u32), ObsVal>>,
     pub fn_def_trampolines: RefCell<HashMap<(DefId, GenericArgsRef<'tcx>), ObsVal>>,
     pub fn_ptr_trampolines: RefCell<HashMap<Ty<'tcx>, ObsVal>>,
+    pub vtables: RefCell<HashMap<(Ty<'tcx>, Ty<'tcx>), ObsVal>>,
+    pub noop_drop_fn: Cell<Option<ObsVal>>,
     pub zst_env_global: Cell<Option<ObsVal>>,
     pub panic_fn: Cell<Option<ObsVal>>,
     pub udivrem128_fn: Cell<Option<(ObsType, ObsVal)>>,
@@ -59,8 +63,11 @@ impl<'tcx> CodegenCx<'tcx> {
             instances: RefCell::new(HashMap::new()),
             statics: RefCell::new(HashMap::new()),
             const_str_globals: RefCell::new(HashMap::new()),
+            caller_locations: RefCell::new(HashMap::new()),
             fn_def_trampolines: RefCell::new(HashMap::new()),
             fn_ptr_trampolines: RefCell::new(HashMap::new()),
+            vtables: RefCell::new(HashMap::new()),
+            noop_drop_fn: Cell::new(None),
             zst_env_global: Cell::new(None),
             panic_fn: Cell::new(None),
             udivrem128_fn: Cell::new(None),
@@ -232,10 +239,96 @@ impl<'tcx> CodegenCx<'tcx> {
         (g, len)
     }
 
+    /// The file, line and column (both from 1) that `span` starts at, as
+    /// panic messages show them.
+    pub fn span_location(&self, span: vsc_span::Span) -> (String, u32, u32) {
+        let sm = &self.tcx.sess.source_map;
+        match (sm.lookup_source_file(span.lo()), sm.lookup_char_pos(span.lo())) {
+            (Some(f), Some(loc)) => (f.name.to_string(), loc.line as u32, loc.col as u32 + 1),
+            _ => ("<unknown>".to_string(), 0, 0),
+        }
+    }
+
+    /// A pointer to a constant `Location` for `span` (Rust's
+    /// `const_caller_location`), or `None` without the lang item.
+    pub fn const_caller_location(&self, span: vsc_span::Span) -> Option<ObsVal> {
+        let loc_ty = self.tcx.caller_location_ty()?;
+        let key = self.span_location(span);
+        if let Some(&g) = self.caller_locations.borrow().get(&key) {
+            return Some(g);
+        }
+        let TyKind::Ref(_, adt_ty, _) = *loc_ty.kind() else { return None };
+        let layout = self.layout_of(adt_ty);
+        let (file, line, col) = &key;
+        let (file_ptr, file_len) = self.const_bytes_global(file.as_bytes());
+        let (file_sym, _, _) = file_ptr.as_sym()?;
+        let mut bytes = vec![0u8; layout.size.bytes() as usize];
+        let ptr_size = self.tcx.data_layout.pointer_size().bytes() as usize;
+        let file_off = layout.fields.offset(0).bytes() as usize;
+        bytes[file_off + ptr_size..file_off + 2 * ptr_size]
+            .copy_from_slice(&(file_len as u64).to_le_bytes()[..ptr_size]);
+        let line_off = layout.fields.offset(1).bytes() as usize;
+        bytes[line_off..line_off + 4].copy_from_slice(&line.to_le_bytes());
+        let col_off = layout.fields.offset(2).bytes() as usize;
+        bytes[col_off..col_off + 4].copy_from_slice(&col.to_le_bytes());
+        let relocs = [ir::DataReloc { offset: file_off as u32, sym: file_sym, addend: 0 }];
+        let name = self.fresh_const_name("__vsc_location");
+        let align = layout.align.bytes().max(1) as u32;
+        let mut module = self.module.borrow_mut();
+        let sym = module.declare_static(&name, align);
+        module.define_static(sym, &bytes, align, &relocs, ir::Linkage::Local, false);
+        drop(module);
+        let g = ObsVal::sym_addr(sym, true);
+        self.caller_locations.borrow_mut().insert(key, g);
+        Some(g)
+    }
+
     /// Declares C `malloc(size_t) -> *mut u8`.
     pub fn c_malloc(&self) -> ObsVal {
         let fn_ty = self.type_func(&[self.type_isize()], self.type_ptr(), false);
         self.declare_raw_fn("malloc", ir::CallConv::C, fn_ty)
+    }
+
+    /// Declares C `free(*mut u8)`.
+    pub fn c_free(&self) -> ObsVal {
+        let fn_ty = self.type_func(&[self.type_ptr()], self.type_void(), false);
+        self.declare_raw_fn("free", ir::CallConv::C, fn_ty)
+    }
+
+    /// Whether the global allocator symbols (`__vertex_alloc` / `__vertex_dealloc`)
+    /// are available (i.e. `std` is linked).
+    pub fn has_global_allocator(&self) -> bool {
+        let li = self.tcx.lang_items();
+        li.get(vsc_hir::LangItem::String).is_some()
+            && li.get(vsc_hir::LangItem::PanicImpl).is_some()
+    }
+
+    /// Declares `__vertex_alloc(size: usize, align: usize) -> *mut u8`.
+    pub fn vertex_alloc_fn(&self) -> (ObsType, ObsVal) {
+        let usize_ty = self.type_isize();
+        let fn_ty = self.type_func(&[usize_ty, usize_ty], self.type_ptr(), false);
+        let fn_val = self.declare_raw_fn("__vertex_alloc", ir::CallConv::C, fn_ty);
+        (fn_ty, fn_val)
+    }
+
+    /// Declares `__vertex_dealloc(ptr: *mut u8, size: usize, align: usize)`.
+    pub fn vertex_dealloc_fn(&self) -> (ObsType, ObsVal) {
+        let usize_ty = self.type_isize();
+        let fn_ty = self.type_func(&[self.type_ptr(), usize_ty, usize_ty], self.type_void(), false);
+        let fn_val = self.declare_raw_fn("__vertex_dealloc", ir::CallConv::C, fn_ty);
+        (fn_ty, fn_val)
+    }
+
+    /// Layout of a reference-counted class heap allocation:
+    /// `[strong: usize | weak: usize | padding... | fields: Inner]`.
+    /// Returns `(ptr_size, data_offset, total_size, total_align)`.
+    pub fn class_header_layout(&self, inner_layout: vsc_middle::ty::layout::TyAndLayout<'tcx>) -> (u64, u64, u64, u64) {
+        let ptr_size = (self.tcx.target.pointer_width / 8) as u64;
+        let header_size = 2 * ptr_size;
+        let total_align = inner_layout.align.bytes().max(ptr_size);
+        let data_offset = (header_size + total_align - 1) & !(total_align - 1);
+        let total_size = data_offset + inner_layout.size.bytes();
+        (ptr_size, data_offset, total_size, total_align)
     }
 
     /// Declares C `memcmp(const void*, const void*, size_t) -> i32`.
@@ -425,5 +518,130 @@ impl<'tcx> CodegenCx<'tcx> {
 
         self.panic_fn.set(Some(llfn));
         llfn
+    }
+
+    /// Emits (or retrieves) a shared no-op `drop_in_place` stub `fn(ptr) -> void`
+    /// for vtables whose concrete type does not need drop.
+    pub fn get_noop_drop_fn(&self) -> ObsVal {
+        if let Some(f) = self.noop_drop_fn.get() {
+            return f;
+        }
+        let fn_ty = self.type_func(&[self.type_ptr()], self.type_void(), false);
+        let llfn = self.declare_raw_fn("__vsc_noop_drop", ir::CallConv::C, fn_ty);
+        self.set_linkage_and_visibility(llfn, Linkage::Internal, Visibility::Default);
+        let (sym, _, _) = llfn.as_sym().unwrap();
+        self.entry_block_claimed.borrow_mut().insert(sym);
+        self.with_func_mut(sym, |func| {
+            func.ret(&[]);
+        });
+        self.noop_drop_fn.set(Some(llfn));
+        llfn
+    }
+
+    /// Emits (or retrieves) the static vtable for `(concrete_ty, dyn_ty)`.
+    ///
+    /// Layout (matching Rust): `[drop_in_place, size, align, method_0, method_1, ...]`.
+    pub fn get_vtable(&self, concrete_ty: Ty<'tcx>, dyn_ty: Ty<'tcx>) -> ObsVal {
+        let concrete_ty = self.tcx.erase_regions(concrete_ty);
+        let dyn_ty = self.tcx.erase_regions(dyn_ty);
+        if let Some(&v) = self.vtables.borrow().get(&(concrete_ty, dyn_ty)) {
+            return v;
+        }
+        let ptr_bytes = self.tcx.data_layout.pointer_size().bytes() as usize;
+        let concrete_layout = self.layout_of(concrete_ty);
+        let methods = match *dyn_ty.kind() {
+            TyKind::Dynamic(preds, _) => {
+                if let Some((principal_def, principal_args)) =
+                    vsc_middle::ty::principal_trait(self.tcx, preds)
+                {
+                    vsc_middle::ty::vtable_methods(
+                        self.tcx,
+                        principal_def,
+                        principal_args,
+                        concrete_ty,
+                    )
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => Vec::new(),
+        };
+
+        let total_slots = 3 + methods.len();
+        let mut bytes = vec![0u8; total_slots * ptr_bytes];
+        let mut relocs = Vec::with_capacity(1 + methods.len());
+
+        // Slot 0: `drop_in_place` for `concrete_ty`.
+        let drop_fn = if self.tcx.needs_drop_raw(concrete_ty) {
+            self.get_fn(Instance::resolve_drop_in_place(self.tcx, concrete_ty))
+        } else {
+            self.get_noop_drop_fn()
+        };
+        let (drop_sym, _, _) = drop_fn.as_sym().expect("drop_fn must be a function symbol");
+        relocs.push(ir::DataReloc {
+            offset: 0,
+            sym: drop_sym,
+            addend: 0,
+        });
+
+        // Slot 1: `size` in bytes.
+        let write_word = |buf: &mut [u8], val: u64| match self.tcx.data_layout.endian {
+            vsc_abi::Endian::Little => {
+                let raw = val.to_le_bytes();
+                buf.copy_from_slice(&raw[..ptr_bytes]);
+            }
+            vsc_abi::Endian::Big => {
+                let raw = val.to_be_bytes();
+                buf.copy_from_slice(&raw[8 - ptr_bytes..]);
+            }
+        };
+        write_word(
+            &mut bytes[ptr_bytes..2 * ptr_bytes],
+            concrete_layout.size.bytes(),
+        );
+        // Slot 2: `align` in bytes.
+        write_word(
+            &mut bytes[2 * ptr_bytes..3 * ptr_bytes],
+            concrete_layout.align.bytes(),
+        );
+
+        // Slots 3..: object-safe trait methods.
+        for (i, (method_def, method_trait_args)) in methods.into_iter().enumerate() {
+            let mut inst = Instance::try_resolve(self.tcx, method_def, method_trait_args)
+                .unwrap_or_else(|| Instance::new_raw(method_def, method_trait_args));
+            if inst.def.requires_caller_location(self.tcx) {
+                inst = Instance {
+                    def: vsc_middle::ty::InstanceKind::ReifyShim(inst.def_id()),
+                    args: inst.args,
+                };
+            }
+            let llfn = self.get_fn(inst);
+            let (fn_sym, _, _) = llfn.as_sym().expect("vtable method must be a function symbol");
+            relocs.push(ir::DataReloc {
+                offset: ((3 + i) * ptr_bytes) as u32,
+                sym: fn_sym,
+                addend: 0,
+            });
+        }
+
+        let name = self.fresh_const_name("__vsc_vtable");
+        let sym = {
+            let mut module = self.module.borrow_mut();
+            let sym = module.declare_static(&name, ptr_bytes as u32);
+            // Vtables contain function pointer relocations, so they must live in
+            // writable data (`__DATA` on Mach-O) rather than read-only `__TEXT,__const`.
+            module.define_static(
+                sym,
+                &bytes,
+                ptr_bytes as u32,
+                &relocs,
+                ir::Linkage::Local,
+                false,
+            );
+            sym
+        };
+        let val = ObsVal::sym_addr(sym, false);
+        self.vtables.borrow_mut().insert((concrete_ty, dyn_ty), val);
+        val
     }
 }

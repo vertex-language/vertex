@@ -64,9 +64,10 @@ pub fn try_codegen_intrinsic<'a, 'tcx>(
     }
 
     let li = tcx.lang_items();
-    if Some(def_id) == li.get(LangItem::Panic)
-        || Some(def_id) == li.get(LangItem::PanicFmt)
-        || Some(def_id) == li.get(LangItem::AssertFailed)
+    if li.get(LangItem::PanicImpl).is_none()
+        && (Some(def_id) == li.get(LangItem::Panic)
+            || Some(def_id) == li.get(LangItem::PanicFmt)
+            || Some(def_id) == li.get(LangItem::AssertFailed))
     {
         bx.call_panic_abort("panicked at runtime");
         return true;
@@ -83,11 +84,29 @@ fn codegen_named_intrinsic<'a, 'tcx>(
     dest: PlaceRef<'tcx, ObsVal>,
 ) -> bool {
     match name {
+        // `Location.caller()`: the location a `@trackCaller` function was
+        // called from, or this call's own.
+        "caller_location" => match crate::callee::current_caller_location(bx) {
+            Some(loc) => {
+                bx.store_operand(loc.val, dest);
+                true
+            }
+            None => false,
+        },
         "slice_len" => {
             if let Some(slice_op) = args.first()
                 && let OperandValue::Pair(_, len) = slice_op.val
             {
                 bx.store_operand(OperandValue::Immediate(len), dest);
+                return true;
+            }
+            false
+        }
+        "slice_from_raw_parts" => {
+            if let [data, len] = args
+                && let (OperandValue::Immediate(p), OperandValue::Immediate(n)) = (data.val, len.val)
+            {
+                bx.store_operand(OperandValue::Pair(p, n), dest);
                 return true;
             }
             false
@@ -123,6 +142,68 @@ fn codegen_named_intrinsic<'a, 'tcx>(
             }
             false
         }
+        "size_of_val" => {
+            let Some(&ref_op) = args.first() else {
+                return false;
+            };
+            let pointee = match *ref_op.layout.ty.kind() {
+                TyKind::Ref(_, inner, _) | TyKind::RawPtr(inner, _) => inner,
+                _ => return false,
+            };
+            let size_val = match *pointee.kind() {
+                TyKind::Dynamic(..) => {
+                    let OperandValue::Pair(_, vtable_ptr) = ref_op.val else {
+                        return false;
+                    };
+                    let ptr_size = bx.cx.tcx.data_layout.pointer_size().bytes();
+                    let ptr_align = vsc_abi::Align::from_bytes(ptr_size).unwrap();
+                    let slot = bx.ptradd(vtable_ptr, ptr_size);
+                    bx.load(bx.cx.type_isize(), slot, ptr_align)
+                }
+                TyKind::Slice(elem) => {
+                    let OperandValue::Pair(_, len) = ref_op.val else {
+                        return false;
+                    };
+                    let el = bx.cx.layout_of(elem);
+                    let stride = el.size.align_to(el.align).bytes();
+                    bx.mul(len, bx.cx.const_usize(stride))
+                }
+                TyKind::Str => {
+                    let OperandValue::Pair(_, len) = ref_op.val else {
+                        return false;
+                    };
+                    len
+                }
+                _ => bx.cx.const_usize(bx.cx.layout_of(pointee).size.bytes()),
+            };
+            bx.store_operand(OperandValue::Immediate(size_val), dest);
+            true
+        }
+        "align_of_val" => {
+            let Some(&ref_op) = args.first() else {
+                return false;
+            };
+            let pointee = match *ref_op.layout.ty.kind() {
+                TyKind::Ref(_, inner, _) | TyKind::RawPtr(inner, _) => inner,
+                _ => return false,
+            };
+            let align_val = match *pointee.kind() {
+                TyKind::Dynamic(..) => {
+                    let OperandValue::Pair(_, vtable_ptr) = ref_op.val else {
+                        return false;
+                    };
+                    let ptr_size = bx.cx.tcx.data_layout.pointer_size().bytes();
+                    let ptr_align = vsc_abi::Align::from_bytes(ptr_size).unwrap();
+                    let slot = bx.ptradd(vtable_ptr, 2 * ptr_size);
+                    bx.load(bx.cx.type_isize(), slot, ptr_align)
+                }
+                TyKind::Slice(elem) => bx.cx.const_usize(bx.cx.layout_of(elem).align.bytes()),
+                TyKind::Str => bx.cx.const_usize(1),
+                _ => bx.cx.const_usize(bx.cx.layout_of(pointee).align.bytes()),
+            };
+            bx.store_operand(OperandValue::Immediate(align_val), dest);
+            true
+        }
         "needs_drop" => {
             let ty = fn_args.iter().find_map(|a| match a {
                 vsc_middle::ty::GenericArg::Type(t) => Some(*t),
@@ -131,6 +212,41 @@ fn codegen_named_intrinsic<'a, 'tcx>(
             if let Some(ty) = ty {
                 let needs = bx.cx.tcx.needs_drop_raw(ty);
                 bx.store_operand(OperandValue::Immediate(bx.cx.const_bool(needs)), dest);
+                return true;
+            }
+            false
+        }
+        "wrapping_add" | "wrapping_sub" | "wrapping_mul" => {
+            if let [lhs, rhs] = args {
+                let op = match name {
+                    "wrapping_add" => BinOp::Add,
+                    "wrapping_sub" => BinOp::Sub,
+                    _ => BinOp::Mul,
+                };
+                let val = bx.codegen_binary_op(op, *lhs, *rhs, dest.layout.ty);
+                bx.store_operand(val, dest);
+                return true;
+            }
+            false
+        }
+        "add_with_overflow" | "sub_with_overflow" | "mul_with_overflow" => {
+            if let [lhs, rhs] = args {
+                let op = match name {
+                    "add_with_overflow" => BinOp::Add,
+                    "sub_with_overflow" => BinOp::Sub,
+                    _ => BinOp::Mul,
+                };
+                let val = bx.codegen_checked_binary_op(op, *lhs, *rhs);
+                let ordered = match val {
+                    OperandValue::Pair(a, b)
+                        if dest.layout.fields.count() >= 2
+                            && dest.layout.fields.offset(0) > dest.layout.fields.offset(1) =>
+                    {
+                        OperandValue::Pair(b, a)
+                    }
+                    other => other,
+                };
+                bx.store_operand(ordered, dest);
                 return true;
             }
             false
@@ -321,7 +437,7 @@ fn codegen_named_intrinsic<'a, 'tcx>(
             }
             false
         }
-        "volatile_load" => {
+        "volatile_load" | "read_via_copy" => {
             if let Some(arg) = args.first()
                 && let OperandValue::Immediate(ptr) = arg.val
             {
@@ -332,7 +448,7 @@ fn codegen_named_intrinsic<'a, 'tcx>(
             }
             false
         }
-        "volatile_store" => {
+        "volatile_store" | "write_via_move" => {
             if args.len() == 2
                 && let OperandValue::Immediate(ptr) = args[0].val
             {
@@ -350,7 +466,356 @@ fn codegen_named_intrinsic<'a, 'tcx>(
             bx.call_panic_abort("explicit abort");
             true
         }
+        "type_name" => {
+            let ty = fn_args.iter().find_map(|a| match a {
+                vsc_middle::ty::GenericArg::Type(t) => Some(*t),
+                _ => None,
+            });
+            if let Some(ty) = ty {
+                let s = format_vertex_type_name(bx.cx.tcx, ty);
+                let (ptr, len) = bx.cx.const_bytes_global(s.as_bytes());
+                bx.store_operand(OperandValue::Pair(ptr, bx.cx.const_usize(len as u64)), dest);
+                return true;
+            }
+            false
+        }
+        "class_strong_count"
+        | "class_weak_count"
+        | "class_ptr_eq"
+        | "class_address"
+        | "class_downgrade"
+        | "class_weak_upgrade"
+        | "class_weak_clone"
+        | "class_weak_drop"
+        | "class_weak_strong_count"
+        | "class_weak_weak_count" => codegen_class_intrinsic(bx, name, fn_args, args, dest),
         other if other.starts_with("atomic_") => codegen_atomic_intrinsic(bx, other, args, dest),
+        _ => false,
+    }
+}
+
+fn format_vertex_type_name<'tcx>(tcx: vsc_middle::ty::TyCtxt<'tcx>, ty: Ty<'tcx>) -> String {
+    if let TyKind::Adt(adt, args) = *ty.kind()
+        && tcx.is_lang_item(adt.did(), LangItem::Class)
+        && args.len() == 1
+    {
+        let inner = args[0].expect_ty();
+        let name = short_ty_name(tcx, inner);
+        let kind = if vsc_trait_selection::class_is_atomic(tcx, inner) {
+            "Arc"
+        } else {
+            "Rc"
+        };
+        return format!("{name} (class → {kind}<{name}>)");
+    }
+    short_ty_name(tcx, ty)
+}
+
+fn short_ty_name<'tcx>(tcx: vsc_middle::ty::TyCtxt<'tcx>, ty: Ty<'tcx>) -> String {
+    match *ty.kind() {
+        TyKind::Adt(adt, args) => {
+            if tcx.is_lang_item(adt.did(), LangItem::String) {
+                return "string".to_string();
+            }
+            if tcx.is_lang_item(adt.did(), LangItem::Class) && args.len() == 1 {
+                return short_ty_name(tcx, args[0].expect_ty());
+            }
+            let base = tcx.item_name(adt.did()).as_str().to_string();
+            let ty_args: Vec<String> = args
+                .iter()
+                .filter_map(|a| match a {
+                    vsc_middle::ty::GenericArg::Type(t) => Some(short_ty_name(tcx, *t)),
+                    _ => None,
+                })
+                .collect();
+            if ty_args.is_empty() {
+                base
+            } else {
+                format!("{base}<{}>", ty_args.join(", "))
+            }
+        }
+        TyKind::Ref(_, inner, m) => {
+            if matches!(inner.kind(), TyKind::Str) && !m.is_mut() {
+                "&string".to_string()
+            } else if m.is_mut() {
+                format!("&mut {}", short_ty_name(tcx, inner))
+            } else {
+                format!("&{}", short_ty_name(tcx, inner))
+            }
+        }
+        TyKind::Slice(elem) => format!("[{}]", short_ty_name(tcx, elem)),
+        TyKind::Tuple(tys) => {
+            let parts: Vec<String> = tys.iter().map(|t| short_ty_name(tcx, *t)).collect();
+            format!("({})", parts.join(", "))
+        }
+        _ => tcx.ty_to_string(ty),
+    }
+}
+
+fn unwrap_class_inner<'tcx>(tcx: vsc_middle::ty::TyCtxt<'tcx>, ty: Ty<'tcx>) -> Ty<'tcx> {
+    match *ty.kind() {
+        TyKind::Adt(adt, args) if tcx.is_lang_item(adt.did(), LangItem::Class) && args.len() == 1 => {
+            args[0].expect_ty()
+        }
+        _ => ty,
+    }
+}
+
+fn codegen_class_intrinsic<'a, 'tcx>(
+    bx: &mut Builder<'a, 'tcx>,
+    name: &str,
+    fn_args: GenericArgsRef<'tcx>,
+    args: &[OperandRef<'tcx, ObsVal>],
+    dest: PlaceRef<'tcx, ObsVal>,
+) -> bool {
+    let tcx = bx.cx.tcx;
+    let ptr_size = (tcx.target.pointer_width / 8) as u64;
+    let ptr_align = vsc_abi::Align::from_bytes(ptr_size).unwrap();
+    let ty_param = fn_args.iter().find_map(|a| match a {
+        vsc_middle::ty::GenericArg::Type(t) => Some(*t),
+        _ => None,
+    });
+    let inner_ty = ty_param.map(|t| unwrap_class_inner(tcx, t)).unwrap_or(tcx.types.unit);
+
+    // Helper: load the header pointer from `&Class<T>` (which points to a slot holding `header_ptr`).
+    let load_header_from_class_ref = |bx: &Builder<'a, 'tcx>, arg: OperandRef<'tcx, ObsVal>| -> Option<ObsVal> {
+        if let OperandValue::Immediate(ref_ptr) = arg.val {
+            Some(bx.load(bx.cx.type_ptr(), ref_ptr, ptr_align))
+        } else {
+            None
+        }
+    };
+
+    match name {
+        "class_strong_count" => {
+            let Some(hdr) = args.first().and_then(|a| load_header_from_class_ref(bx, *a)) else {
+                return false;
+            };
+            let cnt = if vsc_trait_selection::class_is_atomic(tcx, inner_ty) {
+                bx.atomic_load(bx.cx.type_isize(), obsidian::ir::MemOrder::Acquire, hdr)
+            } else {
+                bx.load(bx.cx.type_isize(), hdr, ptr_align)
+            };
+            bx.store_operand(OperandValue::Immediate(cnt), dest);
+            true
+        }
+        "class_weak_count" => {
+            let Some(hdr) = args.first().and_then(|a| load_header_from_class_ref(bx, *a)) else {
+                return false;
+            };
+            let weak_ptr = bx.ptradd(hdr, ptr_size);
+            let raw = if vsc_trait_selection::class_is_atomic(tcx, inner_ty) {
+                bx.atomic_load(bx.cx.type_isize(), obsidian::ir::MemOrder::Acquire, weak_ptr)
+            } else {
+                bx.load(bx.cx.type_isize(), weak_ptr, ptr_align)
+            };
+            let cnt = bx.sub(raw, bx.cx.const_usize(1));
+            bx.store_operand(OperandValue::Immediate(cnt), dest);
+            true
+        }
+        "class_ptr_eq" => {
+            if args.len() != 2 {
+                return false;
+            }
+            let (Some(a), Some(b)) = (
+                load_header_from_class_ref(bx, args[0]),
+                load_header_from_class_ref(bx, args[1]),
+            ) else {
+                return false;
+            };
+            let ai = bx.ptrtoint(a, bx.cx.type_isize());
+            let bi = bx.ptrtoint(b, bx.cx.type_isize());
+            let eq = bx.icmp(vsc_codegen_ssa::common::IntPredicate::IntEQ, ai, bi);
+            bx.store_operand(OperandValue::Immediate(eq), dest);
+            true
+        }
+        "class_address" => {
+            let Some(hdr) = args.first().and_then(|a| load_header_from_class_ref(bx, *a)) else {
+                return false;
+            };
+            let addr = bx.ptrtoint(hdr, bx.cx.type_isize());
+            bx.store_operand(OperandValue::Immediate(addr), dest);
+            true
+        }
+        "class_downgrade" => {
+            let Some(hdr) = args.first().and_then(|a| load_header_from_class_ref(bx, *a)) else {
+                return false;
+            };
+            bx.emit_class_retain_weak(hdr, inner_ty);
+            bx.store_operand(OperandValue::Immediate(hdr), dest);
+            true
+        }
+        "class_weak_clone" => {
+            let Some(OperandValue::Immediate(hdr)) = args.first().map(|a| a.val) else {
+                return false;
+            };
+            let is_non_null = bx.icmp(
+                vsc_codegen_ssa::common::IntPredicate::IntNE,
+                bx.ptrtoint(hdr, bx.cx.type_isize()),
+                bx.cx.const_usize(0),
+            );
+            let inc_bb = bx.append_block_here("weak_clone_inc");
+            let done_bb = bx.append_block_here("weak_clone_done");
+            bx.cond_br(is_non_null, inc_bb, done_bb);
+            bx.position_at_end(inc_bb);
+            bx.emit_class_retain_weak(hdr, inner_ty);
+            bx.br(done_bb);
+            bx.position_at_end(done_bb);
+            bx.store_operand(OperandValue::Immediate(hdr), dest);
+            true
+        }
+        "class_weak_drop" => {
+            let Some(OperandValue::Immediate(hdr)) = args.first().map(|a| a.val) else {
+                return false;
+            };
+            let is_non_null = bx.icmp(
+                vsc_codegen_ssa::common::IntPredicate::IntNE,
+                bx.ptrtoint(hdr, bx.cx.type_isize()),
+                bx.cx.const_usize(0),
+            );
+            let rel_bb = bx.append_block_here("weak_drop_rel");
+            let done_bb = bx.append_block_here("weak_drop_done");
+            bx.cond_br(is_non_null, rel_bb, done_bb);
+            bx.position_at_end(rel_bb);
+            bx.emit_class_release_weak(hdr, inner_ty);
+            bx.br(done_bb);
+            bx.position_at_end(done_bb);
+            true
+        }
+        "class_weak_strong_count" => {
+            let Some(OperandValue::Immediate(hdr)) = args.first().map(|a| a.val) else {
+                return false;
+            };
+            let out_slot = bx.alloca(bx.cx.type_isize(), ptr_align, "w_sc_out");
+            bx.store(bx.cx.const_usize(0), out_slot, ptr_align);
+            let is_non_null = bx.icmp(
+                vsc_codegen_ssa::common::IntPredicate::IntNE,
+                bx.ptrtoint(hdr, bx.cx.type_isize()),
+                bx.cx.const_usize(0),
+            );
+            let load_bb = bx.append_block_here("weak_sc_load");
+            let done_bb = bx.append_block_here("weak_sc_done");
+            bx.cond_br(is_non_null, load_bb, done_bb);
+            bx.position_at_end(load_bb);
+            let cnt = if vsc_trait_selection::class_is_atomic(tcx, inner_ty) {
+                bx.atomic_load(bx.cx.type_isize(), obsidian::ir::MemOrder::Acquire, hdr)
+            } else {
+                bx.load(bx.cx.type_isize(), hdr, ptr_align)
+            };
+            bx.store(cnt, out_slot, ptr_align);
+            bx.br(done_bb);
+            bx.position_at_end(done_bb);
+            let res = bx.load(bx.cx.type_isize(), out_slot, ptr_align);
+            bx.store_operand(OperandValue::Immediate(res), dest);
+            true
+        }
+        "class_weak_weak_count" => {
+            let Some(OperandValue::Immediate(hdr)) = args.first().map(|a| a.val) else {
+                return false;
+            };
+            let out_slot = bx.alloca(bx.cx.type_isize(), ptr_align, "w_wc_out");
+            bx.store(bx.cx.const_usize(0), out_slot, ptr_align);
+            let is_non_null = bx.icmp(
+                vsc_codegen_ssa::common::IntPredicate::IntNE,
+                bx.ptrtoint(hdr, bx.cx.type_isize()),
+                bx.cx.const_usize(0),
+            );
+            let load_bb = bx.append_block_here("weak_wc_load");
+            let done_bb = bx.append_block_here("weak_wc_done");
+            bx.cond_br(is_non_null, load_bb, done_bb);
+            bx.position_at_end(load_bb);
+            let atomic = vsc_trait_selection::class_is_atomic(tcx, inner_ty);
+            let strong = if atomic {
+                bx.atomic_load(bx.cx.type_isize(), obsidian::ir::MemOrder::Acquire, hdr)
+            } else {
+                bx.load(bx.cx.type_isize(), hdr, ptr_align)
+            };
+            let alive = bx.icmp(
+                vsc_codegen_ssa::common::IntPredicate::IntNE,
+                strong,
+                bx.cx.const_usize(0),
+            );
+            let alive_bb = bx.append_block_here("weak_wc_alive");
+            bx.cond_br(alive, alive_bb, done_bb);
+            bx.position_at_end(alive_bb);
+            let weak_ptr = bx.ptradd(hdr, ptr_size);
+            let raw = if atomic {
+                bx.atomic_load(bx.cx.type_isize(), obsidian::ir::MemOrder::Acquire, weak_ptr)
+            } else {
+                bx.load(bx.cx.type_isize(), weak_ptr, ptr_align)
+            };
+            let cnt = bx.sub(raw, bx.cx.const_usize(1));
+            bx.store(cnt, out_slot, ptr_align);
+            bx.br(done_bb);
+            bx.position_at_end(done_bb);
+            let res = bx.load(bx.cx.type_isize(), out_slot, ptr_align);
+            bx.store_operand(OperandValue::Immediate(res), dest);
+            true
+        }
+        "class_weak_upgrade" => {
+            // Returns `*mut uint8`: `hdr` (with strong count incremented) if alive, or null if dead.
+            let Some(OperandValue::Immediate(hdr)) = args.first().map(|a| a.val) else {
+                return false;
+            };
+            let out_slot = bx.alloca(bx.cx.type_ptr(), ptr_align, "w_up_out");
+            bx.store(bx.cx.const_null(bx.cx.type_ptr()), out_slot, ptr_align);
+            let is_non_null = bx.icmp(
+                vsc_codegen_ssa::common::IntPredicate::IntNE,
+                bx.ptrtoint(hdr, bx.cx.type_isize()),
+                bx.cx.const_usize(0),
+            );
+            let try_bb = bx.append_block_here("weak_up_try");
+            let done_bb = bx.append_block_here("weak_up_done");
+            bx.cond_br(is_non_null, try_bb, done_bb);
+            bx.position_at_end(try_bb);
+            let atomic = vsc_trait_selection::class_is_atomic(tcx, inner_ty);
+            if atomic {
+                let loop_bb = bx.append_block_here("weak_up_loop");
+                let cas_bb = bx.append_block_here("weak_up_cas");
+                let ok_bb = bx.append_block_here("weak_up_ok");
+                let cur_slot = bx.alloca(bx.cx.type_isize(), ptr_align, "w_up_cur");
+                let init_cur = bx.atomic_load(bx.cx.type_isize(), obsidian::ir::MemOrder::Relaxed, hdr);
+                bx.store(init_cur, cur_slot, ptr_align);
+                bx.br(loop_bb);
+
+                bx.position_at_end(loop_bb);
+                let cur = bx.load(bx.cx.type_isize(), cur_slot, ptr_align);
+                let is_zero = bx.icmp(
+                    vsc_codegen_ssa::common::IntPredicate::IntEQ,
+                    cur,
+                    bx.cx.const_usize(0),
+                );
+                bx.cond_br(is_zero, done_bb, cas_bb);
+
+                bx.position_at_end(cas_bb);
+                let next = bx.add(cur, bx.cx.const_usize(1));
+                let (prev, ok) = bx.atomic_cas(obsidian::ir::MemOrder::AcqRel, hdr, cur, next);
+                bx.store(prev, cur_slot, ptr_align);
+                bx.cond_br(ok, ok_bb, loop_bb);
+
+                bx.position_at_end(ok_bb);
+                bx.store(hdr, out_slot, ptr_align);
+                bx.br(done_bb);
+            } else {
+                let cur = bx.load(bx.cx.type_isize(), hdr, ptr_align);
+                let alive = bx.icmp(
+                    vsc_codegen_ssa::common::IntPredicate::IntNE,
+                    cur,
+                    bx.cx.const_usize(0),
+                );
+                let ok_bb = bx.append_block_here("weak_up_ok");
+                bx.cond_br(alive, ok_bb, done_bb);
+                bx.position_at_end(ok_bb);
+                let next = bx.add(cur, bx.cx.const_usize(1));
+                bx.store(next, hdr, ptr_align);
+                bx.store(hdr, out_slot, ptr_align);
+                bx.br(done_bb);
+            }
+            bx.position_at_end(done_bb);
+            let res = bx.load(bx.cx.type_ptr(), out_slot, ptr_align);
+            bx.store_operand(OperandValue::Immediate(res), dest);
+            true
+        }
         _ => false,
     }
 }

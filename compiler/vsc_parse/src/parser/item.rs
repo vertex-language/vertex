@@ -601,17 +601,30 @@ impl<'a> Parser<'a> {
             let lo = p.token.span;
             let vis = p.parse_visibility()?;
             let ty = p.parse_ty()?;
-            Ok(FieldDef { attrs, id: DUMMY_NODE_ID, span: lo.to(p.prev_token.span), vis, ident: None, ty })
+            Ok(FieldDef { attrs, id: DUMMY_NODE_ID, span: lo.to(p.prev_token.span), vis, is_var: false, is_weak: false, ident: None, ty })
         })?;
         Ok(fields)
     }
 
     /// `{ a: T \n b: U }` or `{ a: T; b: U }`.
+    /// Class fields may carry `let`, `var`, or `weak var`.
     fn parse_record_fields(&mut self) -> PResult<'a, Vec<FieldDef>> {
         self.parse_terminated_braced("fields", "struct fields", |p| {
             let attrs = p.parse_outer_attributes()?;
             let lo = p.token.span;
             let vis = p.parse_visibility()?;
+            let mut is_var = false;
+            let mut is_weak = false;
+            if p.eat_keyword(kw::Var) {
+                is_var = true;
+            } else if p.eat_keyword(kw::Let) {
+                is_var = false;
+            } else if p.token.is_keyword(sym::weak) && p.look_ahead(1).is_keyword(kw::Var) {
+                p.bump();
+                p.bump();
+                is_var = true;
+                is_weak = true;
+            }
             let ident = p.parse_ident()?;
             if !p.eat(TokenKind::Colon) {
                 let mut err = p.expected_found("`:`");
@@ -619,7 +632,7 @@ impl<'a> Parser<'a> {
                 return Err(err);
             }
             let ty = p.parse_ty()?;
-            Ok(FieldDef { attrs, id: DUMMY_NODE_ID, span: lo.to(p.prev_token.span), vis, ident: Some(ident), ty })
+            Ok(FieldDef { attrs, id: DUMMY_NODE_ID, span: lo.to(p.prev_token.span), vis, is_var, is_weak, ident: Some(ident), ty })
         })
     }
 

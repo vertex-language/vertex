@@ -132,7 +132,7 @@ pub struct FnCtxt<'a, 'tcx> {
     /// Whether the code checked so far always diverges (rustc's `Diverges`).
     diverges: Cell<bool>,
     /// Casts, checked once types are known.
-    deferred_casts: RefCell<Vec<(Span, Ty<'tcx>, Ty<'tcx>)>>,
+    deferred_casts: RefCell<Vec<(HirId, Span, Ty<'tcx>, Ty<'tcx>)>>,
     tainted: Cell<bool>,
     /// Integer literals, to check they fit their type once it's known
     /// (rustc's `overflowing_literals`, an error by default): span, value,
@@ -424,10 +424,24 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                 match self.tcx.erase_regions_clause(self.tcx.instantiate_clause(*c, args)) {
                     Clause::Trait(t) => {
                         // A trait's `Self: Trait` is the caller's obligation
-                        // too, so it's kept.
+                        // too, so it's kept. Normalize projections inside its
+                        // arguments so bounds like `B: FromIterator<Self.Item>`
+                        // and `S: Sum<Self.Item>` resolve cleanly.
+                        let norm_args: Vec<GenericArg<'tcx>> = t
+                            .args
+                            .iter()
+                            .map(|&a| match a {
+                                GenericArg::Type(ty) => GenericArg::Type(self.normalize(ty, span)),
+                                other => other,
+                            })
+                            .collect();
+                        let t = TraitRef { def_id: t.def_id, args: self.tcx.mk_args(&norm_args) };
                         self.register_trait(t, span)
                     }
-                    Clause::Projection(a, t) => self.fulfill.register(Obligation { kind: ObligationKind::Projection(a, t), span }),
+                    Clause::Projection(a, t) => {
+                        let norm_t = self.normalize(t, span);
+                        self.fulfill.register(Obligation { kind: ObligationKind::Projection(a, norm_t), span });
+                    }
                     _ => {}
                 }
             }
@@ -582,8 +596,8 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         }
         let errors = self.fulfill.select_all_or_error(&self.selcx());
         self.report_fulfillment_errors(errors);
-        for (span, from, to) in std::mem::take(&mut *self.deferred_casts.borrow_mut()) {
-            self.check_cast(span, from, to);
+        for (src_id, span, from, to) in std::mem::take(&mut *self.deferred_casts.borrow_mut()) {
+            self.check_cast(src_id, span, from, to);
         }
         for (span, value, negated, ty) in std::mem::take(&mut *self.int_literals.borrow_mut()) {
             self.check_int_literal(span, value, negated, ty);
@@ -623,6 +637,9 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         for adj in results.adjustments.values_mut() {
             for a in adj.iter_mut() {
                 a.target = replace_infer_with_error(tcx, infcx.resolve_vars_if_possible(a.target));
+                if let Adjust::Deref(Some(od)) = &mut a.kind {
+                    od.args = resolve_args_or_error(tcx, infcx, od.args);
+                }
             }
         }
         for tys in results.pat_adjustments.values_mut() {
@@ -654,6 +671,7 @@ fn resolve_args_or_error<'tcx>(tcx: TyCtxt<'tcx>, infcx: &InferCtxt<'tcx>, args:
         .iter()
         .map(|a| match *a {
             GenericArg::Type(t) => GenericArg::Type(replace_infer_with_error(tcx, infcx.resolve_vars_if_possible(t))),
+            GenericArg::Const(c) => GenericArg::Const(replace_const_infer_with_error(tcx, infcx.resolve_const(c))),
             other => other,
         })
         .collect();
@@ -661,18 +679,33 @@ fn resolve_args_or_error<'tcx>(tcx: TyCtxt<'tcx>, infcx: &InferCtxt<'tcx>, args:
 }
 
 fn replace_infer_with_error<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Ty<'tcx> {
-    use vsc_middle::ty::fold::{TypeFolder, super_fold_ty};
-    struct R<'tcx>(TyCtxt<'tcx>);
-    impl<'tcx> TypeFolder<'tcx> for R<'tcx> {
-        fn tcx(&self) -> TyCtxt<'tcx> {
-            self.0
-        }
-        fn fold_ty(&mut self, t: Ty<'tcx>) -> Ty<'tcx> {
-            match t.kind() {
-                TyKind::Infer(_) => self.0.types.error,
-                _ => super_fold_ty(self, t),
-            }
+    InferToError(tcx).fold_ty(ty)
+}
+
+/// A constant still unknown after type checking becomes an error constant,
+/// which unifies with any (as before const inference).
+fn replace_const_infer_with_error<'tcx>(tcx: TyCtxt<'tcx>, c: Const<'tcx>) -> Const<'tcx> {
+    InferToError(tcx).fold_const(c)
+}
+
+use vsc_middle::ty::fold::TypeFolder as _;
+
+struct InferToError<'tcx>(TyCtxt<'tcx>);
+
+impl<'tcx> vsc_middle::ty::fold::TypeFolder<'tcx> for InferToError<'tcx> {
+    fn tcx(&self) -> TyCtxt<'tcx> {
+        self.0
+    }
+    fn fold_ty(&mut self, t: Ty<'tcx>) -> Ty<'tcx> {
+        match t.kind() {
+            TyKind::Infer(_) => self.0.types.error,
+            _ => vsc_middle::ty::fold::super_fold_ty(self, t),
         }
     }
-    R(tcx).fold_ty(ty)
+    fn fold_const(&mut self, c: Const<'tcx>) -> Const<'tcx> {
+        match c.kind() {
+            ConstKind::Infer(_) => self.0.mk_const(ConstKind::Error),
+            _ => vsc_middle::ty::fold::super_fold_const(self, c),
+        }
+    }
 }

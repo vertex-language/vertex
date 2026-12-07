@@ -1,0 +1,4 @@
+thread 'main' panicked at $DIR/assert-ne.vs:8:5:
+assertion `left != right` failed
+  left: 4
+ right: 4

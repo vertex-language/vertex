@@ -13,6 +13,12 @@ public func sizeOf<T>() -> uint { loop {} }
 @intrinsic("align_of")
 public func alignOf<T>() -> uint { loop {} }
 
+@intrinsic("size_of_val")
+public func sizeOfVal<T>(val: &T) -> uint { loop {} }
+
+@intrinsic("align_of_val")
+public func alignOfVal<T>(val: &T) -> uint { loop {} }
+
 @intrinsic("needs_drop")
 public func needsDrop<T>() -> bool { loop {} }
 
@@ -47,6 +53,12 @@ public unsafe func copyNonoverlapping<T>(src: *const T, dst: *mut T, count: uint
 @intrinsic("write_bytes")
 public unsafe func writeBytes<T>(dst: *mut T, val: uint8, count: uint) {}
 
+@intrinsic("read_via_copy")
+public unsafe func readViaCopy<T>(src: *const T) -> T { loop {} }
+
+@intrinsic("write_via_move")
+public unsafe func writeViaMove<T>(dst: *mut T, val: T) {}
+
 @intrinsic("volatile_load")
 public unsafe func volatileLoad<T>(src: *const T) -> T { loop {} }
 
@@ -54,6 +66,19 @@ public unsafe func volatileLoad<T>(src: *const T) -> T { loop {} }
 public unsafe func volatileStore<T>(dst: *mut T, val: T) {}
 
 // Bit manipulation intrinsics.
+
+/// The number of ones in an integer of up to 64 bits.
+@intrinsic("ctpop")
+public func ctpop<T>(x: T) -> uint32 { loop {} }
+
+/// The number of leading zeros in an integer of up to 64 bits.
+@intrinsic("ctlz")
+public func ctlz<T>(x: T) -> uint32 { loop {} }
+
+/// The number of trailing zeros in an integer of up to 64 bits; at least
+/// one bit must be set.
+@intrinsic("cttz")
+public func cttz<T>(x: T) -> uint32 { loop {} }
 
 @intrinsic("ctpop")
 public func ctpopU8(x: uint8) -> uint32 { loop {} }
@@ -170,6 +195,26 @@ public func roundevenf32(x: float32) -> float32 { loop {} }
 
 @intrinsic("roundevenf64")
 public func roundevenf64(x: float64) -> float64 { loop {} }
+
+// Wrapping and overflowing integer arithmetic intrinsics.
+
+@intrinsic("wrapping_add")
+public func wrappingAdd<T>(a: T, b: T) -> T { loop {} }
+
+@intrinsic("wrapping_sub")
+public func wrappingSub<T>(a: T, b: T) -> T { loop {} }
+
+@intrinsic("wrapping_mul")
+public func wrappingMul<T>(a: T, b: T) -> T { loop {} }
+
+@intrinsic("add_with_overflow")
+public func addWithOverflow<T>(a: T, b: T) -> (T, bool) { loop {} }
+
+@intrinsic("sub_with_overflow")
+public func subWithOverflow<T>(a: T, b: T) -> (T, bool) { loop {} }
+
+@intrinsic("mul_with_overflow")
+public func mulWithOverflow<T>(a: T, b: T) -> (T, bool) { loop {} }
 
 // Atomic fences.
 

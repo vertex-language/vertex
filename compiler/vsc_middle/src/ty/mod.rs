@@ -30,9 +30,9 @@ use std::hash::{Hash, Hasher};
 pub use adt::{AdtDef, AdtDefData, AdtKind, FieldDef, VariantDef};
 pub use context::{CommonRegions, CommonTypes, CtxtInputs, DefInfo, GlobalCtxt, TyCtxt};
 pub use generics::{GenericParamDef, GenericParamDefKind, Generics};
-pub use instance::{Instance, InstanceKind};
+pub use instance::{Instance, InstanceKind, principal_trait, unwrap_unsizing_types, vtable_methods};
 pub use layout::TyAndLayout;
-pub use typeck_results::{Adjust, Adjustment, AwaitInfo, TypeckResults};
+pub use typeck_results::{Adjust, Adjustment, AwaitInfo, OverloadedDeref, TypeckResults};
 pub use vsc_ast::Mutability;
 pub use vsc_hir::def::{FloatTy, IntTy, UintTy};
 use vsc_span::Symbol;
@@ -289,6 +289,9 @@ pub enum ConstKind<'tcx> {
     Value(Ty<'tcx>, u128),
     /// An expression to evaluate: an anonymous constant's body.
     Unevaluated(DefId, GenericArgsRef<'tcx>),
+    /// A constant being inferred, inside type checking (a const generic
+    /// argument, such as `N` from `[int32; 3]`).
+    Infer(u32),
     Error,
 }
 

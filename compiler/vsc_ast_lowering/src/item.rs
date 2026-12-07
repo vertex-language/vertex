@@ -290,6 +290,8 @@ impl LoweringContext<'_> {
         hir::FieldDef {
             span: f.span,
             vis_span: f.vis.span,
+            is_var: f.is_var,
+            is_weak: f.is_weak,
             // Tuple fields are named by their position, as in rustc.
             ident: f.ident.unwrap_or_else(|| Ident::new(Symbol::intern(&index.to_string()), f.span)),
             hir_id,

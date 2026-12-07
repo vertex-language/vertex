@@ -361,6 +361,9 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
     pub fn into_block(&mut self, dest: Place<'tcx>, block: BasicBlock, b: thir::BlockId, block_ty: Ty<'tcx>) -> BasicBlock {
         let blk = &self.thir.blocks[b];
         let span = blk.span;
+        let is_inner = self.block_depth > 0;
+        self.block_depth += 1;
+        let scope_start = self.locals.len();
         let exit = blk.target.map(|_| self.new_block());
         if let (Some(target), Some(exit)) = (blk.target, exit) {
             self.push_breakable(target, exit, None, dest.clone());
@@ -386,6 +389,20 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 cur
             }
         };
+        self.block_depth -= 1;
+        // Mark inner-scope non-Copy locals (and class handles) dead at block exit (in reverse
+        // declaration order) so drop elaboration drops them when leaving `{ ... }`.
+        if is_inner {
+            for idx in (scope_start..self.locals.len()).rev() {
+                let local = vsc_index::Idx::new(idx);
+                let ty = self.locals[local].ty;
+                if (!is_copy(ty) || is_class_handle(self.tcx, ty)) && self.emitted_storage_dead.insert(local) {
+                    self.blocks[cur]
+                        .statements
+                        .push(Statement { span, kind: StatementKind::StorageDead(local) });
+                }
+            }
+        }
         if let Some(exit) = exit {
             self.breakables.pop();
             self.goto(cur, exit, span);
@@ -561,10 +578,10 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         }
     }
 
-    /// Copies values of types that are always copied; moves the rest.
-    /// (Without the `Copy` trait from the library, user types move.)
+    /// Copies values of types that are always copied (and `Class<T>` handles,
+    /// which retain on copy); moves the rest.
     pub fn operand_of_place(&self, p: Place<'tcx>, ty: Ty<'tcx>) -> Operand<'tcx> {
-        if is_copy(ty) { Operand::Copy(p) } else { Operand::Move(p) }
+        if is_copy(ty) || is_class_handle(self.tcx, ty) { Operand::Copy(p) } else { Operand::Move(p) }
     }
 
     pub fn bool_const(&self, b: bool, span: Span) -> Operand<'tcx> {
@@ -637,7 +654,11 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                     }
                 }
                 let (b, op) = self.as_operand(block, *source);
-                (b, Rvalue::Cast(cast_kind(from, e.ty), op, e.ty))
+                if from == e.ty {
+                    (b, Rvalue::Use(op))
+                } else {
+                    (b, Rvalue::Cast(cast_kind(from, e.ty), op, e.ty))
+                }
             }
             ExprKind::PointerCoercion { cast, source } => {
                 let (b, op) = self.as_operand(block, *source);
@@ -835,6 +856,10 @@ fn as_copy(o: Operand<'_>) -> Operand<'_> {
         Operand::Move(p) => Operand::Copy(p),
         o => o,
     }
+}
+
+pub(super) fn is_class_handle<'tcx>(tcx: vsc_middle::ty::TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+    matches!(*ty.kind(), TyKind::Adt(adt, _) if tcx.is_lang_item(adt.did(), vsc_hir::LangItem::Class))
 }
 
 /// Types whose values are copied rather than moved.

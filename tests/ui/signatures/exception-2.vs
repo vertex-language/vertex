@@ -4,7 +4,7 @@
 // `&mut String`; `cstring` works the same way, and the C types are the
 // target's.
 
-package main
+@noCore package main
 
 @lang("String")
 struct String { len: uint }

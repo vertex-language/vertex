@@ -182,7 +182,7 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
     // -----------------------------------------------------------------------
 
     /// Ribs, then the package's items, then the file's imports, then the
-    /// built-ins. `locals` false skips local bindings (for patterns, which
+    /// prelude, then the built-ins. `locals` false skips local bindings (for patterns, which
     /// can name constants but not shadow-check locals).
     fn lookup(&mut self, ident: Ident, ns: Namespace, locals: bool) -> Option<Res> {
         let mut crossed_item = false;
@@ -238,6 +238,9 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
             return Some(b.res);
         }
         if let Some(res) = self.r.import_res(self.package, self.file, ident.name, ns) {
+            return Some(res);
+        }
+        if let Some(res) = self.r.prelude_res(ident.name, ns) {
             return Some(res);
         }
         match ns {

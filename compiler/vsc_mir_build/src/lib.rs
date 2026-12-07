@@ -76,7 +76,10 @@ pub fn dump_mir(tcx: TyCtxt<'_>, skip_file: impl Fn(&str) -> bool) -> String {
     for (local, info) in tcx.defs.iter_enumerated() {
         let has_body = body_of(tcx, local).is_some()
             || matches!(info.kind, DefKind::Closure | DefKind::Coroutine);
-        if !has_body || matches!(info.kind, DefKind::InlineConst | DefKind::AnonConst) {
+        if !has_body
+            || matches!(info.kind, DefKind::InlineConst | DefKind::AnonConst)
+            || !tcx.is_local_crate_def(local)
+        {
             continue;
         }
         if let Some(f) = tcx.sess.source_map.lookup_source_file(info.span.lo()) {

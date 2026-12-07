@@ -87,6 +87,9 @@ pub enum Value<'tcx> {
     Ptr(Pointer),
     /// A reference to a slice: the array it's in, a start and a length.
     SlicePtr { array: Pointer, start: usize, len: usize },
+    /// A reference or raw pointer to a `dyn Trait` object: the data pointer
+    /// and the erased concrete type.
+    DynPtr { ptr: Pointer, concrete_ty: Ty<'tcx> },
     /// A function item or function pointer.
     FnDef(DefId, GenericArgsRef<'tcx>),
     /// A function literal: the arguments of the body it was made in, and

@@ -112,7 +112,11 @@ fn codegen_reify_shim<'tcx>(
         .unwrap_or_else(|| Instance::new_raw(def_id, instance.args));
     let target_fn = cx.get_fn(target_inst);
     let target_abi = cx.fn_abi_of_instance(target_inst);
-    let forward: Vec<_> = arg_places.iter().map(|&p| bx.load_operand(p)).collect();
+    let mut forward: Vec<_> = arg_places.iter().map(|&p| bx.load_operand(p)).collect();
+    // Called through a pointer, a `@trackCaller` function reports its own
+    // definition as the location.
+    bx.span.set(cx.tcx.fn_def_span(def_id));
+    forward.extend(crate::callee::caller_location_arg(&bx, target_inst));
     let ret_place = bx.alloca_layout(fn_abi.ret.layout, "reify_ret");
     emit_abi_call(&mut bx, target_abi, target_fn, &forward, ret_place);
     codegen_return(&mut bx, ret_place, fn_abi);
@@ -141,7 +145,33 @@ fn codegen_drop_glue<'tcx>(
 
     let mut ptr_place = vec![bx.alloca_layout(fn_abi.args[0].layout, "drop_ptr_slot")];
     unpack_abi_args_into_places(&mut bx, fn_abi, &ptr_place);
-    let OperandValue::Immediate(target_ptr) = bx.load_operand(ptr_place.pop().unwrap()).val else {
+    let loaded_ptr = bx.load_operand(ptr_place.pop().unwrap());
+    if matches!(ty.kind(), TyKind::Dynamic(..)) {
+        if let OperandValue::Pair(data_ptr, vtable_ptr) = loaded_ptr.val {
+            let ptr_size = cx.tcx.data_layout.pointer_size().bytes();
+            let ptr_align = vsc_abi::Align::from_bytes(ptr_size).unwrap();
+            let drop_fn = bx.load(cx.type_ptr(), vtable_ptr, ptr_align);
+            let thin_ptr_ty = cx
+                .tcx
+                .mk_ty(TyKind::RawPtr(cx.tcx.types.u8, vsc_ast::Mutability::Mut));
+            let drop_sig = vsc_middle::ty::FnSig {
+                inputs_and_output: cx.tcx.mk_type_list(&[thin_ptr_ty, cx.tcx.types.unit]),
+                c_variadic: false,
+                safety: vsc_middle::ty::Safety::Unsafe,
+                abi: None,
+            };
+            let drop_abi = cx.fn_abi_of_fn_ptr(vsc_middle::ty::Binder::dummy(drop_sig));
+            let data_op = OperandRef {
+                val: OperandValue::Immediate(data_ptr),
+                layout: cx.layout_of(thin_ptr_ty),
+            };
+            let ret_dummy = bx.alloca_layout(drop_abi.ret.layout, "dyn_drop_ret");
+            emit_abi_call(&mut bx, drop_abi, drop_fn, &[data_op], ret_dummy);
+        }
+        bx.ret_void();
+        return;
+    }
+    let OperandValue::Immediate(target_ptr) = loaded_ptr.val else {
         bx.ret_void();
         return;
     };
@@ -149,6 +179,79 @@ fn codegen_drop_glue<'tcx>(
     let target_place = PlaceRef::new_sized(target_ptr, layout);
 
     match *ty.kind() {
+        TyKind::Adt(adt, args)
+            if cx.tcx.is_lang_item(adt.did(), vsc_hir::LangItem::Class) && args.len() == 1 =>
+        {
+            let inner_ty = args[0].expect_ty();
+            let inner_layout = cx.layout_of(inner_ty);
+            let (ptr_size, data_offset, _, _) = cx.class_header_layout(inner_layout);
+            let ptr_align = vsc_abi::Align::from_bytes(ptr_size).unwrap();
+            let header_ptr = bx.load(cx.type_ptr(), target_ptr, ptr_align);
+            let is_non_null = bx.icmp(
+                vsc_codegen_ssa::common::IntPredicate::IntNE,
+                bx.ptrtoint(header_ptr, cx.type_isize()),
+                cx.const_usize(0),
+            );
+            let release_bb = Builder::append_block(cx, llfn, "class_release");
+            let drop_inner_bb = Builder::append_block(cx, llfn, "class_drop_inner");
+            let done_bb = Builder::append_block(cx, llfn, "class_drop_done");
+            bx.cond_br(is_non_null, release_bb, done_bb);
+
+            bx.position_at_end(release_bb);
+            let one = cx.const_usize(1);
+            let atomic = vsc_trait_selection::class_is_atomic(cx.tcx, inner_ty);
+            let reached_zero = if atomic {
+                let old = bx.atomic_rmw(
+                    obsidian::ir::AtomicRmwOp::Sub,
+                    obsidian::ir::MemOrder::Release,
+                    header_ptr,
+                    one,
+                );
+                bx.icmp(vsc_codegen_ssa::common::IntPredicate::IntEQ, old, one)
+            } else {
+                let cur = bx.load(cx.type_isize(), header_ptr, ptr_align);
+                let next = bx.sub(cur, one);
+                bx.store(next, header_ptr, ptr_align);
+                bx.icmp(
+                    vsc_codegen_ssa::common::IntPredicate::IntEQ,
+                    next,
+                    cx.const_usize(0),
+                )
+            };
+            bx.cond_br(reached_zero, drop_inner_bb, done_bb);
+
+            bx.position_at_end(drop_inner_bb);
+            if atomic {
+                bx.mem_fence(obsidian::ir::MemOrder::Acquire);
+            }
+            // Run `implement Drop for MyClass` (receives `&mut Class<MyClass>`).
+            if let TyKind::Adt(inner_adt, inner_args) = *inner_ty.kind()
+                && let Some(drop_fn_def) = cx.tcx.adt_destructor(inner_adt.did())
+            {
+                let drop_inst = Instance::try_resolve(cx.tcx, drop_fn_def, inner_args)
+                    .unwrap_or_else(|| Instance::new_raw(drop_fn_def, inner_args));
+                let drop_llfn = cx.get_fn(drop_inst);
+                let drop_abi = cx.fn_abi_of_instance(drop_inst);
+                let mut_ref =
+                    cx.tcx
+                        .mk_ref(cx.tcx.regions.re_erased, ty, vsc_ast::Mutability::Mut);
+                let self_op = OperandRef {
+                    val: OperandValue::Immediate(target_ptr),
+                    layout: cx.layout_of(mut_ref),
+                };
+                let ret_dummy = bx.alloca_layout(drop_abi.ret.layout, "class_drop_ret");
+                emit_abi_call(&mut bx, drop_abi, drop_llfn, &[self_op], ret_dummy);
+            }
+            // Drop every field of the inner class struct.
+            let data_ptr = bx.ptradd(header_ptr, data_offset);
+            let data_place = PlaceRef::new_sized(data_ptr, inner_layout);
+            drop_fields(&mut bx, data_place, inner_layout);
+            // Release the implicit strong-collective weak reference (deallocates if weak hits 0).
+            bx.emit_class_release_weak(header_ptr, inner_ty);
+            bx.br(done_bb);
+
+            bx.position_at_end(done_bb);
+        }
         TyKind::Adt(adt, args) => {
             if let Some(drop_fn_def) = cx.tcx.adt_destructor(adt.did()) {
                 let drop_inst = Instance::try_resolve(cx.tcx, drop_fn_def, args)

@@ -9,7 +9,7 @@ import { Ordering, PartialEq, Eq, PartialOrd, Ord } from "core/cmp"
 import { Infallible, From } from "core/convert"
 import { ControlFlow, FromResidual, Try, FnOnce } from "core/ops"
 import { Option } from "core/option"
-import { panicMsg } from "core/panicking"
+import { Debug } from "core/fmt"
 
 /// `Result` is a type that represents either success (`Ok`) or failure (`Err`).
 public enum Result<T, E> {
@@ -127,26 +127,6 @@ implement<T, E> Result<T, E> {
         }
     }
 
-    public func unwrap(self) -> T {
-        match self {
-            Result.Ok(t) => t
-            Result.Err(_) => panicMsg("called `Result.unwrap()` on an `Err` value")
-        }
-    }
-
-    public func expect(self, msg: &string) -> T {
-        match self {
-            Result.Ok(t) => t
-            Result.Err(_) => panicMsg(msg)
-        }
-    }
-
-    public func unwrapErr(self) -> E {
-        match self {
-            Result.Ok(_) => panicMsg("called `Result.unwrapErr()` on an `Ok` value")
-            Result.Err(e) => e
-        }
-    }
 
     public func unwrapOr(self, default: T) -> T {
         match self {
@@ -159,6 +139,37 @@ implement<T, E> Result<T, E> {
         match self {
             Result.Ok(t) => t
             Result.Err(e) => op(e)
+        }
+    }
+}
+
+implement<T, E: Debug> Result<T, E> {
+    /// The `Ok` value; panics with the error otherwise.
+    @trackCaller
+    public func unwrap(self) -> T {
+        match self {
+            Result.Ok(t) => t
+            Result.Err(e) => panic("called `Result.unwrap()` on an `Err` value: {e:?}")
+        }
+    }
+
+    /// The `Ok` value; panics with `msg` and the error otherwise.
+    @trackCaller
+    public func expect(self, msg: &string) -> T {
+        match self {
+            Result.Ok(t) => t
+            Result.Err(e) => panic("{msg}: {e:?}")
+        }
+    }
+}
+
+implement<T: Debug, E> Result<T, E> {
+    /// The `Err` value; panics with the `Ok` value otherwise.
+    @trackCaller
+    public func unwrapErr(self) -> E {
+        match self {
+            Result.Ok(t) => panic("called `Result.unwrapErr()` on an `Ok` value: {t:?}")
+            Result.Err(e) => e
         }
     }
 }

@@ -59,7 +59,12 @@ impl Mutations<'_, '_, '_> {
 
     fn borrows_mutably(&self, e: &hir::Expr) -> bool {
         let results = self.fcx.results.borrow();
-        results.adjustments.get(&e.hir_id).is_some_and(|adj| adj.iter().any(|a| a.kind == Adjust::Borrow(Mutability::Mut)))
+        results.adjustments.get(&e.hir_id).is_some_and(|adj| {
+            adj.iter().any(|a| {
+                a.kind == Adjust::Borrow(Mutability::Mut)
+                    || matches!(a.kind, Adjust::Deref(Some(od)) if od.mutbl.is_mut())
+            })
+        })
     }
 }
 

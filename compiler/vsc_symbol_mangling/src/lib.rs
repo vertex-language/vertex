@@ -187,7 +187,7 @@ fn hash_const(c: vsc_middle::ty::Const<'_>, hash: &mut Fnv64) {
             hash.write_u8(3);
             hash.write_u32(d.index.as_u32());
         }
-        vsc_middle::ty::ConstKind::Error => hash.write_u8(5),
+        vsc_middle::ty::ConstKind::Error | vsc_middle::ty::ConstKind::Infer(_) => hash.write_u8(5),
     }
 }
 
@@ -316,8 +316,53 @@ fn hash_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, hash: &mut Fnv64) {
                 }
             }
         }
-        TyKind::Dynamic(..) | TyKind::Infer(_) | TyKind::Error => {
+        TyKind::Dynamic(preds, _) => {
             hash.write_u8(20);
+            hash.write_u64(preds.len() as u64);
+            for pred in preds {
+                match *pred {
+                    vsc_middle::ty::ExistentialPredicate::Trait { def_id, args } => {
+                        hash.write_u8(1);
+                        hash.write_u64(def_id.krate.as_u32() as u64);
+                        hash.write_u64(def_id.index.as_u32() as u64);
+                        for a in args {
+                            match *a {
+                                GenericArg::Type(t) => {
+                                    hash.write_u8(b'T');
+                                    hash_ty(tcx, t, hash);
+                                }
+                                GenericArg::Const(c) => {
+                                    hash.write_u8(b'C');
+                                    hash_const(c, hash);
+                                }
+                                GenericArg::Region(_) => hash.write_u8(b'R'),
+                            }
+                        }
+                    }
+                    vsc_middle::ty::ExistentialPredicate::Projection { def_id, args, term } => {
+                        hash.write_u8(2);
+                        hash.write_u64(def_id.krate.as_u32() as u64);
+                        hash.write_u64(def_id.index.as_u32() as u64);
+                        for a in args {
+                            match *a {
+                                GenericArg::Type(t) => {
+                                    hash.write_u8(b'T');
+                                    hash_ty(tcx, t, hash);
+                                }
+                                GenericArg::Const(c) => {
+                                    hash.write_u8(b'C');
+                                    hash_const(c, hash);
+                                }
+                                GenericArg::Region(_) => hash.write_u8(b'R'),
+                            }
+                        }
+                        hash_ty(tcx, term, hash);
+                    }
+                }
+            }
+        }
+        TyKind::Infer(_) | TyKind::Error => {
+            hash.write_u8(21);
         }
     }
 }

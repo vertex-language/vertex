@@ -44,6 +44,8 @@ pub struct VariantDef {
 pub struct FieldDef {
     pub did: DefId,
     pub name: Symbol,
+    pub is_var: bool,
+    pub is_weak: bool,
 }
 
 impl FieldDef {

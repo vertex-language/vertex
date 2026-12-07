@@ -1,7 +1,7 @@
 // Lang items a signature needs must be defined, once, on the right kind
 // of item.
 
-package main
+@noCore package main
 
 func f(s: string) {} //~ ERROR requires the `String` lang item
 

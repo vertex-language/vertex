@@ -130,7 +130,14 @@ pub(crate) fn layout_of<'tcx>(
             let infcx = vsc_infer::InferCtxt::new(tcx);
             let param_env = vsc_trait_selection::ParamEnv::default();
             let selcx = vsc_trait_selection::SelectionCtxt::new(&infcx, &param_env);
-            if let Some((norm, _)) = selcx.normalize_projection(alias, vsc_span::DUMMY_SP) {
+            if let Some((norm, nested)) = selcx.normalize_projection(alias, vsc_span::DUMMY_SP) {
+                let fulfill = vsc_trait_selection::FulfillCtxt::default();
+                for o in nested {
+                    fulfill.register(o);
+                }
+                let _ = fulfill.select_where_possible(&selcx);
+                let norm = vsc_trait_selection::normalize(&selcx, &fulfill, norm, vsc_span::DUMMY_SP);
+                let _ = fulfill.select_where_possible(&selcx);
                 let norm = tcx.reveal_opaque(tcx.erase_regions(infcx.resolve_vars_if_possible(norm)));
                 if norm != ty && norm != tcx.types.error {
                     return cx.layout_of(norm);
@@ -233,7 +240,7 @@ pub(crate) fn layout_of<'tcx>(
                     let n = eval_const_def_int(tcx, def_id).ok_or(LayoutError::Unknown(ty))?;
                     u64::try_from(n).map_err(|_| LayoutError::SizeOverflow(ty))?
                 }
-                ConstKind::Param(_) => return Err(LayoutError::TooGeneric(ty)),
+                ConstKind::Param(_) | ConstKind::Infer(_) => return Err(LayoutError::TooGeneric(ty)),
                 ConstKind::Error => return Err(LayoutError::ReferencesError),
             };
             let data = vsc_abi::LayoutData::array_like(&cx, elem_layout.layout.0, Some(count));

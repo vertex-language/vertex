@@ -3,7 +3,7 @@
 // Classes (exception 3), function values (exception 14), traits,
 // associated types, flat receivers (exception 8) and aliases.
 
-package main
+@noCore package main
 
 @lang("Class")
 struct Class<T> { inner: T }

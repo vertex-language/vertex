@@ -35,6 +35,8 @@ pub fn mir_built<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
         locals: IndexVec::new(),
         var_debug_info: Vec::new(),
         var_indices: FxHashMap::default(),
+        emitted_storage_dead: vsc_data_structures::FxHashSet::default(),
+        block_depth: 0,
         breakables: Vec::new(),
         upvars: FxHashMap::default(),
     };
@@ -284,6 +286,8 @@ pub(crate) struct Builder<'a, 'tcx> {
     locals: IndexVec<Local, LocalDecl<'tcx>>,
     var_debug_info: Vec<(Symbol, Local)>,
     var_indices: FxHashMap<HirId, Local>,
+    emitted_storage_dead: vsc_data_structures::FxHashSet<Local>,
+    block_depth: usize,
     breakables: Vec<Breakable<'tcx>>,
     /// In a function literal: each captured variable's field, its type,
     /// and whether it's captured by reference.

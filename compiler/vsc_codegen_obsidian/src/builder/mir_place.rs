@@ -136,17 +136,25 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         for elem in &place.projection {
             match *elem {
                 PlaceElem::Deref => {
-                    let pointee_ty = match *cur.layout.ty.kind() {
-                        TyKind::Ref(_, inner, _) | TyKind::RawPtr(inner, _) => inner,
+                    let (pointee_ty, is_class) = match *cur.layout.ty.kind() {
+                        TyKind::Ref(_, inner, _) | TyKind::RawPtr(inner, _) => (inner, false),
                         TyKind::Adt(def, args) if tcx.is_lang_item(def.did(), LangItem::Class) => {
-                            args[0].expect_ty()
+                            (args[0].expect_ty(), true)
                         }
                         other => panic!("cannot deref non-pointer type {other:?}"),
                     };
                     let pointee_layout = self.cx.layout_of(pointee_ty);
                     let ptr_op = self.load_operand(cur);
                     cur = match ptr_op.val {
-                        OperandValue::Immediate(p) => PlaceRef::new_sized(p, pointee_layout),
+                        OperandValue::Immediate(p) => {
+                            let data_ptr = if is_class {
+                                let (_, data_offset, _, _) = self.cx.class_header_layout(pointee_layout);
+                                self.ptradd(p, data_offset)
+                            } else {
+                                p
+                            };
+                            PlaceRef::new_sized(data_ptr, pointee_layout)
+                        }
                         OperandValue::Pair(p, meta) => PlaceRef {
                             val: PlaceValue::new_unsized(p, meta, pointee_layout.align),
                             layout: pointee_layout,
@@ -253,7 +261,20 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         operand: &Operand<'tcx>,
     ) -> OperandRef<'tcx, ObsVal> {
         match operand {
-            Operand::Copy(p) | Operand::Move(p) => {
+            Operand::Copy(p) => {
+                let place = self.codegen_place(body, locals, instance, p);
+                let op = self.load_operand(place);
+                if let TyKind::Adt(adt, args) = *place.layout.ty.kind()
+                    && self.cx.tcx.is_lang_item(adt.did(), LangItem::Class)
+                    && args.len() == 1
+                    && let OperandValue::Immediate(header_ptr) = op.val
+                {
+                    let inner_ty = args[0].expect_ty();
+                    self.emit_class_retain(header_ptr, inner_ty, 1);
+                }
+                op
+            }
+            Operand::Move(p) => {
                 let place = self.codegen_place(body, locals, instance, p);
                 self.load_operand(place)
             }

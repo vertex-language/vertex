@@ -356,7 +356,8 @@ impl<'a> Parser<'a> {
             let (args, _) =
                 self.with_res(Restrictions::NONE, |this| this.parse_delim_comma_seq(Delimiter::Parenthesis, |p| p.parse_expr()))?;
             let span = lo.to(self.prev_token.span);
-            let call = MethodCall { seg, receiver: e, args, span: ident.span.to(span) };
+            // From the method's name to the `)` (Rust's `fn_span`).
+            let call = MethodCall { seg, receiver: e, args, span: ident.span.to(self.prev_token.span) };
             return Ok(self.mk_expr(span, ExprKind::MethodCall(P::new(call))));
         }
         Ok(self.mk_expr(lo.to(ident.span), ExprKind::Field(e, ident)))

@@ -8,6 +8,7 @@
 //! `@derive` and `@test` come here too once the standard library exists to
 //! name their traits and harness.
 
+mod derive;
 mod format;
 
 pub use format::parse_format_args;
@@ -17,8 +18,9 @@ use vsc_ast::*;
 use vsc_session::ParseSess;
 use vsc_span::{Span, Symbol, sym};
 
-/// Expands every built-in call in the crate.
+/// Expands every `@derive(...)` attribute and built-in call in the crate.
 pub fn expand_builtins(psess: &ParseSess, krate: &mut Crate) {
+    derive::expand_derives(psess, krate);
     BuiltinExpander { psess }.visit_crate(krate);
 }
 
@@ -55,6 +57,7 @@ fn is_format_builtin(name: Symbol) -> bool {
         sym::unreachable,
         sym::assert,
         sym::assertEq,
+        sym::assertNe,
     ]
     .contains(&name)
 }
@@ -101,13 +104,13 @@ fn expand(psess: &ParseSess, name: Symbol, name_span: Span, span: Span, mut args
         }
         let cond = args.remove(0);
         BuiltinKind::Assert { cond, msg: optional_msg(args)? }
-    } else if name == sym::assertEq {
+    } else if name == sym::assertEq || name == sym::assertNe {
         if args.len() < 2 {
             return needs_args(2, "two values to compare");
         }
         let left = args.remove(0);
         let right = args.remove(0);
-        BuiltinKind::AssertEq { left, right, msg: optional_msg(args)? }
+        BuiltinKind::AssertEq { left, right, msg: optional_msg(args)?, ne: name == sym::assertNe }
     } else {
         unreachable!("not a format built-in: {name}")
     })

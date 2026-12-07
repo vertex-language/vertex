@@ -2,7 +2,7 @@
 
 use obsidian::ir;
 use vsc_codegen_ssa::common::IntPredicate;
-use vsc_codegen_ssa::mir::{OperandValue, PlaceRef};
+use vsc_codegen_ssa::mir::{OperandRef, OperandValue, PlaceRef};
 use vsc_middle::mir::{Body, TerminatorKind};
 use vsc_middle::ty::{Instance, Ty};
 
@@ -23,6 +23,20 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             panic_fn,
             &mut [msg_ptr, self.cx.const_u64(msg_len as u64)],
         );
+        self.unreachable();
+    }
+
+    /// Calls the `@trackCaller` panic function `def` with `args` and this
+    /// terminator's location; it doesn't return.
+    fn call_lang_panic(&mut self, def: vsc_span::def_id::DefId, args: &[OperandRef<'tcx, ObsVal>]) {
+        let tcx = self.cx.tcx;
+        let inst = Instance::mono(tcx, def);
+        let llfn = self.cx.get_fn(inst);
+        let fn_abi = self.cx.fn_abi_of_instance(inst);
+        let mut all = args.to_vec();
+        all.extend(crate::callee::caller_location_arg(self, inst));
+        let dest = self.alloca_layout(self.cx.layout_of(tcx.types.never), "panic_ret");
+        crate::callee::emit_abi_call(self, fn_abi, llfn, &all, dest);
         self.unreachable();
     }
 
@@ -149,13 +163,46 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 self.position_at_end(fail_bb);
                 let text = match &**msg {
                     vsc_middle::mir::AssertKind::BoundsCheck { .. } => "index out of bounds",
-                    vsc_middle::mir::AssertKind::Overflow(..) => "attempt to compute with overflow",
+                    // Rust's messages (`AssertKind::description`).
+                    vsc_middle::mir::AssertKind::Overflow(op, ..) => match op {
+                        vsc_middle::mir::BinOp::Add => "attempt to add with overflow",
+                        vsc_middle::mir::BinOp::Sub => "attempt to subtract with overflow",
+                        vsc_middle::mir::BinOp::Mul => "attempt to multiply with overflow",
+                        vsc_middle::mir::BinOp::Div => "attempt to divide with overflow",
+                        vsc_middle::mir::BinOp::Rem => "attempt to calculate the remainder with overflow",
+                        vsc_middle::mir::BinOp::Shl => "attempt to shift left with overflow",
+                        vsc_middle::mir::BinOp::Shr => "attempt to shift right with overflow",
+                        _ => "attempt to compute with overflow",
+                    },
                     vsc_middle::mir::AssertKind::DivisionByZero(..) => "attempt to divide by zero",
                     vsc_middle::mir::AssertKind::RemainderByZero(..) => {
                         "attempt to calculate the remainder with a zero divisor"
                     }
                 };
-                self.call_panic_abort(text);
+                // Through `core`'s panic functions to the panic handler, as
+                // Rust's `panic_bounds_check` and `panic_const_*` do; without
+                // a handler, the fixed message.
+                let tcx = self.cx.tcx;
+                let li = tcx.lang_items();
+                let bounds = li.get(vsc_hir::LangItem::PanicBoundsCheck);
+                let panic = li.get(vsc_hir::LangItem::Panic);
+                match (&**msg, li.get(vsc_hir::LangItem::PanicImpl)) {
+                    (vsc_middle::mir::AssertKind::BoundsCheck { len, index }, Some(_)) if bounds.is_some() => {
+                        let index = self.codegen_operand(body, locals, instance, index);
+                        let len = self.codegen_operand(body, locals, instance, len);
+                        self.call_lang_panic(bounds.unwrap(), &[index, len]);
+                    }
+                    (_, Some(_)) if panic.is_some() => {
+                        let (ptr, n) = self.cx.const_bytes_global(text.as_bytes());
+                        let str_ref = tcx.mk_ref(tcx.regions.re_static, tcx.types.str_, vsc_ast::Mutability::Not);
+                        let text_op = OperandRef {
+                            val: OperandValue::Pair(ptr, self.cx.const_usize(n as u64)),
+                            layout: self.cx.layout_of(str_ref),
+                        };
+                        self.call_lang_panic(panic.unwrap(), &[text_op]);
+                    }
+                    _ => self.call_panic_abort(text),
+                }
             }
             TerminatorKind::Drop { place, target, .. } => {
                 let p = self.codegen_place(body, locals, instance, place);

@@ -5,8 +5,8 @@
 //! 2. `config`: `@cfg` removes what doesn't apply to this compilation, and
 //!    `@cfgAttr` adds attributes where it does.
 //! 3. `vsc_builtin_macros`: built-in calls (`println`, `format`, `assert`, …)
-//!    are checked and become `ExprKind::Builtin`. (`@derive` and `@test` wait
-//!    for the standard library.)
+//!    are checked and become `ExprKind::Builtin`, and `@derive(...)` expands
+//!    into trait `implement` blocks. (`@test` waits for a test harness.)
 //! 4. Every node gets its `NodeId`.
 
 pub mod config;
@@ -28,39 +28,48 @@ pub struct ExpansionConfig<'a> {
 
 /// Loads, configures and numbers the crate whose root file is `root`.
 pub fn expand_crate(psess: &ParseSess, root: &Path, ecfg: &ExpansionConfig<'_>) -> std::io::Result<Crate> {
-    expand_crate_with_externs(psess, root, ecfg, &[], None)
+    expand_crate_with_externs(psess, root, ecfg, &[], &[])
 }
 
 /// Loads, configures and numbers the crate whose root file is `root`, along
-/// with explicit source-level `--extern` crates and an optional auto-loaded
-/// `core` library root (loaded automatically when the crate imports `core`).
+/// with explicit source-level `--extern` crates and the auto-loaded standard
+/// library crates (`std_libs`: name and root file, `core` first). As in
+/// Rust, every crate gets `core` and `std` unless its root package is
+/// marked `@noCore` (Rust's `#![no_core]`) or `@noStd` (`#![no_std]`, which
+/// keeps `core`). A standard library crate doesn't load itself, and `core`
+/// loads nothing.
 pub fn expand_crate_with_externs(
     psess: &ParseSess,
     root: &Path,
     ecfg: &ExpansionConfig<'_>,
     externs: &[(String, PathBuf)],
-    auto_core_path: Option<&Path>,
+    std_libs: &[(&str, &Path)],
 ) -> std::io::Result<Crate> {
     let mut krate = module::load_crate(psess, root, ecfg.crate_name)?;
-    let root_name = krate.root.name.name.as_str();
-    let mut loaded_core = root_name == "core";
+    let root_name = krate.root.name.name.as_str().to_string();
+    let mut loaded: Vec<String> = vec![root_name.clone()];
     for (name, path) in externs {
-        if name == root_name {
+        if *name == root_name {
             continue;
         }
-        if name == "core" {
-            loaded_core = true;
-        }
+        loaded.push(name.clone());
         let ext = module::load_extern_crate(psess, name, path)?;
         krate.extern_crates.push(ext);
     }
-    if !loaded_core
-        && let Some(core_path) = auto_core_path
-        && (package_imports_crate(&krate.root, "core")
-            || krate.extern_crates.iter().any(|e| package_imports_crate(e, "core")))
-    {
-        let ext = module::load_extern_crate(psess, "core", core_path)?;
-        krate.extern_crates.push(ext);
+    let no_core = root_name == "core" || has_package_attr(&krate.root, "noCore");
+    let no_alloc = no_core || root_name == "alloc" || has_package_attr(&krate.root, "noStd");
+    let no_std = no_alloc || root_name == "std";
+    for &(name, path) in std_libs {
+        let wanted = match name {
+            "core" => !no_core,
+            "alloc" => !no_alloc,
+            _ => !no_std,
+        };
+        if wanted && !loaded.iter().any(|l| l == name) {
+            loaded.push(name.to_string());
+            let ext = module::load_extern_crate(psess, name, path)?;
+            krate.extern_crates.push(ext);
+        }
     }
     config::StripUnconfigured { psess, cfg: ecfg.cfg }.visit_crate(&mut krate);
     vsc_builtin_macros::expand_builtins(psess, &mut krate);
@@ -68,16 +77,13 @@ pub fn expand_crate_with_externs(
     Ok(krate)
 }
 
-fn package_imports_crate(pkg: &Package, crate_name: &str) -> bool {
-    for file in &pkg.files {
-        for import in &file.imports {
-            let p = import.path.as_str();
-            if p == crate_name || p.starts_with(&format!("{crate_name}/")) {
-                return true;
-            }
-        }
-    }
-    pkg.children.iter().any(|c| package_imports_crate(c, crate_name))
+/// Whether any file's `package` declaration carries the attribute `name`
+/// (attributes there apply to the whole package).
+pub fn has_package_attr(pkg: &Package, name: &str) -> bool {
+    pkg.files
+        .iter()
+        .filter_map(|f| f.package.as_ref())
+        .any(|d| d.attrs.iter().any(|a| a.name().is_some_and(|n| n.as_str() == name)))
 }
 
 /// Numbers every node in the crate: the crate is 0, the rest count up in

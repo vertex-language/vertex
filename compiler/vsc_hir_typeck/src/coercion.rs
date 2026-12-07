@@ -3,6 +3,7 @@
 //!
 //! - `never` to any type;
 //! - `&mut T` to `&T`, and `&T` / `&mut T` to raw pointers;
+//! - `&mut T` to `&mut T`, as a reborrow;
 //! - `&[T; N]` to `&[T]`;
 //! - `&&T` to `&T` (deref coercion through references);
 //! - a function item to a function pointer;
@@ -11,10 +12,86 @@
 use vsc_hir::{self as hir, HirId, LangItem};
 use vsc_infer::TypeError;
 use vsc_middle::ty::*;
+use vsc_trait_selection::{FulfillCtxt, Obligation, ObligationKind};
 
 use crate::FnCtxt;
 
 impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
+    /// Checks whether a concrete/param type `src` can be unsized to `dyn preds`.
+    /// On success returns any remaining obligations (e.g. for unresolved int/float vars).
+    fn check_unsize_to_dyn(
+        &self,
+        src: Ty<'tcx>,
+        preds: &'tcx [ExistentialPredicate<'tcx>],
+    ) -> Option<Vec<Obligation<'tcx>>> {
+        let tcx = self.tcx;
+        let src = self.infcx.shallow_resolve(src);
+        if matches!(
+            src.kind(),
+            TyKind::Dynamic(..) | TyKind::Slice(_) | TyKind::Str | TyKind::Foreign(_) | TyKind::Error
+        ) {
+            return None;
+        }
+        let tmp = FulfillCtxt::default();
+        for pred in preds {
+            match *pred {
+                ExistentialPredicate::Trait { def_id, args } => {
+                    let mut full = Vec::with_capacity(1 + args.len());
+                    full.push(GenericArg::Type(src));
+                    full.extend_from_slice(args);
+                    tmp.register(Obligation {
+                        kind: ObligationKind::Trait(TraitRef { def_id, args: tcx.mk_args(&full) }),
+                        span: vsc_span::DUMMY_SP,
+                    });
+                }
+                ExistentialPredicate::Projection { def_id, args, term } => {
+                    let mut full = Vec::with_capacity(1 + args.len());
+                    full.push(GenericArg::Type(src));
+                    full.extend_from_slice(args);
+                    tmp.register(Obligation {
+                        kind: ObligationKind::Projection(AliasTy { def_id, args: tcx.mk_args(&full) }, term),
+                        span: vsc_span::DUMMY_SP,
+                    });
+                }
+            }
+        }
+        let errs = tmp.select_where_possible(&self.selcx());
+        if !errs.is_empty() {
+            return None;
+        }
+        if tmp.is_empty() {
+            return Some(Vec::new());
+        }
+        // Only leave pending obligations if `src` is an unresolved numeric literal var.
+        if matches!(src.kind(), TyKind::Infer(InferTy::IntVar(_) | InferTy::FloatVar(_))) {
+            let mut rem = Vec::new();
+            for pred in preds {
+                match *pred {
+                    ExistentialPredicate::Trait { def_id, args } => {
+                        let mut full = Vec::with_capacity(1 + args.len());
+                        full.push(GenericArg::Type(src));
+                        full.extend_from_slice(args);
+                        rem.push(Obligation {
+                            kind: ObligationKind::Trait(TraitRef { def_id, args: tcx.mk_args(&full) }),
+                            span: vsc_span::DUMMY_SP,
+                        });
+                    }
+                    ExistentialPredicate::Projection { def_id, args, term } => {
+                        let mut full = Vec::with_capacity(1 + args.len());
+                        full.push(GenericArg::Type(src));
+                        full.extend_from_slice(args);
+                        rem.push(Obligation {
+                            kind: ObligationKind::Projection(AliasTy { def_id, args: tcx.mk_args(&full) }, term),
+                            span: vsc_span::DUMMY_SP,
+                        });
+                    }
+                }
+            }
+            return Some(rem);
+        }
+        None
+    }
+
     /// Coerces `e`, whose type is `from`, to `to`; reports a mismatch.
     pub fn demand_coerce(&self, e: &hir::Expr, from: Ty<'tcx>, to: Ty<'tcx>) -> Ty<'tcx> {
         match self.try_coerce(Some(e.hir_id), from, to) {
@@ -30,9 +107,12 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         let infcx = self.infcx;
         let r = infcx.commit_if_ok(|| self.coerce_inner(from, to));
         match r {
-            Ok((ty, adj)) => {
+            Ok((ty, adj, pending)) => {
                 if let Some(id) = id {
                     self.write_adjustments(id, adj);
+                    for o in pending {
+                        self.fulfill.register(o);
+                    }
                 }
                 Ok(ty)
             }
@@ -40,69 +120,205 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         }
     }
 
-    fn coerce_inner(&self, from: Ty<'tcx>, to: Ty<'tcx>) -> Result<(Ty<'tcx>, Vec<Adjustment<'tcx>>), TypeError> {
+    /// Like `try_coerce`, but returns whether the coercion produced an `Adjust::Unsize` step.
+    pub fn try_coerce_unsize(&self, id: HirId, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+        let infcx = self.infcx;
+        let r = infcx.commit_if_ok(|| {
+            let (ty, adj, pending) = self.coerce_inner(from, to)?;
+            if adj.iter().any(|a| matches!(a.kind, Adjust::Unsize)) {
+                Ok((ty, adj, pending))
+            } else {
+                Err(TypeError)
+            }
+        });
+        if let Ok((_, adj, pending)) = r {
+            self.write_adjustments(id, adj);
+            for o in pending {
+                self.fulfill.register(o);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn coerce_inner(
+        &self,
+        from: Ty<'tcx>,
+        to: Ty<'tcx>,
+    ) -> Result<(Ty<'tcx>, Vec<Adjustment<'tcx>>, Vec<Obligation<'tcx>>), TypeError> {
         let tcx = self.tcx;
         let infcx = self.infcx;
         let a = infcx.shallow_resolve(from);
         let b = infcx.shallow_resolve(to);
         if matches!(a.kind(), TyKind::Never) {
             if matches!(b.kind(), TyKind::Never) {
-                return Ok((b, Vec::new()));
+                return Ok((b, Vec::new(), Vec::new()));
             }
-            return Ok((b, vec![Adjustment { kind: Adjust::NeverToAny, target: b }]));
+            return Ok((b, vec![Adjustment { kind: Adjust::NeverToAny, target: b }], Vec::new()));
         }
         if matches!(a.kind(), TyKind::Infer(InferTy::TyVar(_))) || matches!(b.kind(), TyKind::Infer(InferTy::TyVar(_))) {
             infcx.unify(a, b)?;
-            return Ok((b, Vec::new()));
+            return Ok((b, Vec::new(), Vec::new()));
         }
         match (*a.kind(), *b.kind()) {
             (TyKind::Ref(_, ta, ma), TyKind::Ref(_, tb, mb)) if ma.is_mut() || !mb.is_mut() => {
-                // The same type, possibly reborrowed `&mut` to `&`.
+                // The same type, reborrowed: `&mut` to `&`, or `&mut` to
+                // `&mut` (`&mut *x`, so `x` can be used again after the call,
+                // as Rust's `coerce_borrowed_pointer` does).
                 if infcx.probe(|| infcx.unify(ta, tb).is_ok()) {
                     infcx.unify(ta, tb)?;
-                    let adj = if ma != mb {
-                        vec![Adjustment { kind: Adjust::Deref, target: ta }, Adjustment { kind: Adjust::Borrow(mb), target: b }]
+                    let adj = if ma.is_mut() {
+                        vec![Adjustment { kind: Adjust::Deref(None), target: ta }, Adjustment { kind: Adjust::Borrow(mb), target: b }]
                     } else {
                         Vec::new()
                     };
-                    return Ok((b, adj));
+                    return Ok((b, adj, Vec::new()));
                 }
+                let ta_res = infcx.shallow_resolve(ta);
+                let tb_res = infcx.shallow_resolve(tb);
                 // `&[T; N]` to `&[T]`.
-                if let (TyKind::Array(t, _), TyKind::Slice(u)) = (*infcx.shallow_resolve(ta).kind(), *infcx.shallow_resolve(tb).kind()) {
+                if let (TyKind::Array(t, _), TyKind::Slice(u)) = (*ta_res.kind(), *tb_res.kind()) {
                     infcx.unify(t, u)?;
-                    return Ok((b, vec![Adjustment { kind: Adjust::Unsize, target: b }]));
-                }
-                // `&&T` to `&T`.
-                let mut t = infcx.shallow_resolve(ta);
-                let mut adj = vec![Adjustment { kind: Adjust::Deref, target: ta }];
-                while let TyKind::Ref(_, inner, _) = *t.kind() {
-                    adj.push(Adjustment { kind: Adjust::Deref, target: inner });
-                    if infcx.probe(|| infcx.unify(inner, tb).is_ok()) {
-                        infcx.unify(inner, tb)?;
-                        adj.push(Adjustment { kind: Adjust::Borrow(mb), target: b });
-                        return Ok((b, adj));
+                    let mut adj = Vec::new();
+                    if ma.is_mut() {
+                        let ref_ta = tcx.mk_ref(tcx.regions.re_erased, ta, mb);
+                        adj.push(Adjustment { kind: Adjust::Deref(None), target: ta });
+                        adj.push(Adjustment { kind: Adjust::Borrow(mb), target: ref_ta });
                     }
-                    t = infcx.shallow_resolve(inner);
+                    adj.push(Adjustment { kind: Adjust::Unsize, target: b });
+                    return Ok((b, adj, Vec::new()));
+                }
+                // `&T` / `&mut T` to `&dyn Trait` / `&mut dyn Trait`.
+                if let TyKind::Dynamic(preds, _) = *tb_res.kind() {
+                    if let Some(pending) = self.check_unsize_to_dyn(ta_res, preds) {
+                        let mut adj = Vec::new();
+                        if ma.is_mut() {
+                            let ref_ta = tcx.mk_ref(tcx.regions.re_erased, ta, mb);
+                            adj.push(Adjustment { kind: Adjust::Deref(None), target: ta });
+                            adj.push(Adjustment { kind: Adjust::Borrow(mb), target: ref_ta });
+                        }
+                        adj.push(Adjustment { kind: Adjust::Unsize, target: b });
+                        return Ok((b, adj, pending));
+                    }
+                }
+                // Deref coercion: `&&T` to `&T`, `&String` to `&string`, `&Vec<T>` to `&[T]`,
+                // `&Box<T>` to `&T`, `&Box<T>` to `&dyn Trait`, and `&mut` equivalents via `DerefMut`.
+                let mut t = ta_res;
+                let mut adj = vec![Adjustment { kind: Adjust::Deref(None), target: ta }];
+                for _ in 0..16 {
+                    let step = match *t.kind() {
+                        TyKind::Ref(_, inner, m) if !mb.is_mut() || m.is_mut() => Some((inner, None)),
+                        TyKind::Adt(d, args) if tcx.is_lang_item(d.did(), LangItem::Class) && args.len() == 1 => {
+                            Some((args[0].expect_ty(), None))
+                        }
+                        _ => self
+                            .try_overloaded_deref(t, mb, vsc_span::DUMMY_SP, false)
+                            .map(|(next, od)| (next, Some(od))),
+                    };
+                    let Some((inner, od)) = step else { break };
+                    adj.push(Adjustment { kind: Adjust::Deref(od), target: inner });
+                    let inner_res = infcx.shallow_resolve(inner);
+                    if infcx.probe(|| infcx.unify(inner_res, tb).is_ok()) {
+                        infcx.unify(inner_res, tb)?;
+                        adj.push(Adjustment { kind: Adjust::Borrow(mb), target: b });
+                        return Ok((b, adj, Vec::new()));
+                    }
+                    if let (TyKind::Array(elem, _), TyKind::Slice(u)) = (*inner_res.kind(), *tb_res.kind()) {
+                        if infcx.probe(|| infcx.unify(elem, u).is_ok()) {
+                            infcx.unify(elem, u)?;
+                            let arr_ref = tcx.mk_ref(tcx.regions.re_erased, inner_res, mb);
+                            adj.push(Adjustment { kind: Adjust::Borrow(mb), target: arr_ref });
+                            adj.push(Adjustment { kind: Adjust::Unsize, target: b });
+                            return Ok((b, adj, Vec::new()));
+                        }
+                    }
+                    if let TyKind::Dynamic(preds, _) = *tb_res.kind() {
+                        if let Some(pending) = self.check_unsize_to_dyn(inner_res, preds) {
+                            let inner_ref = tcx.mk_ref(tcx.regions.re_erased, inner_res, mb);
+                            adj.push(Adjustment { kind: Adjust::Borrow(mb), target: inner_ref });
+                            adj.push(Adjustment { kind: Adjust::Unsize, target: b });
+                            return Ok((b, adj, pending));
+                        }
+                    }
+                    t = inner_res;
                 }
                 Err(TypeError)
             }
             (TyKind::Ref(_, ta, ma), TyKind::RawPtr(tb, mb)) if ma.is_mut() || !mb.is_mut() => {
-                infcx.unify(ta, tb)?;
-                Ok((b, vec![Adjustment { kind: Adjust::Deref, target: ta }, Adjustment { kind: Adjust::Borrow(mb), target: b }]))
+                let ta_res = infcx.shallow_resolve(ta);
+                let tb_res = infcx.shallow_resolve(tb);
+                if infcx.probe(|| infcx.unify(ta_res, tb_res).is_ok()) {
+                    infcx.unify(ta_res, tb_res)?;
+                    return Ok((b, vec![Adjustment { kind: Adjust::Deref(None), target: ta }, Adjustment { kind: Adjust::Borrow(mb), target: b }], Vec::new()));
+                }
+                if let TyKind::Dynamic(preds, _) = *tb_res.kind() {
+                    if let Some(pending) = self.check_unsize_to_dyn(ta_res, preds) {
+                        let raw_ta = tcx.mk_ty(TyKind::RawPtr(ta, mb));
+                        return Ok((
+                            b,
+                            vec![
+                                Adjustment { kind: Adjust::Deref(None), target: ta },
+                                Adjustment { kind: Adjust::Borrow(mb), target: raw_ta },
+                                Adjustment { kind: Adjust::Unsize, target: b },
+                            ],
+                            pending,
+                        ));
+                    }
+                }
+                Err(TypeError)
             }
-            (TyKind::RawPtr(ta, Mutability::Mut), TyKind::RawPtr(tb, Mutability::Not)) => {
-                infcx.unify(ta, tb)?;
-                Ok((b, Vec::new()))
+            (TyKind::RawPtr(ta, ma), TyKind::RawPtr(tb, mb)) if ma.is_mut() || !mb.is_mut() => {
+                let ta_res = infcx.shallow_resolve(ta);
+                let tb_res = infcx.shallow_resolve(tb);
+                if infcx.probe(|| infcx.unify(ta_res, tb_res).is_ok()) {
+                    infcx.unify(ta_res, tb_res)?;
+                    return Ok((b, Vec::new(), Vec::new()));
+                }
+                if let (TyKind::Array(t, _), TyKind::Slice(u)) = (*ta_res.kind(), *tb_res.kind()) {
+                    infcx.unify(t, u)?;
+                    return Ok((b, vec![Adjustment { kind: Adjust::Unsize, target: b }], Vec::new()));
+                }
+                if let TyKind::Dynamic(preds, _) = *tb_res.kind() {
+                    if let Some(pending) = self.check_unsize_to_dyn(ta_res, preds) {
+                        return Ok((b, vec![Adjustment { kind: Adjust::Unsize, target: b }], pending));
+                    }
+                }
+                Err(TypeError)
+            }
+            // `Box<T>` -> `Box<dyn Trait>` and `Box<[T; N]>` -> `Box<[T]>`.
+            (TyKind::Adt(da, args_a), TyKind::Adt(db, args_b))
+                if da == db
+                    && tcx.is_lang_item(da.did(), LangItem::OwnedBox)
+                    && args_a.len() == 1
+                    && args_b.len() == 1 =>
+            {
+                let ta = infcx.shallow_resolve(args_a[0].expect_ty());
+                let tb = infcx.shallow_resolve(args_b[0].expect_ty());
+                if infcx.probe(|| infcx.unify(ta, tb).is_ok()) {
+                    infcx.unify(ta, tb)?;
+                    return Ok((b, Vec::new(), Vec::new()));
+                }
+                if let (TyKind::Array(t, _), TyKind::Slice(u)) = (*ta.kind(), *tb.kind()) {
+                    infcx.unify(t, u)?;
+                    return Ok((b, vec![Adjustment { kind: Adjust::Unsize, target: b }], Vec::new()));
+                }
+                if let TyKind::Dynamic(preds, _) = *tb.kind() {
+                    if let Some(pending) = self.check_unsize_to_dyn(ta, preds) {
+                        return Ok((b, vec![Adjustment { kind: Adjust::Unsize, target: b }], pending));
+                    }
+                }
+                Err(TypeError)
             }
             (TyKind::FnDef(def, args), TyKind::FnPtr(sig)) => {
                 let fsig = self.raw_sig(def, args);
                 infcx.unify_sigs(fsig, sig.value)?;
-                Ok((b, vec![Adjustment { kind: Adjust::ReifyFnPointer, target: b }]))
+                Ok((b, vec![Adjustment { kind: Adjust::ReifyFnPointer, target: b }], Vec::new()))
             }
             (TyKind::Closure(_, cargs), TyKind::FnPtr(sig)) => {
                 let csig = closure_sig(cargs);
                 infcx.unify_sigs(csig, sig.value)?;
-                Ok((b, vec![Adjustment { kind: Adjust::ReifyFnPointer, target: b }]))
+                Ok((b, vec![Adjustment { kind: Adjust::ReifyFnPointer, target: b }], Vec::new()))
             }
             // A `func` value from a function or function literal
             // (exception 14).
@@ -111,7 +327,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             {
                 let TyKind::FnPtr(target) = *infcx.shallow_resolve(bargs[0].expect_ty()).kind() else {
                     infcx.unify(a, b)?;
-                    return Ok((b, Vec::new()));
+                    return Ok((b, Vec::new(), Vec::new()));
                 };
                 let sig = match *a.kind() {
                     TyKind::FnDef(def, args) => self.raw_sig(def, args),
@@ -122,11 +338,11 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                 // A `func` value is called with Rust's ABI and is safe.
                 let sig = FnSig { safety: target.value.safety, abi: target.value.abi, ..sig };
                 infcx.unify_sigs(sig, target.value)?;
-                Ok((b, vec![Adjustment { kind: Adjust::ToFunc, target: b }]))
+                Ok((b, vec![Adjustment { kind: Adjust::ToFunc, target: b }], Vec::new()))
             }
             _ => {
                 infcx.unify(a, b)?;
-                Ok((b, Vec::new()))
+                Ok((b, Vec::new(), Vec::new()))
             }
         }
     }

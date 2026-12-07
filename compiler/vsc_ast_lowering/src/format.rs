@@ -50,7 +50,7 @@ impl LoweringContext<'_> {
             B::Todo(msg) => self.panic_message(span, "not yet implemented", msg.as_deref()),
             B::Unreachable(msg) => self.panic_message(span, "internal error: entered unreachable code", msg.as_deref()),
             B::Assert { cond, msg } => return self.lower_assert(span, cond, msg.as_deref()),
-            B::AssertEq { left, right, msg } => return self.lower_assert_eq(span, left, right, msg.as_deref()),
+            B::AssertEq { left, right, msg, ne } => return self.lower_assert_eq(span, left, right, msg.as_deref(), *ne),
         };
         self.call_kind(span, LangItem::PanicFmt, vec![call])
     }
@@ -101,6 +101,7 @@ impl LoweringContext<'_> {
                 FormatTrait::Binary => "newBinary",
                 FormatTrait::LowerHex => "newLowerHex",
                 FormatTrait::UpperHex => "newUpperHex",
+                FormatTrait::TypeName => "newTypeName",
             },
             ArgumentType::Usize => "fromUsize",
         };
@@ -305,7 +306,8 @@ impl LoweringContext<'_> {
     ///     }
     /// }
     /// ```
-    fn lower_assert_eq(&mut self, span: Span, left: &ast::Expr, right: &ast::Expr, msg: Option<&FormatArgs>) -> hir::ExprKind {
+    /// `assertEq(a, b)` (or `assertNe` when `ne`): `match (&a, &b) { (l, r) => if !(*l == *r) { assertFailed(…) } }`.
+    fn lower_assert_eq(&mut self, span: Span, left: &ast::Expr, right: &ast::Expr, msg: Option<&FormatArgs>, ne: bool) -> hir::ExprKind {
         let (ls, rs) = (left.span, right.span);
         let l = self.lower_expr(left);
         let l = self.expr_addr_of(ls, l);
@@ -325,11 +327,12 @@ impl LoweringContext<'_> {
         };
         let lv = deref(self, ls, left_ident, lid);
         let rv = deref(self, rs, right_ident, rid);
-        let eq = self.expr(span, hir::ExprKind::Binary(Self::binop(span, ast::BinOpKind::Eq), Box::new(lv), Box::new(rv)));
+        let op = if ne { ast::BinOpKind::Ne } else { ast::BinOpKind::Eq };
+        let eq = self.expr(span, hir::ExprKind::Binary(Self::binop(span, op), Box::new(lv), Box::new(rv)));
         let not = self.expr(span, hir::ExprKind::Unary(ast::UnOp::Not, Box::new(eq)));
         let not = self.expr(span, hir::ExprKind::DropTemps(Box::new(not)));
 
-        let kind = self.expr_lang_item_type_relative(span, LangItem::AssertKind, "Eq");
+        let kind = self.expr_lang_item_type_relative(span, LangItem::AssertKind, if ne { "Ne" } else { "Eq" });
         let lv = deref(self, ls, left_ident, lid);
         let lv = self.expr_addr_of(ls, lv);
         let rv = deref(self, rs, right_ident, rid);

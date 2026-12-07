@@ -303,6 +303,15 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                         let _ = self.infcx.commit_if_ok(|| self.infcx.unify(*a, *b));
                     }
                 }
+            } else if let Some((ins, out)) = self.fulfill.expected_fn_sig_for(tcx, self.infcx, exp) {
+                if ins.len() + 1 == io.len() {
+                    for (a, b) in io.iter().zip(ins.iter()) {
+                        let _ = self.infcx.commit_if_ok(|| self.infcx.unify(*a, *b));
+                    }
+                    if let Some(ret) = out {
+                        let _ = self.infcx.commit_if_ok(|| self.infcx.unify(*io.last().unwrap(), ret));
+                    }
+                }
             }
         }
         self.results.borrow_mut().closure_sigs.insert(c.def_id, Binder::dummy(sig));

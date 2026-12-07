@@ -75,7 +75,7 @@ pub struct PackageDecl {
     pub span: Span,
 }
 
-/// One imported item in `import { HashMap, Error as IoError } from "std/io"`.
+/// One imported item in `import { HashMap, Error as IoError } from "io"`.
 #[derive(Clone, Debug)]
 pub struct ImportItem {
     pub ident: Ident,
@@ -83,9 +83,9 @@ pub struct ImportItem {
     pub span: Span,
 }
 
-/// `import "std/fs"`, `import geo from "./geometry"`,
-/// `import { HashMap } from "std/collections"`, or
-/// `import http, { Error as HttpError } from "net/http"`.
+/// `import "fs"`, `import geo from "./geometry"`,
+/// `import { HashMap } from "collections"`, or
+/// `import http, { Error as HttpError } from "http"`, or `import web from "@acme/web"`.
 #[derive(Clone, Debug)]
 pub struct Import {
     /// The name the package is bound to, if given.

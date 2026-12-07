@@ -184,7 +184,7 @@ fn autoderef_reaches_fields_through_references() {
     with_tcx("struct P { x: int64 }\nfunc f(p: &&P) -> int64 { p.x }", |tcx, diags| {
         assert_eq!(diags, "");
         let results = tcx.typeck(fn_named(tcx, "f"));
-        let derefs = results.adjustments.values().flatten().filter(|a| a.kind == Adjust::Deref).count();
+        let derefs = results.adjustments.values().flatten().filter(|a| matches!(a.kind, Adjust::Deref(_))).count();
         assert_eq!(derefs, 2);
     });
 }

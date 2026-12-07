@@ -358,6 +358,17 @@ fn parse_extern(sess: &mut SessOptions, raw: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("`--extern` crate name cannot be empty".to_string());
     }
+    let is_ident = |s: &str| {
+        let mut chars = s.chars();
+        matches!(chars.next(), Some(c) if c == '_' || c.is_alphabetic()) && chars.all(|c| c == '_' || c.is_alphanumeric())
+    };
+    let valid = match name.strip_prefix('@') {
+        Some(rest) => matches!(rest.split_once('/'), Some((scope, pkg)) if is_ident(scope) && is_ident(pkg)),
+        None => is_ident(name),
+    };
+    if !valid {
+        return Err(format!("invalid `--extern` package name `{name}`: use a name (`http`) or a scoped name (`@acme/web`)"));
+    }
     sess.externs.0.insert(name.to_string(), ExternEntry { location: loc, force_private_dep: false });
     Ok(())
 }

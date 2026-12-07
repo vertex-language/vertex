@@ -38,8 +38,8 @@ impl Candidate {
 pub struct Pick<'tcx> {
     pub item: DefId,
     pub args: GenericArgsRef<'tcx>,
-    /// The receiver's type after each dereference.
-    pub derefs: Vec<Ty<'tcx>>,
+    /// The receiver's type and optional overloaded `Deref` after each dereference.
+    pub derefs: Vec<(Ty<'tcx>, Option<OverloadedDeref<'tcx>>)>,
     pub autoref: Option<Mutability>,
     /// The last step was `[T; N]` to `[T]`.
     pub unsize: bool,
@@ -179,19 +179,23 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         let tcx = self.tcx;
         let infcx = self.infcx;
         let is_method = |k: AssocKind| matches!(k, AssocKind::Fn { has_self: true });
-        let mut steps: Vec<(Ty<'tcx>, bool)> = Vec::new();
+        let mut steps: Vec<(Ty<'tcx>, Option<OverloadedDeref<'tcx>>, bool)> = Vec::new();
         let mut t = infcx.shallow_resolve(recv_ty);
+        let mut prev_od = None;
         for _ in 0..10 {
-            steps.push((t, false));
-            match self.autoderef_step(t) {
-                Some(next) => t = infcx.shallow_resolve(next),
+            steps.push((t, prev_od, false));
+            match self.autoderef_step_full(t, name.span, false) {
+                Some((next, od)) => {
+                    t = infcx.shallow_resolve(next);
+                    prev_od = od;
+                }
                 None => break,
             }
         }
         if let TyKind::Array(elem, _) = *t.kind() {
-            steps.push((tcx.mk_ty(TyKind::Slice(elem)), true));
+            steps.push((tcx.mk_ty(TyKind::Slice(elem)), None, true));
         }
-        for (i, &(step, unsize)) in steps.iter().enumerate() {
+        for (i, &(step, _, unsize)) in steps.iter().enumerate() {
             if matches!(step.kind(), TyKind::Infer(InferTy::TyVar(_)) | TyKind::Error) {
                 break;
             }
@@ -201,6 +205,20 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                     None => step,
                     Some(m) => tcx.mk_ref(tcx.regions.re_erased, step, m),
                 };
+                // If this method takes `&mut self`, every overloaded deref in the
+                // chain must support `DerefMut`.
+                let mut derefs_ok = true;
+                if autoref == Some(Mutability::Mut) {
+                    for &(_, od, u) in &steps[1..=i] {
+                        if !u && let Some(od) = od && self.upgrade_deref_to_mut(od, name.span, false).is_none() {
+                            derefs_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !derefs_ok {
+                    continue;
+                }
                 for group in [&inherent, &traits] {
                     let applicable: Vec<Candidate> =
                         group.iter().copied().filter(|&c| infcx.probe(|| self.try_candidate(c, step, Some(adjusted), explicit).is_some())).collect();
@@ -214,12 +232,44 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                             .emit();
                     }
                     let args = self.try_candidate(first, step, Some(adjusted), explicit)?;
-                    let derefs = steps[1..=i].iter().filter(|(_, u)| !u).map(|(t, _)| *t).collect();
+                    let derefs: Vec<_> = steps[1..=i]
+                        .iter()
+                        .filter(|(_, _, u)| !u)
+                        .map(|&(dt, od, _)| {
+                            let od = if autoref == Some(Mutability::Mut) {
+                                od.and_then(|o| self.upgrade_deref_to_mut(o, name.span, false))
+                            } else {
+                                od
+                            };
+                            (dt, od)
+                        })
+                        .collect();
                     let trait_def = match first {
                         Candidate::Trait { trait_def, .. } => Some(trait_def),
                         Candidate::Inherent { .. } => None,
                     };
                     return Some(Pick { item: first.item(), args, derefs, autoref, unsize, adjusted_self: adjusted, trait_def });
+                }
+                // Vertex defines string slice methods on `implement<a> &a string` (`&str`)
+                // rather than bare `str`. When autoderef reaches `TyKind::Str` (e.g. from
+                // `String`'s `Deref`), also match inherent methods on `&str`.
+                if matches!(step.kind(), TyKind::Str) && autoref == Some(Mutability::Not) {
+                    let (str_ref_inherent, str_ref_traits) = self.candidates(adjusted, name, is_method);
+                    for group in [&str_ref_inherent, &str_ref_traits] {
+                        let applicable: Vec<Candidate> = group
+                            .iter()
+                            .copied()
+                            .filter(|&c| infcx.probe(|| self.try_candidate(c, adjusted, Some(adjusted), explicit).is_some()))
+                            .collect();
+                        let Some(&first) = applicable.first() else { continue };
+                        let args = self.try_candidate(first, adjusted, Some(adjusted), explicit)?;
+                        let derefs: Vec<_> = steps[1..=i].iter().filter(|(_, _, u)| !u).map(|&(dt, od, _)| (dt, od)).collect();
+                        let trait_def = match first {
+                            Candidate::Trait { trait_def, .. } => Some(trait_def),
+                            Candidate::Inherent { .. } => None,
+                        };
+                        return Some(Pick { item: first.item(), args, derefs, autoref, unsize, adjusted_self: adjusted, trait_def });
+                    }
                 }
             }
             // Arbitrary self-type receiver: `Pin<&mut T>` or `Pin<&T>` calling a method
@@ -241,7 +291,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                                 .collect();
                             let Some(&first) = applicable.first() else { continue };
                             let args = self.try_candidate(first, target, Some(step), explicit)?;
-                            let derefs = steps[1..=i].iter().filter(|(_, u)| !u).map(|(t, _)| *t).collect();
+                            let derefs: Vec<_> = steps[1..=i].iter().filter(|(_, _, u)| !u).map(|&(dt, od, _)| (dt, od)).collect();
                             let trait_def = match first {
                                 Candidate::Trait { trait_def, .. } => Some(trait_def),
                                 Candidate::Inherent { .. } => None,
@@ -302,9 +352,21 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         }
 
         // The receiver's adjustments.
-        let mut adj: Vec<Adjustment<'tcx>> = pick.derefs.iter().map(|&t| Adjustment { kind: Adjust::Deref, target: t }).collect();
+        let mut adj: Vec<Adjustment<'tcx>> = pick
+            .derefs
+            .iter()
+            .map(|&(t, od)| Adjustment { kind: Adjust::Deref(od), target: t })
+            .collect();
         if let Some(m) = pick.autoref {
-            adj.push(Adjustment { kind: Adjust::Borrow(m), target: pick.adjusted_self });
+            // With an unsizing step, the borrow is of the array (`&[T; N]`),
+            // and `Unsize` then makes it `&[T]`.
+            let target = if pick.unsize {
+                let array = pick.derefs.last().map(|&(t, _)| t).unwrap_or(recv_resolved);
+                tcx.mk_ref(tcx.regions.re_erased, array, m)
+            } else {
+                pick.adjusted_self
+            };
+            adj.push(Adjustment { kind: Adjust::Borrow(m), target });
         }
         if pick.unsize {
             adj.push(Adjustment { kind: Adjust::Unsize, target: pick.adjusted_self });

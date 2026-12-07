@@ -80,7 +80,7 @@ fn valid_nll_closure_and_class_sharing_pass() {
 @lang("Class")
 struct Class<T> { inner: T }
 
-class Counter { value: int64 }
+class Counter { var value: int64 }
 
 func test_nll_and_class() -> int64 {
     var x = 10
@@ -203,4 +203,52 @@ func bad_inner_double_init() -> int64 {
     let (bad_errs, bad_out) = run_borrowck(bad_src);
     assert!(bad_errs >= 2, "expected E0384 errors in bad loop init test, got {bad_errs}:\n{bad_out}");
     assert!(bad_out.contains("E0384"), "missing E0384:\n{bad_out}");
+}
+
+#[test]
+fn two_phase_borrows_and_raw_ptr_casts() {
+    let valid_src = r#"
+struct Buf {
+    fill: char
+    len: int64
+}
+
+implement Buf {
+    func writeChar(&mut self, _c: char) {}
+    func push(&mut self, x: int64) { self.len += x }
+    func getLen(&self) -> int64 { self.len }
+
+    func ok_two_phase(&mut self) {
+        self.writeChar(self.fill)
+        self.push(self.getLen())
+    }
+}
+
+func ok_raw_ptr_cast() -> int64 {
+    var x: int64 = 10
+    let p = &mut x as *mut int64
+    x += 5
+    let y = x
+    let _ = p
+    y
+}
+"#;
+    let (errs, out) = run_borrowck(valid_src);
+    assert_eq!(errs, 0, "unexpected errors:\n{out}");
+
+    let bad_src = r#"
+struct Buf { len: int64 }
+
+implement Buf {
+    func push(&mut self, x: int64) { self.len += x }
+    func clear(&mut self) -> int64 { self.len = 0; 0 }
+}
+
+func bad_two_phase_mut_arg(b: &mut Buf) {
+    b.push(b.clear())
+}
+"#;
+    let (bad_errs, bad_out) = run_borrowck(bad_src);
+    assert!(bad_errs >= 1, "expected E0499 for mutable borrow during two-phase arg:\n{bad_out}");
+    assert!(bad_out.contains("E0499"), "missing E0499:\n{bad_out}");
 }

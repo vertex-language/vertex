@@ -130,9 +130,12 @@ lang_items! {
     DerefMut: "derefMut", "trait";
 
     String: "String", "struct";
+    Str: "str", "struct";
+    OwnedBox: "ownedBox", "struct";
     CString: "CString", "struct";
     CStr: "CStr", "struct";
     Class: "Class", "struct";
+    Weak: "Weak", "struct";
     Func: "Func", "struct";
     CVoid: "c_void", "enum";
 
@@ -154,4 +157,11 @@ lang_items! {
     Panic: "panic", "fn";
     AssertFailed: "assertFailed", "fn";
     AssertKind: "assertKind", "enum";
+
+    // Panics: where they happened, the bounds-check entry point that
+    // `Assert` terminators call, and the handler (`@panicHandler`, Rust's
+    // `#[panic_handler]`, which is the `panic_impl` lang item).
+    PanicLocation: "panicLocation", "struct";
+    PanicBoundsCheck: "panicBoundsCheck", "fn";
+    PanicImpl: "panicImpl", "fn";
 }

@@ -102,6 +102,7 @@ impl<'tcx> TyCtxt<'tcx> {
             ConstKind::Param(p) => p.name.to_string(),
             ConstKind::Value(_, v) => v.to_string(),
             ConstKind::Unevaluated(..) => "_".to_string(),
+            ConstKind::Infer(_) => "_".to_string(),
             ConstKind::Error => "{error}".to_string(),
         }
     }

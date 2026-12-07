@@ -92,9 +92,27 @@ pub fn codegen_fn<'tcx>(
         }
     }
 
-    // Store incoming parameters into locals `1..=body.arg_count`.
-    if body.arg_count > 0 && locals.len() > body.arg_count {
-        unpack_abi_args_into_places(&mut bx, fn_abi, &locals[1..=body.arg_count]);
+    // Store incoming parameters into locals `1..=body.arg_count`, and a
+    // `@trackCaller` function's caller location into its own slot.
+    let caller_loc_slot = if instance.def.requires_caller_location(cx.tcx)
+        && let Some(loc_ty) = cx.tcx.caller_location_ty()
+    {
+        Some(bx.alloca_layout(cx.layout_of(loc_ty), "caller_location"))
+    } else {
+        None
+    };
+    if locals.len() > body.arg_count {
+        let mut places: Vec<PlaceRef<'tcx, ObsVal>> = locals[1..=body.arg_count].to_vec();
+        places.extend(caller_loc_slot);
+        if !places.is_empty() {
+            unpack_abi_args_into_places(&mut bx, fn_abi, &places);
+        }
+    }
+    if let Some(slot) = caller_loc_slot {
+        let loc = bx.load_operand(slot);
+        if let vsc_codegen_ssa::mir::OperandValue::Immediate(v) = loc.val {
+            bx.caller_location.set(Some(v));
+        }
     }
 
     if !block_bbs.is_empty() {
@@ -108,6 +126,12 @@ pub fn codegen_fn<'tcx>(
         for stmt in &bb_data.statements {
             bx.codegen_statement(body, &locals, instance, &stmt.kind);
         }
+        // A call's location is its `fn_span`: for a method call, from the
+        // method's name on, as Rust reports.
+        bx.span.set(match &bb_data.terminator().kind {
+            vsc_middle::mir::TerminatorKind::Call { fn_span, .. } => *fn_span,
+            _ => bb_data.terminator().span,
+        });
         bx.codegen_terminator(
             body,
             &locals,

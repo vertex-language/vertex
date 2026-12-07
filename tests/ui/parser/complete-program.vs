@@ -4,11 +4,11 @@
 
 package main
 
-import { HashMap } from "std/collections"
-import "std/fs"
-import "std/io"
-import "std/task"
-import "net/http"
+import { HashMap } from "collections"
+import "fs"
+import "io"
+import "task"
+import "http"
 
 @derive(Debug, Clone, Copy, PartialEq)
 enum Status { Todo; Doing; Done }

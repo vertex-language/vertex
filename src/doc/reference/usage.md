@@ -49,7 +49,7 @@ Everything not in this table is written as in Rust.
 
 | # | Rust | Vertex | Source |
 | --- | --- | --- | --- |
-| 1 | `mod`, `use std::fs;`, `use a::B;` | `package main`, `import "std/fs"`, `import { B } from "a"` | Go, TypeScript |
+| 1 | `mod`, `use std::fs;`, `use a::B;` | `package main`, `import "fs"`, `import { B } from "a"` | Go, TypeScript |
 | 2 | `i64`, `f64`, `usize`, `String`, `&str`, `!` | `int64`, `float64`, `uint`, `string`, `&string`, `never` | Go |
 | 3 | `Rc<RefCell<T>>` | `class` | Swift |
 | 4 | `fn` | `func` | Go, Swift |
@@ -82,7 +82,7 @@ fn main() {
 // Vertex
 package main
 
-import "std/fs"
+import "fs"
 
 func main() {
     let text = fs.readToString("notes.txt").unwrap()
@@ -93,11 +93,30 @@ func main() {
 A folder is a package, and every `.vs` file in it belongs to it. `func main()` in package
 `main` is the entry point.
 
-Imports use string paths in three forms:
+An import path says who owns the code it names:
 
-1. **Package shorthand (`import "std/fs"`):** binds the last segment of the path (`fs`) as a package namespace. Best for free-function packages (`fs.readToString`, `task.join`).
-2. **Named imports (`import { HashMap } from "std/collections"`):** brings specific types, traits, functions or `.vsx` components directly into the file's scope, optionally renamed with `as`.
-3. **Aliased package or combined (`import geo from "./geometry"`, `import http, { Error as HttpError } from "net/http"`):** binds the package to a name you give, alone or alongside named imports.
+| Path | Names | Example |
+| --- | --- | --- |
+| A bare name | The Vertex project: a standard library package, or an official package from `[dependencies]` | `"fs"`, `"sync/atomic"`, `"http"` |
+| `@scope/name` | A community package, under its owner's scope | `"@acme/web"`, `"@acme/web/router"` |
+| `./` or `../` | This crate's own folders, relative to the importing package | `"./geometry"`, `"../shared"` |
+
+There's no `std/` prefix: only the Vertex project can publish bare names, so they can't
+collide with std. A crate can also import its own packages by its own name.
+
+> [!NOTE]
+> `vsc` automatically loads `core`, `alloc` (`Box`, `Vec`, `string`, `format`, `Weak`)
+> and the first `std` packages (`io`, `alloc`, `panicking`). Bare paths resolve across
+> `std` → `alloc` → `core` (`"option"`, `"cmp"`, `"mem"`, `"iter"`, `"ops"`, `"fmt"`,
+> `"alloc"`, `"boxed"`, `"vec"`, `"string"`, `"rc"`, `"sync/atomic"`, `"future"`, …).
+> Packages not yet implemented (`"fs"`, `"collections"`, `"thread"`, `"task"`, …) report
+> that they aren't available yet.
+
+Imports come in three forms:
+
+1. **Package shorthand (`import "fs"`):** binds the last segment of the path (`fs`) as a package namespace. Best for free-function packages (`fs.readToString`, `task.join`).
+2. **Named imports (`import { HashMap } from "collections"`):** brings specific types, traits, functions or `.vsx` components directly into the file's scope, optionally renamed with `as`.
+3. **Aliased package or combined (`import geo from "./geometry"`, `import http, { Error as HttpError } from "http"`):** binds the package to a name you give, alone or alongside named imports.
 
 ```rust
 // Rust
@@ -112,10 +131,10 @@ use crate::geometry::Point;
 // Vertex
 package main
 
-import { HashMap } from "std/collections"
-import { Read, Error as IoError } from "std/io"
-import { Arc, Mutex } from "std/sync"
-import http, { Error as HttpError } from "net/http"
+import { HashMap } from "collections"
+import { Read, Error as IoError } from "io"
+import { Arc, Mutex } from "sync"
+import http, { Error as HttpError } from "http"
 import geo, { Point } from "./geometry"
 
 func main() {
@@ -127,8 +146,9 @@ func main() {
 
 Rust's prelude needs no import: `Option`, `Some`, `None`, `Result`, `Ok`, `Err`, `Vec`,
 `Box`, and traits such as `Clone`, `Copy`, `Default`, `Drop`, `From`, `Into`, `Iterator`
-and `Fn`. Other traits (such as `Read` from `std/io`) are imported with `{ Read }` to call
-their methods on a value.
+and `Fn`. Other traits (such as `Read` from `io`) are imported with `{ Read }` to call
+their methods on a value. An import path can end in an enum to bring in its variants:
+`import { Less, Greater } from "cmp/Ordering"`.
 
 ---
 
@@ -250,7 +270,7 @@ where
 ```
 
 ```vertex
-// Vertex (with import "std/fmt")
+// Vertex (with import "fmt")
 func add(a: int32, b: int32) -> int32 {
     a + b
 }
@@ -738,7 +758,7 @@ impl<T: std::fmt::Display> Stack<T> {
 ```
 
 ```vertex
-// Vertex (with import "std/fmt")
+// Vertex (with import "fmt")
 struct Stack<T> {
     items: Vec<T>
 }
@@ -859,8 +879,8 @@ impl Iterator for Countdown {
 
 ```vertex
 // Vertex
-import "std/fmt"
-import { Add } from "std/ops"
+import "fmt"
+import { Add } from "ops"
 
 @derive(Clone, Copy, Debug, PartialEq)
 struct Point { x: float64; y: float64 }
@@ -1100,9 +1120,9 @@ fn main() -> Result<(), ConfigError> {
 // Vertex
 package main
 
-import "std/fs"
-import "std/io"
-import { ParseIntError } from "std/num"
+import "fs"
+import "io"
+import { ParseIntError } from "num"
 
 @derive(Debug)
 enum ConfigError {
@@ -1344,7 +1364,7 @@ println!("{}", store.count());            // 1
 
 ```vertex
 // Vertex
-import { HashMap } from "std/collections"
+import { HashMap } from "collections"
 
 class Store {
     tasks: HashMap<uint64, string>
@@ -1392,7 +1412,7 @@ impl Drop for Node {
 
 ```vertex
 // Vertex
-import { Weak } from "std/rc"
+import { Weak } from "rc"
 
 class Node {
     name: string
@@ -1406,9 +1426,15 @@ implement Drop for Node {
 }
 ```
 
-A class's reference count isn't atomic, so a class isn't `Send`. For state shared between
-threads, use `Arc<Mutex<T>>` (see [Threads and async](#threads-and-async)).
-Classes have no inheritance; shared behavior comes from traits.
+A `class` is a shared, reference-counted heap object. Fields are immutable by default
+(`let` or bare `name: T`); mutable fields are marked `var`, and non-owning cycle-breaking
+references are marked `weak var f: Node` (stored as `Weak<Node>`). If a class has no `var`
+fields and every field is `Send + Sync`, the compiler uses an atomic reference count (`Arc`)
+and the class is `Send + Sync`; otherwise it uses a plain non-atomic reference count (`Rc`).
+Inspect class metadata with `Class.strongCount(&c)`, `Class.weakCount(&c)`,
+`Class.ptrEq(&a, &b)`, `Class.address(&c)` and `Class.downgrade(&c)` (or format any value's
+type and RC mode with `{c:T}`). Classes have no inheritance; shared behavior comes from
+traits.
 
 ---
 
@@ -1450,7 +1476,7 @@ let pairs: Vec<(i32, char)> = v.iter().copied().zip("abc".chars()).collect();
 
 ```vertex
 // Vertex
-import { HashMap } from "std/collections"
+import { HashMap } from "collections"
 
 var v: Vec<int32> = Vec.new()
 v.push(3)
@@ -1602,9 +1628,11 @@ func doubles() {
 ```
 
 Attributes are written with `@` and keep Rust's arguments. Rust's file-wide attributes
-(`#![…]`) go on the `package` declaration. Attribute names use `camelCase` (`deadCode`,
-`mustUse`, `exportName`), while configuration keys such as `target_os` keep Rust's
-spelling.
+(`#![…]`) go on the `package` declaration (including `@noStd`, `@noCore`, `@noMain`).
+Attribute names use `camelCase` (`deadCode`, `mustUse`, `exportName`, `trackCaller`,
+`panicHandler`), while configuration keys such as `target_os` keep Rust's spelling.
+`@derive` supports `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq`, `PartialOrd`, `Ord`,
+`Hash` and `Default` (with `@default` on an enum variant).
 
 ---
 
@@ -1689,9 +1717,9 @@ for value in rx {
 
 ```vertex
 // Vertex
-import { Arc, Mutex } from "std/sync"
-import "std/sync/mpsc"
-import "std/thread"
+import { Arc, Mutex } from "sync"
+import "sync/mpsc"
+import "thread"
 
 let counter = Arc.new(Mutex.new(0))
 var handles = vec[]
@@ -1742,8 +1770,8 @@ async fn main() -> Result<(), reqwest::Error> {
 // Vertex
 package main
 
-import "net/http"
-import "std/task"
+import "http"
+import "task"
 
 async func fetchLen(url: &string) -> Result<uint, http.Error> {
     let body = http.get(url).await?.text().await?
@@ -1829,7 +1857,7 @@ fn main() -> Result<(), std::ffi::NulError> {
 // Vertex
 package main
 
-import "std/ffi"
+import "ffi"
 
 @link(name = "c")
 unsafe extern "C" {
@@ -1938,7 +1966,7 @@ reserved.
 | `println!("{x}")`, `print!`, `eprintln!`, `eprint!` | `println("{x}")`, `print`, `eprintln`, `eprint` |
 | `format!("{x:?}")` | `format("{x:?}")` |
 | `vec![]`, `vec![1, 2, 3]`, `vec![0; n]` | `vec[]`, `vec[1, 2, 3]`, `vec[0; n]` |
-| `assert!(ok)`, `assert_eq!(a, b)` | `assert(ok)`, `assertEq(a, b)` |
+| `assert!(ok)`, `assert_eq!(a, b)`, `assert_ne!(a, b)` | `assert(ok)`, `assertEq(a, b)`, `assertNe(a, b)` |
 | `panic!("…")`, `todo!()`, `unreachable!()` | `panic("…")`, `todo()`, `unreachable()` |
 | `asm!(…)`, `naked_asm!(…)`, `global_asm!(…)` | `asm(…)`, `nakedAsm(…)`, `globalAsm(…)` |
 | `futures::join!(a, b)` | `task.join(a, b).await` (an ordinary function) |
@@ -2127,11 +2155,11 @@ async fn main() -> Result<(), StoreError> {
 // Vertex
 package main
 
-import { HashMap } from "std/collections"
-import "std/fs"
-import "std/io"
-import "std/task"
-import "net/http"
+import { HashMap } from "collections"
+import "fs"
+import "io"
+import "task"
+import "http"
 
 @derive(Debug, Clone, Copy, PartialEq)
 enum Status { Todo; Doing; Done }
@@ -2293,7 +2321,7 @@ async func main() -> Result<(), StoreError> {
 
 | Rust | Vertex |
 | --- | --- |
-| `mod geo;` / `use std::fs;` / `use a::B;` | folder packages / `import "std/fs"` / `import { B } from "a"` |
+| `mod geo;` / `use std::fs;` / `use a::B;` | folder packages / `import "fs"` / `import { B } from "a"` |
 | `fn f(x: i32) -> i32` | `func f(x: int32) -> int32` |
 | `let mut x = 0;` | `var x = 0` |
 | `pub`, `pub(crate)` | `public`, `package` |
@@ -2305,6 +2333,12 @@ async func main() -> Result<(), StoreError> {
 | `&self`, `&mut self`, `self`, `mut self` | the same, and `var self` |
 | `#[derive(Debug)]` | `@derive(Debug)` |
 | `#![allow(dead_code)]` | `@allow(deadCode)` on `package` |
+| `#![no_core]` / `#![no_std]` | `@noCore` / `@noStd` on `package` |
+| `#[track_caller]` | `@trackCaller` |
+| `#[panic_handler]` | `@panicHandler` |
+| `assert_ne!(a, b)` | `assertNe(a, b)` |
+| `std::any::type_name_of_val(&x)` | `format("{x:T}")` |
+| `use Option::{Some, None};` | `import { Some, None } from "option/Option"` |
 | `struct P { x: f64, y: f64 }` | `struct P { x: float64; y: float64 }` |
 | `enum E { A, B(i32) }` | `enum E { A; B(int32) }` |
 | `A => 1,` | `A => 1` |

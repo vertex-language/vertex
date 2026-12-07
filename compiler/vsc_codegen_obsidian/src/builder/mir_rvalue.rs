@@ -65,6 +65,14 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                     return;
                 }
                 let elem_op = self.codegen_operand(body, locals, instance, op);
+                if count > 1
+                    && let TyKind::Adt(adt, args) = *elem_op.layout.ty.kind()
+                    && self.cx.tcx.is_lang_item(adt.did(), LangItem::Class)
+                    && args.len() == 1
+                    && let OperandValue::Immediate(header_ptr) = elem_op.val
+                {
+                    self.emit_class_retain(header_ptr, args[0].expect_ty(), count - 1);
+                }
                 let stride = elem_op.layout.size.align_to(elem_op.layout.align).bytes();
                 if stride == 0 {
                     return;
@@ -237,14 +245,17 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             },
             Rvalue::ClassNew(op) => {
                 let val = self.codegen_operand(body, locals, instance, op);
-                let size = val.layout.size.bytes().max(1);
-                let malloc = self.cx.c_malloc();
-                let malloc_ty =
-                    self.cx
-                        .type_func(&[self.cx.type_isize()], self.cx.type_ptr(), false);
-                let ptr = self.call_raw(malloc_ty, malloc, &mut [self.cx.const_usize(size)]);
-                self.store_operand(val.val, PlaceRef::new_sized(ptr, val.layout));
-                self.store_operand(OperandValue::Immediate(ptr), dst);
+                let (ptr_size, data_offset, total_size, total_align) =
+                    self.cx.class_header_layout(val.layout);
+                let header_ptr = self.emit_class_alloc(total_size, total_align);
+                let ptr_align = vsc_abi::Align::from_bytes(ptr_size).unwrap();
+                let one = self.cx.const_usize(1);
+                self.store(one, header_ptr, ptr_align);
+                let weak_ptr = self.ptradd(header_ptr, ptr_size);
+                self.store(one, weak_ptr, ptr_align);
+                let data_ptr = self.ptradd(header_ptr, data_offset);
+                self.store_operand(val.val, PlaceRef::new_sized(data_ptr, val.layout));
+                self.store_operand(OperandValue::Immediate(header_ptr), dst);
             }
         }
     }
@@ -426,13 +437,43 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                         ObsScalar::Ssa(hi, ir::Type::I64),
                     ));
                 }
+                // Rust's `as` saturates: values below the range give the
+                // minimum, above it the maximum, and NaN gives 0. The
+                // backends' conversions only saturate at 32 or 64 bits (or
+                // not at all), so clamp in `f64` first and pick the bounds
+                // by comparison, as `rustc_codegen_ssa::cast_float_to_int`
+                // does for backends without `fptosi.sat`.
                 let ir_dst = dst_ty.as_ir_type();
+                let bits = dst_layout.size.bits().clamp(1, 64) as u32;
+                let (int_min, int_max, f_min, f_max): (i64, i64, f64, f64) = if signed {
+                    let max = (1i128 << (bits - 1)) - 1;
+                    let f_max = if bits == 64 { 9223372036854774784.0 } else { max as f64 };
+                    (-(max as i64) - 1, max as i64, -((1u64 << (bits - 1)) as f64), f_max)
+                } else {
+                    let max = (1u128 << bits) - 1;
+                    let f_max = if bits == 64 { 18446744073709549568.0 } else { max as f64 };
+                    (0, max as u64 as i64, 0.0, f_max)
+                };
                 let val = self.with_func(|func| {
-                    let s = materialize_scalar(func, v.as_scalar());
+                    let raw = materialize_scalar(func, v.as_scalar());
+                    let x = if func.value_type(raw) == ir::Type::F32 { func.float_promote(raw) } else { raw };
+                    let lo_f = func.f64_const(f_min);
+                    let hi_f = func.f64_const(f_max);
+                    let zero_f = func.f64_const(0.0);
+                    let below = func.fcmp(ir::FloatCC::Lt, x, lo_f);
+                    let above = func.fcmp(ir::FloatCC::Gt, x, hi_f);
+                    let nan = func.fcmp(ir::FloatCC::Uno, x, x);
+                    let c1 = func.select(ir::Type::F64, below, lo_f, x);
+                    let c2 = func.select(ir::Type::F64, above, hi_f, c1);
+                    let c3 = func.select(ir::Type::F64, nan, zero_f, c2);
+                    let r = if signed { func.from_float_sat_s(ir_dst, c3) } else { func.from_float_sat_u(ir_dst, c3) };
+                    let max_c = func.iconst(ir_dst, int_max);
+                    let r = func.select(ir_dst, above, max_c, r);
                     if signed {
-                        func.from_float_sat_s(ir_dst, s)
+                        let min_c = func.iconst(ir_dst, int_min);
+                        func.select(ir_dst, below, min_c, r)
                     } else {
-                        func.from_float_sat_u(ir_dst, s)
+                        r
                     }
                 });
                 OperandValue::Immediate(ObsVal::ssa(val, ir_dst))
@@ -469,20 +510,40 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 };
                 let inst = Instance::try_resolve(tcx, def_id, args)
                     .unwrap_or_else(|| Instance::new_raw(def_id, args));
+                // A `@trackCaller` function's pointer is a shim's, which
+                // supplies the location the pointer type has no room for.
+                let inst = if inst.def.requires_caller_location(tcx) {
+                    Instance { def: vsc_middle::ty::InstanceKind::ReifyShim(inst.def_id()), args: inst.args }
+                } else {
+                    inst
+                };
                 OperandValue::Immediate(self.cx.get_fn(inst))
             }
             CastKind::PointerCoercion(PointerCoercion::Unsize) => match src.val {
-                OperandValue::Pair(p, len) => OperandValue::Pair(p, len),
+                OperandValue::Pair(p, meta) => OperandValue::Pair(p, meta),
                 OperandValue::Immediate(p) => {
-                    let array_ty = match *src.layout.ty.kind() {
-                        TyKind::Ref(_, inner, _) | TyKind::RawPtr(inner, _) => inner,
-                        other => panic!("Unsize from non-pointer {other:?}"),
-                    };
-                    let len = match *array_ty.kind() {
-                        TyKind::Array(_, c) => eval_array_len(tcx, c),
-                        other => panic!("Unsize from non-array {other:?}"),
-                    };
-                    OperandValue::Pair(p, self.cx.const_usize(len))
+                    let (src_pointee, dst_pointee) =
+                        vsc_middle::ty::unwrap_unsizing_types(tcx, src.layout.ty, dst_layout.ty)
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "unsupported Unsize cast from `{}` to `{}`",
+                                    src.layout.ty, dst_layout.ty
+                                )
+                            });
+                    match *dst_pointee.kind() {
+                        TyKind::Dynamic(..) => {
+                            let vtable = self.cx.get_vtable(src_pointee, dst_pointee);
+                            OperandValue::Pair(p, vtable)
+                        }
+                        TyKind::Slice(_) => {
+                            let len = match *src_pointee.kind() {
+                                TyKind::Array(_, c) => eval_array_len(tcx, c),
+                                other => panic!("Unsize to slice from non-array {other:?}"),
+                            };
+                            OperandValue::Pair(p, self.cx.const_usize(len))
+                        }
+                        other => panic!("unsupported Unsize target {other:?}"),
+                    }
                 }
                 _ => OperandValue::Pair(
                     self.cx.const_null(self.cx.type_ptr()),

@@ -5,7 +5,7 @@
 **vsc** is the compiler for [Vertex](https://github.com/vertex-language/vertex-language),
 a general-purpose language for AI, cloud, systems and apps. It checks every type,
 move and borrow, then builds a fast, native program for macOS, Linux, Windows
-and Android. This repository also holds Vertex's core library.
+and Android. This repository also holds Vertex's core, alloc and standard libraries.
 
 > [!NOTE]
 > New to Vertex? Start with the language tour in
@@ -14,7 +14,7 @@ and Android. This repository also holds Vertex's core library.
 ### What's inside
 
 1. [**Compiler**](compiler): the `vsc` driver and every stage from parsing to code generation
-1. [**Core library**](library/core/src): the types and traits every program starts with
+1. [**Standard libraries**](library): `core`, `alloc` (`Box`, `Vec`, `string`, `Weak`) and `std` (`io`, `alloc`, `panicking`)
 1. [**Build tool**](src/bootstrap): `./x`, which builds, tests and formats the workspace
 1. [**Tests**](tests): diagnostics checked stage by stage, and programs checked against Rust
 1. [**Reference**](src/doc/reference): the usage guide and the grammar
@@ -117,6 +117,7 @@ methods can change its fields.
 
 Threads share state through `Arc` and `Mutex`. A function literal given to
 `thread.spawn` owns what it captures, so the compiler rules out data races.
+*Planned: `thread`, `Arc` and `Mutex` arrive with the standard library.*
 
 <img src="docs/assets/snippets/threads.png" alt="Four threads adding to a total inside an Arc of Mutex, printing 100" width="100%">
 
@@ -124,22 +125,33 @@ Threads share state through `Arc` and `Mutex`. A function literal given to
 
 `async func` compiles to a state machine that keeps only what it needs across
 each `.await`. `async func main` runs without any setup.
+*Planned: the state machines work today; the runtime that runs them
+(`task`) arrives with the standard library.*
 
 <img src="docs/assets/snippets/async.png" alt="An async fetchLen function, with two calls run together by task.join" width="100%">
 
 ## Use the standard library
 
-Import packages by path. `import "std/fs"` binds `fs`, and
-`import { HashMap } from "std/collections"` brings in single names. `Option`,
+> [!NOTE]
+> **In progress.** Native builds automatically load `core`, `alloc` and `std`:
+> `println`/`eprintln`, `format`, `Box`, `Vec`, `string`, `class` reference
+> counting (`Arc`/`Rc` + `Weak`), `@derive`, `dyn Trait` trait objects and
+> `core`'s packages (`"option"`, `"cmp"`, `"mem"`, `"iter"`, `"ops"`, `"fmt"`,
+> `"sync/atomic"`, `"future"`, …) all work natively. `HashMap`/`collections`,
+> `fs`, `thread`, `sync` and the `task` runtime are coming next; `-Z run-mir`
+> also runs examples in the interpreter.
+
+Import packages by path. `import "fs"` binds `fs`, and
+`import { HashMap } from "collections"` brings in single names. `Option`,
 `Result`, `Vec`, `Box` and the common traits need no import.
 
 | | |
 | :--- | :--- |
-| Core | `std/fmt` · `std/ops` · `std/num` · `std/mem` |
-| Data | `std/collections` · `std/rc` |
-| System | `std/fs` · `std/io` · `std/ffi` |
-| Concurrency | `std/thread` · `std/sync` · `std/sync/mpsc` · `std/task` |
-| Networking | `net/http` |
+| Core | `fmt` · `ops` · `num` · `mem` |
+| Data | `collections` · `rc` |
+| System | `fs` · `io` · `ffi` |
+| Concurrency | `thread` · `sync` · `sync/mpsc` · `task` |
+| Networking | `http` (official package) |
 
 ### Read and write files
 
@@ -167,6 +179,10 @@ vsc main.vs -o geo
 
 Names are private to their package unless you mark them `package` (visible to
 the whole library) or `public` (visible to everyone).
+
+An import path says who owns what it names: a bare name (`"fs"`, `"http"`) is
+the Vertex project's, `"@acme/web"` is a community package under its owner's
+scope, and `"./shape"` or `"../shared"` is one of your own folders.
 
 ### Build a library
 

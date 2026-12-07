@@ -85,6 +85,34 @@ pub fn run<'tcx>(tcx: TyCtxt<'tcx>, param_env: &ParamEnv<'tcx>, body: &mut Body<
                         ));
                     }
                 }
+            } else if let StatementKind::StorageDead(local) = stmt.kind {
+                init_cursor.seek_before_primary_effect(loc);
+                uninit_cursor.seek_before_primary_effect(loc);
+                let init_set = init_cursor.get().clone();
+                let uninit_set = uninit_cursor.get().clone();
+                let root_mp = move_data.local_paths[local];
+                let mut drops = Vec::new();
+                collect_drops_for_path(
+                    tcx,
+                    body,
+                    &move_data,
+                    root_mp,
+                    &init_set,
+                    &uninit_set,
+                    stmt.span,
+                    &mut drops,
+                );
+                if !drops.is_empty() {
+                    for d in &drops {
+                        if d.needs_flag {
+                            flagged_paths.entry(d.mp).or_insert(RETURN_PLACE);
+                        }
+                    }
+                    insertions.push((
+                        InsertPoint::BeforeStatement { block: bb, stmt_index: stmt_idx },
+                        drops,
+                    ));
+                }
             }
         }
 
@@ -141,8 +169,19 @@ pub fn run<'tcx>(tcx: TyCtxt<'tcx>, param_env: &ParamEnv<'tcx>, body: &mut Body<
     }
 
     // Emit drop-flag updates before applying block-splitting insertions.
-    if !flag_keys.is_empty() {
-        emit_flag_updates(tcx, &move_data, &flagged_paths, &flag_keys, body);
+    let stmt_remap = if !flag_keys.is_empty() {
+        emit_flag_updates(tcx, &move_data, &flagged_paths, &flag_keys, body)
+    } else {
+        FxHashMap::default()
+    };
+    if !stmt_remap.is_empty() {
+        for (point, _) in &mut insertions {
+            if let InsertPoint::BeforeStatement { block, stmt_index } = point
+                && let Some(&new_idx) = stmt_remap.get(&(*block, *stmt_index))
+            {
+                *stmt_index = new_idx;
+            }
+        }
     }
 
     // Apply insertions in reverse block / reverse statement order so earlier statement
@@ -273,7 +312,7 @@ fn emit_flag_updates<'tcx>(
     flagged_paths: &FxHashMap<MovePathIndex, Local>,
     flag_keys: &[MovePathIndex],
     body: &mut Body<'tcx>,
-) {
+) -> FxHashMap<(BasicBlock, usize), usize> {
     let span = body.span;
     let bool_const = |b: bool| {
         Operand::Constant(Box::new(ConstOperand {
@@ -326,6 +365,7 @@ fn emit_flag_updates<'tcx>(
 
     let num_blocks = body.basic_blocks.len();
     let mut target_inits: Vec<(BasicBlock, Local, Span)> = Vec::new();
+    let mut stmt_remap: FxHashMap<(BasicBlock, usize), usize> = FxHashMap::default();
     for bb_idx in 0..num_blocks {
         let bb = BasicBlock::from_usize(bb_idx);
         let orig_stmts = std::mem::take(&mut body.basic_blocks[bb].statements);
@@ -338,13 +378,21 @@ fn emit_flag_updates<'tcx>(
         for (stmt_idx, stmt) in orig_stmts.into_iter().enumerate() {
             let loc = Location::new(bb, stmt_idx);
             let sspan = stmt.span;
+            let dead_local = match stmt.kind {
+                StatementKind::StorageDead(l) => Some(l),
+                _ => None,
+            };
             if let Some(moves) = move_data.loc_map.get(&loc) {
                 for &mo in moves {
                     let mp = move_data.moves[mo].path;
                     emit_clear_flags(mp, sspan, &mut new_stmts);
                 }
             }
+            stmt_remap.insert((bb, stmt_idx), new_stmts.len());
             new_stmts.push(stmt);
+            if let Some(l) = dead_local {
+                emit_clear_flags(move_data.local_paths[l], sspan, &mut new_stmts);
+            }
             if let Some(inits) = move_data.init_loc_map.get(&loc) {
                 for &init_idx in inits {
                     let mp = move_data.inits[init_idx].path;
@@ -409,7 +457,14 @@ fn emit_flag_updates<'tcx>(
                 ))),
             },
         );
+        // Shift remapped indices for `tgt` by +1 because of the inserted flag init.
+        for ((bb, _), new_idx) in stmt_remap.iter_mut() {
+            if *bb == tgt {
+                *new_idx += 1;
+            }
+        }
     }
+    stmt_remap
 }
 
 fn apply_drops_before_statement<'tcx>(

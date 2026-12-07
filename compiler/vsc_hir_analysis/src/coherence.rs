@@ -10,9 +10,41 @@ use vsc_hir::def::DefKind;
 use vsc_middle::ty::*;
 use vsc_span::def_id::DefId;
 
+/// What an inherent impl is keyed by: a type definition, or a built-in type.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum ImplKey {
+    Def(DefId),
+    Builtin(String),
+}
+
+/// The built-in types the standard library crates (`core`, `alloc`, `std`)
+/// can define inherent methods for, as Rust's `#[rustc_coherence_is_core]`
+/// and `#[rustc_allow_incoherent_impl]` allow: `string`, slices, arrays,
+/// raw pointers and the scalar types. Vertex has no name for Rust's bare
+/// `str`, so string slice methods go on `&string` (`implement<a> &a string`)
+/// and take `self` by value.
+fn builtin_key(ty: Ty<'_>) -> Option<String> {
+    Some(match *ty.kind() {
+        TyKind::Ref(_, t, Mutability::Not) if matches!(t.kind(), TyKind::Str) => "string".into(),
+        TyKind::Bool => "bool".into(),
+        TyKind::Char => "char".into(),
+        TyKind::Int(i) => format!("{i:?}"),
+        TyKind::Uint(u) => format!("{u:?}"),
+        TyKind::Float(f) => format!("{f:?}"),
+        TyKind::Slice(_) => "slice".into(),
+        TyKind::Array(..) => "array".into(),
+        TyKind::RawPtr(_, m) => format!("ptr {m:?}"),
+        _ => return None,
+    })
+}
+
+fn is_std_crate(name: vsc_span::Symbol) -> bool {
+    matches!(name.as_str(), "core" | "alloc" | "std")
+}
+
 pub(crate) fn check(tcx: TyCtxt<'_>) {
     // Inherent impls, by the type they're for.
-    let mut by_type: FxIndexMap<DefId, Vec<DefId>> = FxIndexMap::default();
+    let mut by_type: FxIndexMap<ImplKey, Vec<DefId>> = FxIndexMap::default();
     for (local, info) in tcx.defs.iter_enumerated() {
         let def = local.to_def_id();
         match info.kind {
@@ -27,12 +59,14 @@ pub(crate) fn check(tcx: TyCtxt<'_>) {
         let self_ty = tcx.type_of(def);
         let key = match *self_ty.kind() {
             TyKind::Adt(adt, args) if tcx.is_lang_item(adt.did(), LangItem::Class) && args.len() == 1 => match *args[0].expect_ty().kind() {
-                TyKind::Adt(inner, _) => Some(inner.did()),
+                TyKind::Adt(inner, _) => Some(ImplKey::Def(inner.did())),
+                _ if is_std_crate(tcx.crate_name_of(local)) => Some(ImplKey::Def(adt.did())),
                 _ => None,
             },
-            TyKind::Adt(adt, _) => Some(adt.did()),
-            TyKind::Foreign(d) => Some(d),
+            TyKind::Adt(adt, _) => Some(ImplKey::Def(adt.did())),
+            TyKind::Foreign(d) => Some(ImplKey::Def(d)),
             TyKind::Error => continue,
+            _ if is_std_crate(tcx.crate_name_of(local)) => builtin_key(self_ty).map(ImplKey::Builtin),
             _ => None,
         };
         match key {

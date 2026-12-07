@@ -69,7 +69,9 @@ pub fn parse(sess: &Session, input: &Input) -> vsc_ast::Crate {
         crate_name: sess.opts.crate_name.as_deref(),
         cfg: &cfg,
     };
-    let auto_core = find_core_library(sess);
+    let auto_core = find_library(sess, "core");
+    let auto_alloc = find_library(sess, "alloc");
+    let auto_std = find_library(sess, "std");
     let mut externs: Vec<(String, std::path::PathBuf)> = Vec::new();
     for (name, entry) in &sess.opts.externs.0 {
         if let Some(loc) = &entry.location {
@@ -81,40 +83,56 @@ pub fn parse(sess: &Session, input: &Input) -> vsc_ast::Crate {
             && let Some(ref core_path) = auto_core
         {
             externs.push((name.clone(), core_path.clone()));
+        } else if name == "alloc"
+            && let Some(ref alloc_path) = auto_alloc
+        {
+            externs.push((name.clone(), alloc_path.clone()));
         }
     }
-    match vsc_expand::expand_crate_with_externs(
-        &sess.psess,
-        path,
-        &ecfg,
-        &externs,
-        auto_core.as_deref(),
-    ) {
+    let mut std_libs: Vec<(&str, &std::path::Path)> = Vec::new();
+    if let Some(p) = auto_core.as_deref() {
+        std_libs.push(("core", p));
+    }
+    if let Some(p) = auto_alloc.as_deref() {
+        std_libs.push(("alloc", p));
+    }
+    if let Some(p) = auto_std.as_deref() {
+        std_libs.push(("std", p));
+    }
+    match vsc_expand::expand_crate_with_externs(&sess.psess, path, &ecfg, &externs, &std_libs) {
         Ok(krate) => krate,
         Err(err) => sess.dcx().fatal(format!("couldn't read `{}`: {err}", path.display())),
     }
 }
 
-/// Locates `library/core/src/lib.vs` from the sysroot, search paths, or source tree.
+/// Locates `library/core/src/lib.vs`.
 pub fn find_core_library(sess: &Session) -> Option<std::path::PathBuf> {
+    find_library(sess, "core")
+}
+
+/// Locates a standard library crate's root, `library/<name>/src/lib.vs`,
+/// from the search paths, the sysroot, or the source tree.
+pub fn find_library(sess: &Session, name: &str) -> Option<std::path::PathBuf> {
+    let rel = format!("{name}/src/lib.vs");
+    let lib_rel = format!("library/{rel}");
     let mut candidates = Vec::new();
     for sp in &sess.opts.search_paths {
-        candidates.push(sp.dir.join("core/src/lib.vs"));
-        candidates.push(sp.dir.join("library/core/src/lib.vs"));
+        candidates.push(sp.dir.join(&rel));
+        candidates.push(sp.dir.join(&lib_rel));
     }
     let sysroot = sess.sysroot();
-    candidates.push(sysroot.join("library/core/src/lib.vs"));
-    candidates.push(sysroot.join("lib/vsc/library/core/src/lib.vs"));
+    candidates.push(sysroot.join(&lib_rel));
+    candidates.push(sysroot.join("lib/vsc").join(&lib_rel));
     if let Some(parent) = sysroot.parent() {
-        candidates.push(parent.join("library/core/src/lib.vs"));
+        candidates.push(parent.join(&lib_rel));
     }
     if let Ok(exe) = std::env::current_exe() {
         for anc in exe.ancestors().take(5) {
-            candidates.push(anc.join("library/core/src/lib.vs"));
+            candidates.push(anc.join(&lib_rel));
         }
     }
     if let Some(repo_root) = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2) {
-        candidates.push(repo_root.join("library/core/src/lib.vs"));
+        candidates.push(repo_root.join(&lib_rel));
     }
     candidates.into_iter().find(|p| p.is_file())
 }

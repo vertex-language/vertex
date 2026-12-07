@@ -263,25 +263,19 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
         if self_ty == self.tcx().types.error || depth > DEPTH_LIMIT {
             return Selection::Ambiguous;
         }
-        // `<Evens as Container>.Item: Describe`, from a where clause
-        // instantiated for a caller: normalize the projection first.
-        if let TyKind::Alias(alias) = *self_ty.kind() {
-            match self.normalize_projection_at_depth(alias, span, depth + 1) {
-                Some((ty, mut nested)) if ty != self_ty => {
-                    let mut args = tr.args.to_vec();
-                    args[0] = GenericArg::Type(ty);
-                    let tr = TraitRef { def_id: tr.def_id, args: self.tcx().mk_args(&args) };
-                    return match self.select_at_depth(tr, span, depth + 1) {
-                        Selection::Selected(c, more) => {
-                            nested.extend(more);
-                            Selection::Selected(c, nested)
-                        }
-                        other => other,
-                    };
+        // Normalize projections in `tr.args` (both `Self` and trait type args
+        // such as `FromIterator<<I as Iterator>.Item>` or `FnMut<(<I as Iterator>.Item,)>`).
+        if let Some((norm_tr, mut nested)) = self.try_normalize_trait_ref_at_depth(tr, span, depth + 1) {
+            return match self.select_at_depth(norm_tr, span, depth + 1) {
+                Selection::Selected(c, more) => {
+                    nested.extend(more);
+                    Selection::Selected(c, nested)
                 }
-                None => return Selection::Ambiguous,
-                _ => {}
-            }
+                other => other,
+            };
+        }
+        if self.has_ambiguous_alias_in_args(tr.args, span, depth + 1) {
+            return Selection::Ambiguous;
         }
 
         // Where clauses first, as in rustc.
@@ -318,6 +312,38 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
                     if bound.def_id == tr.def_id && infcx.probe(|| infcx.unify_args(bound.args, tr.args).is_ok()) {
                         infcx.unify_args(bound.args, tr.args).ok();
                         return Selection::Selected(Candidate::Param(bound), Vec::new());
+                    }
+                }
+            }
+        }
+
+        // Built-in trait object impl: `dyn Trait` implements its principal trait,
+        // supertraits, and any listed auto traits.
+        if let TyKind::Dynamic(preds, _) = *self_ty.kind() {
+            let tcx = self.tcx();
+            let mut clauses = Vec::new();
+            for pred in preds {
+                match *pred {
+                    ExistentialPredicate::Trait { def_id, args } => {
+                        let mut full = Vec::with_capacity(1 + args.len());
+                        full.push(GenericArg::Type(self_ty));
+                        full.extend_from_slice(args);
+                        clauses.push(Clause::Trait(TraitRef { def_id, args: tcx.mk_args(&full) }));
+                    }
+                    ExistentialPredicate::Projection { def_id, args, term } => {
+                        let mut full = Vec::with_capacity(1 + args.len());
+                        full.push(GenericArg::Type(self_ty));
+                        full.extend_from_slice(args);
+                        clauses.push(Clause::Projection(AliasTy { def_id, args: tcx.mk_args(&full) }, term));
+                    }
+                }
+            }
+            elaborate(tcx, &mut clauses);
+            for c in clauses {
+                if let Clause::Trait(bound) = c {
+                    if bound.def_id == tr.def_id && infcx.probe(|| infcx.unify_args(bound.args, tr.args).is_ok()) {
+                        infcx.unify_args(bound.args, tr.args).ok();
+                        return Selection::Selected(Candidate::Builtin, Vec::new());
                     }
                 }
             }
@@ -533,12 +559,34 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
             TyKind::Tuple(tys) => tys.iter().map(|&t| goal(t)).collect(),
             TyKind::Array(elem, _) | TyKind::Slice(elem) => vec![goal(elem)],
             TyKind::Adt(adt, args) => {
-                // `Class<T>` is single-threaded `Rc<RefCell<T>>`: `!Send`, `!Sync`, `Unpin`.
-                if tcx.is_lang_item(adt.did(), vsc_hir::LangItem::Class) {
-                    return match kind {
-                        AutoTraitKind::Unpin => Some(Selection::Selected(Candidate::Builtin, Vec::new())),
-                        AutoTraitKind::Send | AutoTraitKind::Sync => Some(Selection::NoSolution),
+                // `Class<T>` follows proposed_classes.md rules:
+                // - always `Unpin`;
+                // - `Send` + `Sync` iff it has no `var` fields and every field is `Send` + `Sync`
+                //   (giving it an atomic `Arc` refcount); otherwise plain `Rc` (`!Send`, `!Sync`).
+                if tcx.is_lang_item(adt.did(), vsc_hir::LangItem::Class) && args.len() == 1 {
+                    if kind == AutoTraitKind::Unpin {
+                        return Some(Selection::Selected(Candidate::Builtin, Vec::new()));
+                    }
+                    let inner = self.infcx.shallow_resolve(args[0].expect_ty());
+                    let TyKind::Adt(inner_adt, inner_args) = *inner.kind() else {
+                        return Some(Selection::NoSolution);
                     };
+                    let (Some(send_def), Some(sync_def)) = (
+                        tcx.lang_items().get(vsc_hir::LangItem::Send),
+                        tcx.lang_items().get(vsc_hir::LangItem::Sync),
+                    ) else {
+                        return Some(Selection::NoSolution);
+                    };
+                    let mut goals = Vec::new();
+                    for f in &inner_adt.non_enum_variant().fields {
+                        if f.is_var {
+                            return Some(Selection::NoSolution);
+                        }
+                        let fty = tcx.erase_regions(tcx.instantiate(tcx.type_of(f.did), inner_args));
+                        goals.push(goal_for(send_def, fty));
+                        goals.push(goal_for(sync_def, fty));
+                    }
+                    return Some(Selection::Selected(Candidate::Builtin, goals));
                 }
                 // `UnsafeCell<T>` is `!Sync`, `Send` iff `T: Send`, `Unpin` iff `T: Unpin`.
                 if tcx.is_lang_item(adt.did(), vsc_hir::LangItem::UnsafeCell) {
@@ -590,7 +638,13 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
                 }
                 return Some(Selection::NoSolution);
             }
-            TyKind::Param(_) | TyKind::Alias(_) | TyKind::Dynamic(..) | TyKind::Foreign(_) => {
+            TyKind::Dynamic(preds, _) => {
+                if preds.iter().any(|p| matches!(p, ExistentialPredicate::Trait { def_id, .. } if *def_id == tr.def_id)) {
+                    return Some(Selection::Selected(Candidate::Builtin, Vec::new()));
+                }
+                return Some(Selection::NoSolution);
+            }
+            TyKind::Param(_) | TyKind::Alias(_) | TyKind::Foreign(_) => {
                 return Some(Selection::NoSolution);
             }
             TyKind::Infer(_) | TyKind::Error => return Some(Selection::Ambiguous),
@@ -696,10 +750,41 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
                 Some((tcx.mk_ty(TyKind::Alias(resolved)), Vec::new()))
             }
             Selection::Selected(Candidate::Builtin, nested) => {
+                // `<dyn Trait<Assoc = T> as Trait>.Assoc` normalizes from the object's existential predicates.
+                let self_ty = infcx.shallow_resolve(tr.self_ty());
+                if let TyKind::Dynamic(preds, _) = *self_ty.kind() {
+                    let mut clauses = Vec::new();
+                    for pred in preds {
+                        match *pred {
+                            ExistentialPredicate::Trait { def_id, args } => {
+                                let mut full = Vec::with_capacity(1 + args.len());
+                                full.push(GenericArg::Type(self_ty));
+                                full.extend_from_slice(args);
+                                clauses.push(Clause::Trait(TraitRef { def_id, args: tcx.mk_args(&full) }));
+                            }
+                            ExistentialPredicate::Projection { def_id, args, term } => {
+                                let mut full = Vec::with_capacity(1 + args.len());
+                                full.push(GenericArg::Type(self_ty));
+                                full.extend_from_slice(args);
+                                clauses.push(Clause::Projection(AliasTy { def_id, args: tcx.mk_args(&full) }, term));
+                            }
+                        }
+                    }
+                    elaborate(tcx, &mut clauses);
+                    for c in clauses {
+                        if let Clause::Projection(a, term) = c {
+                            if a.def_id == alias.def_id && infcx.probe(|| infcx.unify_args(a.args, alias.args).is_ok()) {
+                                infcx.unify_args(a.args, alias.args).ok();
+                                return Some((term, nested));
+                            }
+                        }
+                    }
+                    let resolved = AliasTy { def_id: alias.def_id, args: infcx.resolve_args(alias.args) };
+                    return Some((tcx.mk_ty(TyKind::Alias(resolved)), nested));
+                }
                 // `<int32 as Add<int32>>.Output` is `int32`; `<F as
                 // FnOnce<A>>.Output` is the signature's output;
                 // `<Coroutine as Future>.Output` is its return type.
-                let self_ty = infcx.shallow_resolve(tr.self_ty());
                 let output = if tcx.is_lang_item(trait_def, vsc_hir::LangItem::Future) {
                     if let TyKind::Coroutine(_, args) = *self_ty.kind() {
                         args.last().map(|a| a.expect_ty()).unwrap_or(tcx.types.error)
@@ -717,6 +802,98 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
             Selection::NoSolution => Some((tcx.types.error, Vec::new())),
         }
     }
+
+    fn try_normalize_trait_ref_at_depth(
+        &self,
+        tr: TraitRef<'tcx>,
+        span: Span,
+        depth: u32,
+    ) -> Option<(TraitRef<'tcx>, Vec<Obligation<'tcx>>)> {
+        struct NormFolder<'a, 'b, 'tcx> {
+            selcx: &'a SelectionCtxt<'b, 'tcx>,
+            span: Span,
+            depth: u32,
+            changed: bool,
+            nested: Vec<Obligation<'tcx>>,
+        }
+        impl<'tcx> TypeFolder<'tcx> for NormFolder<'_, '_, 'tcx> {
+            fn tcx(&self) -> TyCtxt<'tcx> {
+                self.selcx.tcx()
+            }
+            fn fold_ty(&mut self, t: Ty<'tcx>) -> Ty<'tcx> {
+                let t = self.selcx.infcx.shallow_resolve(t);
+                let t = fold::super_fold_ty(self, t);
+                if let TyKind::Alias(alias) = *t.kind() {
+                    if let Some((norm, more)) =
+                        self.selcx.normalize_projection_at_depth(alias, self.span, self.depth)
+                        && norm != t
+                        && !matches!(norm.kind(), TyKind::Alias(a) if a.def_id == alias.def_id && a.args == alias.args)
+                    {
+                        self.changed = true;
+                        self.nested.extend(more);
+                        return norm;
+                    }
+                }
+                t
+            }
+        }
+        let mut f = NormFolder { selcx: self, span, depth, changed: false, nested: Vec::new() };
+        let new_args: Vec<GenericArg<'tcx>> = tr
+            .args
+            .iter()
+            .map(|&a| match a {
+                GenericArg::Type(t) => GenericArg::Type(f.fold_ty(t)),
+                other => other,
+            })
+            .collect();
+        if f.changed {
+            Some((TraitRef { def_id: tr.def_id, args: self.tcx().mk_args(&new_args) }, f.nested))
+        } else {
+            None
+        }
+    }
+
+    fn has_ambiguous_alias_in_args(
+        &self,
+        args: GenericArgsRef<'tcx>,
+        span: Span,
+        depth: u32,
+    ) -> bool {
+        struct AmbCheck<'a, 'b, 'tcx> {
+            selcx: &'a SelectionCtxt<'b, 'tcx>,
+            span: Span,
+            depth: u32,
+            found: bool,
+        }
+        impl<'tcx> TypeFolder<'tcx> for AmbCheck<'_, '_, 'tcx> {
+            fn tcx(&self) -> TyCtxt<'tcx> {
+                self.selcx.tcx()
+            }
+            fn fold_ty(&mut self, t: Ty<'tcx>) -> Ty<'tcx> {
+                if self.found {
+                    return t;
+                }
+                let t = self.selcx.infcx.shallow_resolve(t);
+                if let TyKind::Alias(alias) = *t.kind() {
+                    if self.selcx.normalize_projection_at_depth(alias, self.span, self.depth).is_none() {
+                        self.found = true;
+                        return t;
+                    }
+                }
+                fold::super_fold_ty(self, t)
+            }
+        }
+        let mut c = AmbCheck { selcx: self, span, depth, found: false };
+        for &a in args {
+            if let GenericArg::Type(t) = a {
+                c.fold_ty(t);
+                if c.found {
+                    return true;
+                }
+            }
+        }
+        false
+    }
 }
 
 /// Goals waiting to be proven.
@@ -732,6 +909,42 @@ impl<'tcx> FulfillCtxt<'tcx> {
 
     pub fn is_empty(&self) -> bool {
         self.pending.borrow().is_empty()
+    }
+
+    /// If pending obligations constrain `target` with a `Fn`/`FnMut`/`FnOnce` bound
+    /// (and optional `Output` projection), returns its expected input types and return type.
+    pub fn expected_fn_sig_for(
+        &self,
+        tcx: TyCtxt<'tcx>,
+        infcx: &InferCtxt<'tcx>,
+        target: Ty<'tcx>,
+    ) -> Option<(Vec<Ty<'tcx>>, Option<Ty<'tcx>>)> {
+        let target = infcx.shallow_resolve(target);
+        let pending = self.pending.borrow();
+        let mut inputs: Option<Vec<Ty<'tcx>>> = None;
+        let mut output: Option<Ty<'tcx>> = None;
+        for o in pending.iter() {
+            match o.kind {
+                ObligationKind::Trait(tr)
+                    if fn_trait_kind(tcx, tr.def_id).is_some()
+                        && tr.args.len() >= 2
+                        && infcx.shallow_resolve(tr.self_ty()) == target =>
+                {
+                    let args_ty = infcx.shallow_resolve(tr.args[1].expect_ty());
+                    if let TyKind::Tuple(tys) = *args_ty.kind() {
+                        inputs = Some(tys.to_vec());
+                    }
+                }
+                ObligationKind::Projection(alias, ret)
+                    if tcx.opt_parent(alias.def_id).is_some_and(|p| fn_trait_kind(tcx, p).is_some())
+                        && infcx.shallow_resolve(alias.self_ty()) == target =>
+                {
+                    output = Some(infcx.shallow_resolve(ret));
+                }
+                _ => {}
+            }
+        }
+        inputs.map(|ins| (ins, output))
     }
 
     /// Proves what can be proven now. Returns the goals that failed.
@@ -760,6 +973,7 @@ impl<'tcx> FulfillCtxt<'tcx> {
                             progress = true;
                             kept.extend(nested);
                             let normalized = normalize(selcx, self, normalized, o.span);
+                            let ty = normalize(selcx, self, ty, o.span);
                             if selcx.infcx.commit_if_ok(|| selcx.infcx.unify(normalized, ty)).is_err() {
                                 errors.push(FulfillmentError::ProjectionMismatch { obligation: o, normalized });
                             }
@@ -832,4 +1046,34 @@ pub fn normalize<'tcx>(selcx: &SelectionCtxt<'_, 'tcx>, fulfill: &FulfillCtxt<'t
         }
     }
     N { selcx, fulfill, span, depth: 0 }.fold_ty(ty)
+}
+
+/// Returns `true` if a `class` inner type can safely cross threads (`Send + Sync`),
+/// meaning its reference count uses atomic (`Arc`) operations; otherwise plain (`Rc`).
+pub fn class_is_atomic<'tcx>(tcx: TyCtxt<'tcx>, inner_ty: Ty<'tcx>) -> bool {
+    let TyKind::Adt(inner_adt, inner_args) = *inner_ty.kind() else {
+        return false;
+    };
+    if inner_adt.non_enum_variant().fields.iter().any(|f| f.is_var) {
+        return false;
+    }
+    let (Some(send_def), Some(sync_def)) = (
+        tcx.lang_items().get(vsc_hir::LangItem::Send),
+        tcx.lang_items().get(vsc_hir::LangItem::Sync),
+    ) else {
+        return false;
+    };
+    let infcx = InferCtxt::new(tcx);
+    let param_env = ParamEnv::default();
+    let selcx = SelectionCtxt::new(&infcx, &param_env);
+    for f in &inner_adt.non_enum_variant().fields {
+        let fty = tcx.erase_regions(tcx.instantiate(tcx.type_of(f.did), inner_args));
+        for tr_def in [send_def, sync_def] {
+            let tr = TraitRef { def_id: tr_def, args: tcx.mk_args(&[GenericArg::Type(fty)]) };
+            if !matches!(selcx.select(tr, vsc_span::DUMMY_SP), Selection::Selected(..)) {
+                return false;
+            }
+        }
+    }
+    true
 }

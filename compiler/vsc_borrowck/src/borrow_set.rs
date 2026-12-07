@@ -109,21 +109,6 @@ impl<'tcx> BorrowSet<'tcx> {
             }
         }
 
-        // Mark single-use `Temp` mutable borrows passed directly into a Call in
-        // the same block as two-phase borrows.
-        for data in borrows.iter_mut() {
-            if data.kind == BorrowKind::Mut && data.assigned_place.projection.is_empty() {
-                let l = data.assigned_place.local;
-                if matches!(body.local_decls[l].kind, LocalKind::Temp)
-                    && local_use_counts[l.index()] == 1
-                    && local_call_sites[l.index()].len() == 1
-                {
-                    let call_loc = local_call_sites[l.index()][0];
-                    data.two_phase_call = Some(call_loc);
-                }
-            }
-        }
-
         let num_borrows = borrows.len();
         let num_locals = body.local_decls.len();
         let mut holders = IndexVec::from_raw(vec![DenseBitSet::new_empty(num_locals); num_borrows]);
@@ -155,6 +140,22 @@ impl<'tcx> BorrowSet<'tcx> {
             }
         }
 
+        // Mark single-use `Temp` mutable borrows that do not escape to any other
+        // local and are passed directly into a `Call` as two-phase borrows.
+        for (b_idx, data) in borrows.iter_enumerated_mut() {
+            if data.kind == BorrowKind::Mut && data.assigned_place.projection.is_empty() {
+                let l = data.assigned_place.local;
+                if matches!(body.local_decls[l].kind, LocalKind::Temp)
+                    && local_use_counts[l.index()] == 1
+                    && local_call_sites[l.index()].len() == 1
+                    && holders[b_idx].iter().count() == 1
+                {
+                    let call_loc = local_call_sites[l.index()][0];
+                    data.two_phase_call = Some(call_loc);
+                }
+            }
+        }
+
         let _ = tcx;
         BorrowSet { borrows, location_map, holders, local_held_borrows }
     }
@@ -167,8 +168,14 @@ fn collect_value_flow_edges(rvalue: &Rvalue<'_>, dst: Local, edges: &mut Vec<(Lo
         }
     };
     match rvalue {
-        Rvalue::Use(op) | Rvalue::Repeat(op, _) | Rvalue::Cast(_, op, _) | Rvalue::ClassNew(op) => {
+        Rvalue::Use(op) | Rvalue::Repeat(op, _) | Rvalue::ClassNew(op) => {
             add_op(op);
+        }
+        Rvalue::Cast(_, op, dst_ty) => {
+            // Raw pointers and integers do not keep Rust borrows alive (`&mut x as *mut T`).
+            if !matches!(dst_ty.kind(), TyKind::RawPtr(..) | TyKind::Int(_) | TyKind::Uint(_)) {
+                add_op(op);
+            }
         }
         Rvalue::Aggregate(_, ops) => {
             for op in ops {

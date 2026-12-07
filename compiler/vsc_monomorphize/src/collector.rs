@@ -172,6 +172,26 @@ fn collect_drop_glue<'tcx>(
 ) {
     match *ty.kind() {
         TyKind::Adt(adt, args) => {
+            if tcx.is_lang_item(adt.did(), LangItem::Class) && args.len() == 1 {
+                let inner_ty = args[0].expect_ty();
+                if let TyKind::Adt(inner_adt, inner_args) = *inner_ty.kind() {
+                    if let Some(dtor) = inner_adt.destructor(tcx) {
+                        enqueue(tcx, MonoItem::Fn(Instance::new_raw(dtor, inner_args)), visited, worklist);
+                    }
+                    for field in &inner_adt.non_enum_variant().fields {
+                        let fty = field.ty(tcx, inner_args);
+                        if tcx.needs_drop_raw(fty) {
+                            enqueue(
+                                tcx,
+                                MonoItem::Fn(Instance::resolve_drop_in_place(tcx, fty)),
+                                visited,
+                                worklist,
+                            );
+                        }
+                    }
+                }
+                return;
+            }
             if tcx.is_lang_item(adt.did(), LangItem::ManuallyDrop)
                 || tcx.is_lang_item(adt.did(), LangItem::PhantomData)
                 || adt.kind() == AdtKind::Union
@@ -268,7 +288,7 @@ fn collect_body<'tcx>(
         for stmt in &data.statements {
             if let StatementKind::Assign(box_pair) = &stmt.kind {
                 let (_, rv) = &**box_pair;
-                visit_rvalue(tcx, instance, rv, visited, worklist);
+                visit_rvalue(tcx, instance, body, rv, visited, worklist);
             }
         }
         let term = data.terminator();
@@ -304,8 +324,24 @@ fn collect_body<'tcx>(
                     enqueue(tcx, MonoItem::Fn(glue), visited, worklist);
                 }
             }
-            TerminatorKind::SwitchInt { discr, .. } | TerminatorKind::Assert { cond: discr, .. } => {
+            TerminatorKind::SwitchInt { discr, .. } => {
                 visit_operand(tcx, instance, discr, visited, worklist);
+            }
+            TerminatorKind::Assert { cond, msg, .. } => {
+                visit_operand(tcx, instance, cond, visited, worklist);
+                // A failed check calls one of `core`'s panic functions (as
+                // Rust's `panic_bounds_check` and `panic_const_*`), when
+                // there is a panic handler to reach.
+                let li = tcx.lang_items();
+                if li.get(LangItem::PanicImpl).is_some() {
+                    let item = match &**msg {
+                        vsc_middle::mir::AssertKind::BoundsCheck { .. } => LangItem::PanicBoundsCheck,
+                        _ => LangItem::Panic,
+                    };
+                    if let Some(def) = li.get(item) {
+                        enqueue(tcx, MonoItem::Fn(Instance::mono(tcx, def)), visited, worklist);
+                    }
+                }
             }
             TerminatorKind::InlineAsm { operands, .. } => {
                 for op in operands {
@@ -325,6 +361,7 @@ fn collect_body<'tcx>(
 fn visit_rvalue<'tcx>(
     tcx: TyCtxt<'tcx>,
     instance: Instance<'tcx>,
+    body: &Body<'tcx>,
     rv: &Rvalue<'tcx>,
     visited: &mut FxHashSet<MonoItem<'tcx>>,
     worklist: &mut VecDeque<MonoItem<'tcx>>,
@@ -334,8 +371,61 @@ fn visit_rvalue<'tcx>(
         | Rvalue::Repeat(op, _)
         | Rvalue::UnaryOp(_, op)
         | Rvalue::ClassNew(op) => visit_operand(tcx, instance, op, visited, worklist),
-        Rvalue::Cast(_, op, _) => {
+        Rvalue::Cast(kind, op, dst_ty) => {
             visit_operand(tcx, instance, op, visited, worklist);
+            // A function pointer to a `@trackCaller` function points at a
+            // shim that supplies the location (Rust's `ReifyShim`).
+            if matches!(kind, CastKind::PointerCoercion(vsc_middle::thir::PointerCoercion::ReifyFnPointer))
+                && let Operand::Constant(c) = op
+                && let TyKind::FnDef(def_id, args) = *instance.instantiate_ty(tcx, c.ty).kind()
+                && let Some(resolved) = Instance::try_resolve(tcx, def_id, args)
+                && resolved.def.requires_caller_location(tcx)
+            {
+                let shim = Instance { def: InstanceKind::ReifyShim(resolved.def_id()), args: resolved.args };
+                enqueue(tcx, MonoItem::Fn(shim), visited, worklist);
+            }
+            // Unsizing a concrete type to `dyn Trait` requires the concrete
+            // drop glue and every object-safe vtable method to be monomorphized.
+            if matches!(kind, CastKind::PointerCoercion(vsc_middle::thir::PointerCoercion::Unsize)) {
+                let raw_src_ty = match op {
+                    Operand::Copy(p) | Operand::Move(p) => place_ty(tcx, body, p),
+                    Operand::Constant(c) => c.ty,
+                };
+                let mono_src_ty = instance.instantiate_ty(tcx, raw_src_ty);
+                let mono_dst_ty = instance.instantiate_ty(tcx, *dst_ty);
+                if let Some((concrete_ty, unsized_ty)) =
+                    vsc_middle::ty::unwrap_unsizing_types(tcx, mono_src_ty, mono_dst_ty)
+                    && let TyKind::Dynamic(preds, _) = *unsized_ty.kind()
+                {
+                    if tcx.needs_drop_raw(concrete_ty) {
+                        let glue = Instance::resolve_drop_in_place(tcx, concrete_ty);
+                        enqueue(tcx, MonoItem::Fn(glue), visited, worklist);
+                    }
+                    if let Some((principal_def, principal_args)) =
+                        vsc_middle::ty::principal_trait(tcx, preds)
+                    {
+                        for (method_def, method_trait_args) in vsc_middle::ty::vtable_methods(
+                            tcx,
+                            principal_def,
+                            principal_args,
+                            concrete_ty,
+                        ) {
+                            if let Some(resolved) =
+                                Instance::try_resolve(tcx, method_def, method_trait_args)
+                            {
+                                if resolved.def.requires_caller_location(tcx) {
+                                    let shim = Instance {
+                                        def: InstanceKind::ReifyShim(resolved.def_id()),
+                                        args: resolved.args,
+                                    };
+                                    enqueue(tcx, MonoItem::Fn(shim), visited, worklist);
+                                }
+                                enqueue(tcx, MonoItem::Fn(resolved), visited, worklist);
+                            }
+                        }
+                    }
+                }
+            }
         }
         Rvalue::BinaryOp(_, ops) | Rvalue::CheckedBinaryOp(_, ops) => {
             visit_operand(tcx, instance, &ops.0, visited, worklist);

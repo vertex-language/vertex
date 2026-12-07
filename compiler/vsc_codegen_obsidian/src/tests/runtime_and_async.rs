@@ -216,21 +216,21 @@ fn compiles_and_runs_program_importing_library_core() {
     let src = r#"
 package main
 
-import { Option } from "core/option"
-import { Result } from "core/result"
-import { Ordering, min, max, clamp, Reverse, Ord } from "core/cmp"
-import { sizeOf, alignOf, swap, replace } from "core/mem"
-import { NonNull, copyNonoverlapping, writeBytes } from "core/ptr"
-import { Cell } from "core/cell"
-import { NonZeroUint32, countOnesU32, leadingZerosU32, trailingZerosU32, swapBytesU32, rotateLeftU32Val, sqrtF64, absF64 } from "core/num"
-import { Ordering as MemOrder, AtomicInt64, fence } from "core/sync/atomic"
-import { isAsciiDigit, toAsciiUppercase } from "core/ascii"
-import { Duration } from "core/time"
-import { Hasher, Hash, FnvHasher } from "core/hash"
-import { len as sliceLen, first, last } from "core/slice"
-import { thenSome } from "core/bool"
-import { lenUtf8, toDigit } from "core/char"
-import { blackBox, spinLoop } from "core/hint"
+import { Option } from "option"
+import { Result } from "result"
+import { Ordering, min, max, clamp, Reverse, Ord } from "cmp"
+import { sizeOf, alignOf, swap, replace } from "mem"
+import { NonNull, copyNonoverlapping, writeBytes } from "ptr"
+import { Cell } from "cell"
+import { NonZeroUint32, countOnesU32, leadingZerosU32, trailingZerosU32, swapBytesU32, rotateLeftU32Val, sqrtF64, absF64 } from "num"
+import { Ordering as MemOrder, AtomicInt64, fence } from "sync/atomic"
+import { isAsciiDigit, toAsciiUppercase } from "ascii"
+import { Duration } from "time"
+import { Hasher, Hash, FnvHasher } from "hash"
+import { len as sliceLen, first, last } from "slice"
+import { thenSome } from "bool"
+import { lenUtf8, toDigit } from "char"
+import { blackBox, spinLoop } from "hint"
 
 func divide(a: int64, b: int64) -> Option<int64> {
     if b == 0 { Option.None } else { Option.Some(a / b) }
@@ -329,11 +329,11 @@ fn compiles_and_runs_async_await_combinators_afit_and_drops() {
     let src = r#"
 package main
 
-import "core/future"
-import "core/pin"
-import "core/task"
-import "core/ops"
-import "core/marker"
+import "future"
+import "pin"
+import "task"
+import "ops"
+import "marker"
 
 @lang("blockOn")
 func testBlockOn<F: future.Future>(var f: F) -> F.Output {

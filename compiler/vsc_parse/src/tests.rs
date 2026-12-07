@@ -43,12 +43,12 @@ fn assert_error(src: &str, expected_fragment: &str) {
 #[test]
 fn package_and_imports() {
     assert_prints(
-        "package main\n\nimport \"std/fs\"\n\nfunc main() {}\n",
-        "package main\n\nimport \"std/fs\"\n\nfunc main() {}\n",
+        "package main\n\nimport \"fs\"\n\nfunc main() {}\n",
+        "package main\n\nimport \"fs\"\n\nfunc main() {}\n",
     );
     assert_prints(
-        "package main\nimport { HashMap } from \"std/collections\"\nimport geo from \"./geometry\"\nimport http, { Error as HttpError } from \"net/http\"\nfunc main() {}",
-        "package main\n\nimport { HashMap } from \"std/collections\"\nimport geo from \"./geometry\"\nimport http, { Error as HttpError } from \"net/http\"\n\nfunc main() {}\n",
+        "package main\nimport { HashMap } from \"collections\"\nimport geo from \"./geometry\"\nimport http, { Error as HttpError } from \"http\"\nfunc main() {}",
+        "package main\n\nimport { HashMap } from \"collections\"\nimport geo from \"./geometry\"\nimport http, { Error as HttpError } from \"http\"\n\nfunc main() {}\n",
     );
 }
 
@@ -64,7 +64,7 @@ fn package_visibility_is_not_a_declaration() {
 
 #[test]
 fn import_after_items_is_an_error() {
-    assert_error("func a() {}\nimport \"std/fs\"\n", "imports must come before the file's items");
+    assert_error("func a() {}\nimport \"fs\"\n", "imports must come before the file's items");
 }
 
 // ---------------------------------------------------------------------------

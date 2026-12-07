@@ -122,7 +122,7 @@ impl<'a> Parser<'a> {
         if rename.is_none() && items.is_none() {
             let mut err = self.expected_found("an import path string");
             if self.check_path_segment_ident() || self.check(TokenKind::Dot) {
-                err.help("import paths are strings: `import \"std/fs\"`");
+                err.help("import paths are strings: `import \"fs\"`");
             }
             return Err(err);
         }
@@ -131,7 +131,7 @@ impl<'a> Parser<'a> {
         let Some(path) = self.parse_str_lit() else {
             let mut err = self.expected_found("an import path string");
             if self.check_path_segment_ident() || self.check(TokenKind::Dot) {
-                err.help("import paths are strings: `import \"std/fs\"`");
+                err.help("import paths are strings: `import \"fs\"`");
             }
             return Err(err);
         };

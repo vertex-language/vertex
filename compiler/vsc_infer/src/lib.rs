@@ -19,6 +19,7 @@ enum VarKind {
     Ty,
     Int,
     Float,
+    Const,
 }
 
 #[derive(Default)]
@@ -26,6 +27,7 @@ struct Tables<'tcx> {
     ty_vars: Vec<Option<Ty<'tcx>>>,
     int_vars: Vec<Option<Ty<'tcx>>>,
     float_vars: Vec<Option<Ty<'tcx>>>,
+    const_vars: Vec<Option<Const<'tcx>>>,
     /// Each binding, to undo it when a snapshot is rolled back.
     undo_log: Vec<(VarKind, u32)>,
 }
@@ -45,6 +47,7 @@ pub struct Snapshot {
     ty_vars: usize,
     int_vars: usize,
     float_vars: usize,
+    const_vars: usize,
 }
 
 /// Why two types don't unify.
@@ -86,16 +89,34 @@ impl<'tcx> InferCtxt<'tcx> {
         self.tcx.mk_ty(TyKind::Infer(InferTy::FloatVar(v)))
     }
 
-    /// Arguments for `def`'s generics: a new variable for each type,
-    /// erased regions, and error constants (const inference isn't written
-    /// yet; an error constant unifies with any).
+    /// A new const variable.
+    pub fn next_const_var(&self) -> Const<'tcx> {
+        let mut t = self.tables.borrow_mut();
+        t.const_vars.push(None);
+        let v = (t.const_vars.len() - 1) as u32;
+        self.tcx.mk_const(ConstKind::Infer(v))
+    }
+
+    /// Follows bindings at the top of `c`.
+    pub fn shallow_resolve_const(&self, mut c: Const<'tcx>) -> Const<'tcx> {
+        while let ConstKind::Infer(v) = *c.kind() {
+            match self.tables.borrow().const_vars[v as usize] {
+                Some(b) => c = b,
+                None => break,
+            }
+        }
+        c
+    }
+
+    /// Arguments for `def`'s generics: a new variable for each type and
+    /// constant, and erased regions.
     pub fn fresh_args_for_item(&self, def: DefId) -> GenericArgsRef<'tcx> {
         let g = self.tcx.generics_of(def);
         let args: Vec<GenericArg<'tcx>> = (0..g.count())
             .map(|i| match g.param_at(i, self.tcx).kind {
                 GenericParamDefKind::Lifetime => GenericArg::Region(self.tcx.regions.re_erased),
                 GenericParamDefKind::Type { .. } => GenericArg::Type(self.next_ty_var()),
-                GenericParamDefKind::Const { .. } => GenericArg::Const(self.tcx.mk_const(ConstKind::Error)),
+                GenericParamDefKind::Const { .. } => GenericArg::Const(self.next_const_var()),
             })
             .collect();
         self.tcx.mk_args(&args)
@@ -124,10 +145,18 @@ impl<'tcx> InferCtxt<'tcx> {
             VarKind::Ty => &mut t.ty_vars[v as usize],
             VarKind::Int => &mut t.int_vars[v as usize],
             VarKind::Float => &mut t.float_vars[v as usize],
+            VarKind::Const => unreachable!("const variables are bound with `bind_const`"),
         };
         debug_assert!(slot.is_none());
         *slot = Some(ty);
         t.undo_log.push((kind, v));
+    }
+
+    fn bind_const(&self, v: u32, c: Const<'tcx>) {
+        let mut t = self.tables.borrow_mut();
+        debug_assert!(t.const_vars[v as usize].is_none());
+        t.const_vars[v as usize] = Some(c);
+        t.undo_log.push((VarKind::Const, v));
     }
 
     fn binding(&self, i: InferTy) -> Option<Ty<'tcx>> {
@@ -165,8 +194,25 @@ impl<'tcx> InferCtxt<'tcx> {
                     _ => fold::super_fold_ty(self, t),
                 }
             }
+            fn fold_const(&mut self, c: Const<'tcx>) -> Const<'tcx> {
+                let c = self.0.shallow_resolve_const(c);
+                match c.kind() {
+                    ConstKind::Infer(_) => c,
+                    _ => fold::super_fold_const(self, c),
+                }
+            }
         }
         R(self).fold_ty(ty)
+    }
+
+    /// `c` with every bound variable replaced, as far as known.
+    pub fn resolve_const(&self, c: Const<'tcx>) -> Const<'tcx> {
+        let c = self.shallow_resolve_const(c);
+        match *c.kind() {
+            ConstKind::Value(t, v) => self.tcx.mk_const(ConstKind::Value(self.resolve_vars_if_possible(t), v)),
+            ConstKind::Unevaluated(d, args) => self.tcx.mk_const(ConstKind::Unevaluated(d, self.resolve_args(args))),
+            _ => c,
+        }
     }
 
     pub fn resolve_args(&self, args: GenericArgsRef<'tcx>) -> GenericArgsRef<'tcx> {
@@ -174,6 +220,7 @@ impl<'tcx> InferCtxt<'tcx> {
             .iter()
             .map(|a| match *a {
                 GenericArg::Type(t) => GenericArg::Type(self.resolve_vars_if_possible(t)),
+                GenericArg::Const(c) => GenericArg::Const(self.resolve_const(c)),
                 other => other,
             })
             .collect();
@@ -202,17 +249,30 @@ impl<'tcx> InferCtxt<'tcx> {
 
     pub fn start_snapshot(&self) -> Snapshot {
         let t = self.tables.borrow();
-        Snapshot { undo_len: t.undo_log.len(), ty_vars: t.ty_vars.len(), int_vars: t.int_vars.len(), float_vars: t.float_vars.len() }
+        Snapshot {
+            undo_len: t.undo_log.len(),
+            ty_vars: t.ty_vars.len(),
+            int_vars: t.int_vars.len(),
+            float_vars: t.float_vars.len(),
+            const_vars: t.const_vars.len(),
+        }
     }
 
     pub fn rollback_to(&self, s: Snapshot) {
         let mut t = self.tables.borrow_mut();
         while t.undo_log.len() > s.undo_len {
             let (kind, v) = t.undo_log.pop().unwrap();
+            if kind == VarKind::Const {
+                if let Some(slot) = t.const_vars.get_mut(v as usize) {
+                    *slot = None;
+                }
+                continue;
+            }
             let vec = match kind {
                 VarKind::Ty => &mut t.ty_vars,
                 VarKind::Int => &mut t.int_vars,
                 VarKind::Float => &mut t.float_vars,
+                VarKind::Const => unreachable!(),
             };
             if let Some(slot) = vec.get_mut(v as usize) {
                 *slot = None;
@@ -221,6 +281,7 @@ impl<'tcx> InferCtxt<'tcx> {
         t.ty_vars.truncate(s.ty_vars);
         t.int_vars.truncate(s.int_vars);
         t.float_vars.truncate(s.float_vars);
+        t.const_vars.truncate(s.const_vars);
     }
 
     /// Runs `f`, then undoes everything it did.
@@ -330,8 +391,18 @@ impl<'tcx> InferCtxt<'tcx> {
     }
 
     fn unify_consts(&self, a: Const<'tcx>, b: Const<'tcx>) -> Result<(), TypeError> {
+        let a = self.shallow_resolve_const(a);
+        let b = self.shallow_resolve_const(b);
         match (*a.kind(), *b.kind()) {
             _ if a == b => Ok(()),
+            (ConstKind::Infer(x), _) => {
+                self.bind_const(x, b);
+                Ok(())
+            }
+            (_, ConstKind::Infer(y)) => {
+                self.bind_const(y, a);
+                Ok(())
+            }
             (ConstKind::Error, _) | (_, ConstKind::Error) => Ok(()),
             // Unevaluated constants can't be compared before evaluation.
             (ConstKind::Unevaluated(..), _) | (_, ConstKind::Unevaluated(..)) => Ok(()),

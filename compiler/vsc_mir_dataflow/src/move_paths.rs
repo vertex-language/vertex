@@ -42,12 +42,11 @@ pub fn type_is_copy<'tcx>(tcx: TyCtxt<'tcx>, param_env: &ParamEnv<'tcx>, ty: Ty<
         TyKind::Ref(_, _, Mutability::Mut) => return false,
         TyKind::Tuple(tys) => return tys.iter().all(|&t| type_is_copy(tcx, param_env, t)),
         TyKind::Array(elem, _) => return type_is_copy(tcx, param_env, elem),
-        TyKind::Adt(adt, _)
-            if adt.is_class()
-                || tcx.is_lang_item(adt.did(), LangItem::Class)
-                || tcx.is_lang_item(adt.did(), LangItem::Func) =>
-        {
+        TyKind::Adt(adt, _) if tcx.is_lang_item(adt.did(), LangItem::Func) => {
             return true;
+        }
+        TyKind::Adt(adt, _) if adt.is_class() || tcx.is_lang_item(adt.did(), LangItem::Class) => {
+            return false;
         }
         TyKind::Adt(..) | TyKind::Param(_) | TyKind::Alias(_) | TyKind::Closure(..) => {}
         TyKind::Str

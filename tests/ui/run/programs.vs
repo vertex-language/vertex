@@ -27,7 +27,7 @@ func quarter(n: int32) -> Option<int32> {
     half(h)
 }
 
-class Counter { value: int64 }
+class Counter { var value: int64 }
 
 func main() {
     var total = 0.0

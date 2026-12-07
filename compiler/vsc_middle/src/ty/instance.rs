@@ -7,7 +7,8 @@ use vsc_hir::def::DefKind;
 use vsc_span::def_id::{CRATE_DEF_ID, DefId};
 
 use crate::ty::{
-    Binder, ClosureKind, Const, FnSig, GenericArg, GenericArgsRef, Ty, TyCtxt, TyKind,
+    AssocKind, Binder, Clause, ClosureKind, Const, ExistentialPredicate, FnSig, GenericArg,
+    GenericArgsRef, GenericParamDefKind, TraitRef, Ty, TyCtxt, TyKind,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -34,6 +35,19 @@ impl<'tcx> InstanceKind<'tcx> {
             | InstanceKind::Virtual(def_id, _)
             | InstanceKind::DropGlue(def_id, _) => def_id,
             InstanceKind::ClosureOnceShim { call_once, .. } => call_once,
+        }
+    }
+
+    /// Whether the function takes its caller's location as a hidden last
+    /// argument (`@trackCaller`, Rust's `#[track_caller]`). Shims that make
+    /// a function pointer of one don't: they pass their own location.
+    pub fn requires_caller_location(self, tcx: TyCtxt<'tcx>) -> bool {
+        match self {
+            InstanceKind::Item(def_id) => tcx
+                .codegen_fn_attrs(def_id)
+                .flags
+                .contains(crate::middle::codegen_fn_attrs::CodegenFnAttrFlags::TRACK_CALLER),
+            _ => false,
         }
     }
 
@@ -219,5 +233,105 @@ impl<'tcx> Instance<'tcx> {
 
     pub fn name(&self, tcx: TyCtxt<'tcx>) -> String {
         tcx.print_instance_name(*self)
+    }
+}
+
+/// Returns the principal (non-auto) trait of a `dyn Trait` existential predicate list.
+pub fn principal_trait<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    preds: &'tcx [ExistentialPredicate<'tcx>],
+) -> Option<(DefId, GenericArgsRef<'tcx>)> {
+    let li = tcx.lang_items();
+    let is_auto = |d: DefId| {
+        li.get(LangItem::Send) == Some(d)
+            || li.get(LangItem::Sync) == Some(d)
+            || li.get(LangItem::Unpin) == Some(d)
+    };
+    for pred in preds {
+        if let ExistentialPredicate::Trait { def_id, args } = *pred
+            && !is_auto(def_id)
+        {
+            return Some((def_id, args));
+        }
+    }
+    None
+}
+
+/// Returns the ordered list of vtable method entries `(method_def_id, trait_args_with_self)`
+/// for a trait object whose principal trait is `principal_trait` with existential arguments
+/// `principal_args`, instantiated with `self_ty` (either the concrete type or `dyn Trait`).
+///
+/// Supertrait methods come before subtrait methods in deterministic DFS order.
+pub fn vtable_methods<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    principal_trait: DefId,
+    principal_args: GenericArgsRef<'tcx>,
+    self_ty: Ty<'tcx>,
+) -> Vec<(DefId, GenericArgsRef<'tcx>)> {
+    let mut full_args = Vec::with_capacity(1 + principal_args.len());
+    full_args.push(GenericArg::Type(self_ty));
+    full_args.extend_from_slice(principal_args);
+    let root = TraitRef { def_id: principal_trait, args: tcx.erase_regions_args(tcx.mk_args(&full_args)) };
+
+    let mut visited: Vec<TraitRef<'tcx>> = Vec::new();
+    let mut methods: Vec<(DefId, GenericArgsRef<'tcx>)> = Vec::new();
+
+    fn visit<'tcx>(
+        tcx: TyCtxt<'tcx>,
+        tr: TraitRef<'tcx>,
+        self_ty: Ty<'tcx>,
+        visited: &mut Vec<TraitRef<'tcx>>,
+        methods: &mut Vec<(DefId, GenericArgsRef<'tcx>)>,
+    ) {
+        if visited.contains(&tr) {
+            return;
+        }
+        visited.push(tr);
+        if tcx.def_kind(tr.def_id) == DefKind::Trait {
+            for (pred, _) in tcx.predicates_of(tr.def_id).predicates.iter().skip(1) {
+                if let Clause::Trait(sup) = tcx.erase_regions_clause(tcx.instantiate_clause(*pred, tr.args))
+                    && sup.self_ty() == self_ty
+                {
+                    visit(tcx, sup, self_ty, visited, methods);
+                }
+            }
+            for item in tcx.associated_items(tr.def_id) {
+                if matches!(item.kind, AssocKind::Fn { has_self: true }) {
+                    let g = tcx.generics_of(item.def_id);
+                    let dispatchable = g
+                        .own_params
+                        .iter()
+                        .all(|p| p.kind == GenericParamDefKind::Lifetime);
+                    if dispatchable {
+                        methods.push((item.def_id, tr.args));
+                    }
+                }
+            }
+        }
+    }
+
+    visit(tcx, root, self_ty, &mut visited, &mut methods);
+    methods
+}
+
+/// Unwraps a pointer-like wrapper (`&T`, `&mut T`, `*const T`, `*mut T`, or `Box<T>`)
+/// from a pair of unsizing `(src, dst)` types, returning the inner `(src_pointee, dst_pointee)`.
+pub fn unwrap_unsizing_types<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    src: Ty<'tcx>,
+    dst: Ty<'tcx>,
+) -> Option<(Ty<'tcx>, Ty<'tcx>)> {
+    match (*src.kind(), *dst.kind()) {
+        (TyKind::Ref(_, a, _), TyKind::Ref(_, b, _))
+        | (TyKind::RawPtr(a, _), TyKind::RawPtr(b, _)) => Some((a, b)),
+        (TyKind::Adt(da, args_a), TyKind::Adt(db, args_b))
+            if da == db
+                && tcx.is_lang_item(da.did(), LangItem::OwnedBox)
+                && args_a.len() == 1
+                && args_b.len() == 1 =>
+        {
+            Some((args_a[0].expect_ty(), args_b[0].expect_ty()))
+        }
+        _ => None,
     }
 }

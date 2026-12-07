@@ -806,8 +806,8 @@ ItemList -> Terminator* Item ( Separation Item )* Terminator*
 - Removed `Crate` (exception 1): Replaced by `SourceFile`: a file belongs to its folder's package.
 - Added `SourceFile` (exception 1): A source file: an optional package declaration, imports, then items.
 - Added `PackageDeclaration` (exceptions 1, 9): Go's package clause. Attributes on it apply to the whole package (Rust's inner attributes `#![…]`).
-- Added `ImportDeclaration` (exception 1): Go's `import "std/fs"` shorthand (binding the last path segment as a package), or TypeScript's `import … from "…"` for named items, an aliased package, or both.
-- Added `ImportClause` (exception 1): A package binding (`import geo from "./geometry"`), named bindings (`import { HashMap } from "std/collections"`), or both (`import http, { Error as HttpError } from "net/http"`).
+- Added `ImportDeclaration` (exception 1): Go's `import "fs"` shorthand (binding the last path segment as a package), or TypeScript's `import … from "…"` for named items, an aliased package, or both.
+- Added `ImportClause` (exception 1): A package binding (`import geo from "./geometry"`), named bindings (`import { HashMap } from "collections"`), or both (`import http, { Error as HttpError } from "http"`).
 - Added `NamedImports` (exception 1): `{ A, B as C }`.
 - Added `ImportSpec` (exception 1): An imported item name, optionally renamed with `as`.
 - Added `ItemList` (exception 10): Items separated by line breaks or `;`.

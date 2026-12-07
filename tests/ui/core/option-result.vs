@@ -1,11 +1,11 @@
 //@ run-pass
 //@ no-core-stubs
 
-import { Option } from "core/option"
-import { Result } from "core/result"
-import { ControlFlow } from "core/ops"
-import { Ordering, min, max, clamp, Reverse, Ord, PartialEq } from "core/cmp"
-import { From, Into, identity } from "core/convert"
+import { Option } from "option"
+import { Result } from "result"
+import { ControlFlow } from "ops"
+import { Ordering, min, max, clamp, Reverse, Ord, PartialEq } from "cmp"
+import { From, Into, identity } from "convert"
 
 func tryDivide(a: int64, b: int64) -> Option<int64> {
     if b == 0 {

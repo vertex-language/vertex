@@ -53,7 +53,7 @@ fn binop_method(op: BinOpKind, is_assign: bool) -> Option<(LangItem, &'static st
 impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
     /// The method `name` of the operator trait `item` for these types, if
     /// they implement it; the bound is registered.
-    fn lookup_op_method(&self, item: LangItem, name: &str, self_ty: Ty<'tcx>, rhs: Option<Ty<'tcx>>, span: Span) -> Option<(DefId, GenericArgsRef<'tcx>)> {
+    pub(crate) fn lookup_op_method(&self, item: LangItem, name: &str, self_ty: Ty<'tcx>, rhs: Option<Ty<'tcx>>, span: Span) -> Option<(DefId, GenericArgsRef<'tcx>)> {
         let tcx = self.tcx;
         let trait_def = tcx.lang_items().get(item)?;
         let mut args = vec![GenericArg::Type(self_ty)];
@@ -72,7 +72,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
     }
 
     /// `<self_ty as Trait<…>>.Output`, normalized.
-    fn op_output(&self, item: LangItem, args: GenericArgsRef<'tcx>, span: Span) -> Ty<'tcx> {
+    pub(crate) fn op_output(&self, item: LangItem, args: GenericArgsRef<'tcx>, span: Span) -> Ty<'tcx> {
         let tcx = self.tcx;
         let Some(trait_def) = tcx.lang_items().get(item) else { return tcx.types.error };
         let Some(output) = tcx.associated_items(trait_def).iter().find(|i| i.kind == AssocKind::Type).map(|i| i.def_id) else {
@@ -131,32 +131,152 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         Some(self.op_output(item, args, e.span))
     }
 
-    /// `base[idx]` through `Index`, autoderefing `base` until a type
-    /// implements it. Returns the element type.
-    pub(crate) fn check_overloaded_index(&self, e: &hir::Expr, base: &hir::Expr, base_ty: Ty<'tcx>, idx_ty: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    /// One autoderef step via the `Deref` (or `DerefMut`) trait.
+    /// Does not register trait obligations when `register` is false (safe in probes).
+    pub(crate) fn try_overloaded_deref(
+        &self,
+        t: Ty<'tcx>,
+        mutbl: Mutability,
+        span: Span,
+        register: bool,
+    ) -> Option<(Ty<'tcx>, OverloadedDeref<'tcx>)> {
         let tcx = self.tcx;
-        let mut t = self.infcx.shallow_resolve(base_ty);
-        let mut adj: Vec<Adjustment<'tcx>> = Vec::new();
-        loop {
-            if let Some((method, args)) = self.lookup_op_method(LangItem::Index, "index", t, Some(idx_ty), e.span) {
-                adj.push(Adjustment { kind: Adjust::Borrow(Mutability::Not), target: tcx.mk_ref(tcx.regions.re_erased, t, Mutability::Not) });
-                self.write_adjustments(base.hir_id, adj);
-                self.write_resolution(e.hir_id, DefKind::AssocFn, method);
-                self.write_args(e.hir_id, args);
-                return Some(self.op_output(LangItem::Index, args, e.span));
-            }
-            let next = self.autoderef_step(t)?;
-            adj.push(Adjustment { kind: Adjust::Deref, target: next });
-            t = self.infcx.shallow_resolve(next);
+        let t = self.infcx.shallow_resolve(t);
+        if !matches!(t.kind(), TyKind::Adt(..) | TyKind::Param(_) | TyKind::Alias(_) | TyKind::Opaque(..)) {
+            return None;
         }
+        let deref_trait = tcx.lang_items().get(LangItem::Deref)?;
+        let args = tcx.mk_args(&[GenericArg::Type(t)]);
+        let tr = TraitRef { def_id: deref_trait, args };
+        let selcx = self.selcx();
+        if !self.infcx.probe(|| matches!(selcx.select(tr, span), Selection::Selected(..))) {
+            return None;
+        }
+        let method = if mutbl.is_mut() {
+            let deref_mut_trait = tcx.lang_items().get(LangItem::DerefMut)?;
+            let tr_mut = TraitRef { def_id: deref_mut_trait, args };
+            if !self.infcx.probe(|| matches!(selcx.select(tr_mut, span), Selection::Selected(..))) {
+                return None;
+            }
+            if register {
+                self.register_trait(tr_mut, span);
+            }
+            tcx.associated_items(deref_mut_trait)
+                .iter()
+                .find(|i| matches!(i.kind, AssocKind::Fn { .. }) && i.name.as_str() == "derefMut")?
+                .def_id
+        } else {
+            tcx.associated_items(deref_trait)
+                .iter()
+                .find(|i| matches!(i.kind, AssocKind::Fn { .. }) && i.name.as_str() == "deref")?
+                .def_id
+        };
+        let target_assoc = tcx
+            .associated_items(deref_trait)
+            .iter()
+            .find(|i| i.kind == AssocKind::Type)?
+            .def_id;
+        let alias = AliasTy { def_id: target_assoc, args };
+        let target = if register {
+            self.register_trait(tr, span);
+            self.normalize(tcx.mk_ty(TyKind::Alias(alias)), span)
+        } else {
+            let (norm, _) = selcx.normalize_projection(alias, span)?;
+            self.infcx.resolve_vars_if_possible(norm)
+        };
+        if matches!(target.kind(), TyKind::Error | TyKind::Alias(_)) {
+            return None;
+        }
+        Some((target, OverloadedDeref { mutbl, method, args }))
+    }
+
+    /// Upgrades an immutable `OverloadedDeref` to `DerefMut` if the type implements it.
+    pub(crate) fn upgrade_deref_to_mut(&self, od: OverloadedDeref<'tcx>, span: Span, register: bool) -> Option<OverloadedDeref<'tcx>> {
+        if od.mutbl.is_mut() {
+            return Some(od);
+        }
+        let tcx = self.tcx;
+        let deref_mut_trait = tcx.lang_items().get(LangItem::DerefMut)?;
+        let tr = TraitRef { def_id: deref_mut_trait, args: od.args };
+        let selcx = self.selcx();
+        if !self.infcx.probe(|| matches!(selcx.select(tr, span), Selection::Selected(..))) {
+            return None;
+        }
+        let method = tcx
+            .associated_items(deref_mut_trait)
+            .iter()
+            .find(|i| matches!(i.kind, AssocKind::Fn { .. }) && i.name.as_str() == "derefMut")?
+            .def_id;
+        if register {
+            self.register_trait(tr, span);
+        }
+        Some(OverloadedDeref { mutbl: Mutability::Mut, method, args: od.args })
+    }
+
+    /// `*x` through `Deref`.
+    pub(crate) fn check_overloaded_deref(&self, e: &hir::Expr, inner: &hir::Expr, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+        let (target, od) = self.try_overloaded_deref(t, Mutability::Not, e.span, true)?;
+        self.borrow(inner, t, Mutability::Not);
+        self.write_resolution(e.hir_id, DefKind::AssocFn, od.method);
+        self.write_args(e.hir_id, od.args);
+        Some(target)
+    }
+
+    /// Upgrades any `Adjust::Deref(Some(_))` on `expr` to `DerefMut`.
+    fn convert_expr_deref_adjustments_to_mut(&self, e: &hir::Expr) {
+        let existing: Vec<Adjustment<'tcx>> = self
+            .results
+            .borrow()
+            .adjustments
+            .get(&e.hir_id)
+            .cloned()
+            .unwrap_or_default();
+        if !existing.iter().any(|a| matches!(a.kind, Adjust::Deref(Some(od)) if !od.mutbl.is_mut())) {
+            return;
+        }
+        let mut updated = existing;
+        for a in &mut updated {
+            if let Adjust::Deref(Some(od)) = a.kind {
+                if let Some(mut_od) = self.upgrade_deref_to_mut(od, e.span, true) {
+                    a.kind = Adjust::Deref(Some(mut_od));
+                }
+            }
+        }
+        self.results.borrow_mut().adjustments.insert(e.hir_id, updated);
     }
 
     /// A place used mutably (assigned to, borrowed `&mut`, or the receiver
-    /// of a `&mut self` method): its overloaded indexing becomes `IndexMut`
-    /// (rustc's `convert_place_derefs_to_mutable`).
+    /// of a `&mut self` method): its overloaded indexing and derefs become
+    /// `IndexMut` / `DerefMut` (rustc's `convert_place_derefs_to_mutable`).
     pub(crate) fn convert_place_to_mutable(&self, e: &hir::Expr) {
         let tcx = self.tcx;
+        self.convert_expr_deref_adjustments_to_mut(e);
         match &e.kind {
+            hir::ExprKind::Unary(vsc_ast::UnOp::Deref, inner) => {
+                let deref = tcx.lang_items().get(LangItem::Deref);
+                let resolved = self.results.borrow().type_dependent_defs.get(&e.hir_id).copied();
+                if let (Some((_, method)), Some(deref)) = (resolved, deref) {
+                    if tcx.opt_parent(method) == Some(deref) {
+                        let args = self.results.borrow().node_args.get(&e.hir_id).copied();
+                        if let Some(args) = args {
+                            let od = OverloadedDeref { mutbl: Mutability::Not, method, args };
+                            if let Some(mut_od) = self.upgrade_deref_to_mut(od, e.span, true) {
+                                self.write_resolution(e.hir_id, DefKind::AssocFn, mut_od.method);
+                                let mut results = self.results.borrow_mut();
+                                if let Some(adj) = results.adjustments.get_mut(&inner.hir_id) {
+                                    if let Some(last) = adj.last_mut() {
+                                        if let (Adjust::Borrow(_), TyKind::Ref(r, t, _)) = (last.kind, *last.target.kind()) {
+                                            last.kind = Adjust::Borrow(Mutability::Mut);
+                                            last.target = tcx.mk_ref(r, t, Mutability::Mut);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                self.convert_place_to_mutable(inner);
+            }
             hir::ExprKind::Index(base, _, _) => {
                 let index = tcx.lang_items().get(LangItem::Index);
                 let resolved = self.results.borrow().type_dependent_defs.get(&e.hir_id).copied();

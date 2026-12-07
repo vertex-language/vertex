@@ -1,23 +1,152 @@
 //! Imports (rustc's `imports.rs`; exception 1).
 //!
-//! `import "a/b"` names a crate and the package path inside it; the crate is
-//! this one (by its name) or a dependency. `import "./a/b"` starts at the
-//! importing package and goes down its child packages. The import binds the
-//! last segment, or the name given (`import geo "./geometry"`), in the
-//! importing file only, as in Go. `import _ "path"` binds nothing.
+//! An import path says who owns the code it names:
+//!
+//! - `"fs"`, `"sync/atomic"`, `"http"`: the Vertex project. A bare path is
+//!   this crate (by its own name), an official package passed with
+//!   `--extern`, or a standard library package. Until `std` can be built,
+//!   std paths resolve against `core`, which std will re-export.
+//! - `"@acme/web"`, `"@acme/web/router"`: a community package, always under
+//!   its owner's scope (`--extern @acme/web=PATH`).
+//! - `"./geometry"`, `"../shared"`: this crate's own packages, relative to the
+//!   importing package. `../` stops at the crate root.
+//!
+//! The import binds the last segment, or the name given
+//! (`import geo from "./geometry"`), in the importing file only, as in Go.
+//! `import _ "path"` binds nothing.
 
 use vsc_ast::{Crate, Import, Package};
 use vsc_errors::ErrCode;
 use vsc_hir::def::{DefKind, Namespace, Res};
 use vsc_span::def_id::{CRATE_DEF_ID, LocalDefId};
-use vsc_span::{Ident, Symbol, kw};
+use vsc_span::{Ident, Symbol, kw, sym};
 
-use crate::Resolver;
+use crate::{Resolver, Visibility};
+
+/// Standard library packages that `core` doesn't provide, so they only
+/// exist once `std` can be built.
+const PLANNED_STD: &[&str] = &[
+    "io", "fs", "path", "env", "process", "thread", "channel", "net", "signal", "collections", "random",
+    "encoding", "rc",
+];
+
+/// The parts of an import path.
+enum ImportPath<'a> {
+    /// `./a/b` (`up == 0`) or `../../a/b` (`up == 2`).
+    Relative { up: usize, segments: Vec<&'a str> },
+    /// `@scope/name/a/b`: the dependency `@scope/name`, then `a/b` inside it.
+    Scoped { key: String, segments: Vec<&'a str> },
+    /// `a/b`: the Vertex project's namespace.
+    Bare { segments: Vec<&'a str> },
+}
+
+impl ImportPath<'_> {
+    fn parse(text: &str) -> Option<ImportPath<'_>> {
+        fn split(s: &str) -> Option<Vec<&str>> {
+            let segs: Vec<&str> = s.split('/').collect();
+            (!s.is_empty() && segs.iter().all(|s| is_ident(s))).then_some(segs)
+        }
+        if let Some(rest) = text.strip_prefix("./") {
+            return Some(ImportPath::Relative { up: 0, segments: split(rest)? });
+        }
+        if text.starts_with("../") {
+            let mut rest = text;
+            let mut up = 0;
+            while let Some(r) = rest.strip_prefix("../") {
+                rest = r;
+                up += 1;
+            }
+            return Some(ImportPath::Relative { up, segments: split(rest)? });
+        }
+        if let Some(rest) = text.strip_prefix('@') {
+            let segs = split(rest)?;
+            if segs.len() < 2 {
+                return None;
+            }
+            return Some(ImportPath::Scoped { key: format!("@{}/{}", segs[0], segs[1]), segments: segs[2..].to_vec() });
+        }
+        Some(ImportPath::Bare { segments: split(text)? })
+    }
+
+    /// The name a plain `import "path"` binds: the last segment.
+    fn last(&self) -> &str {
+        match self {
+            ImportPath::Relative { segments, .. } | ImportPath::Bare { segments } => segments.last().unwrap(),
+            ImportPath::Scoped { key, segments } => match segments.last() {
+                Some(s) => s,
+                None => key.rsplit('/').next().unwrap(),
+            },
+        }
+    }
+}
 
 pub(crate) fn resolve_imports(r: &mut Resolver<'_>, krate: &Crate) {
+    let std_crates = [sym::core, sym::alloc, sym::std];
+    // Resolve imports inside standard library crates first, then re-export
+    // matching packages up the std layers (`core` → `alloc` → `std`) before
+    // resolving user crates so user imports see unified packages (e.g.
+    // `import { Layout, alloc, System } from "alloc"`).
+    for ext in &krate.extern_crates {
+        if std_crates.contains(&ext.name.name) {
+            resolve_package(r, ext);
+        }
+    }
+    reexport_std_layers(r);
     resolve_package(r, &krate.root);
     for ext in &krate.extern_crates {
-        resolve_package(r, ext);
+        if !std_crates.contains(&ext.name.name) {
+            resolve_package(r, ext);
+        }
+    }
+}
+
+fn reexport_std_layers(r: &mut Resolver<'_>) {
+    let root_of = |r: &Resolver<'_>, name: Symbol| -> Option<LocalDefId> {
+        r.extern_crates
+            .get(&name)
+            .copied()
+            .or_else(|| (r.crate_name == name).then_some(CRATE_DEF_ID))
+    };
+    for (from_name, to_name) in [(sym::core, sym::alloc), (sym::core, sym::std), (sym::alloc, sym::std)] {
+        if let (Some(from_root), Some(to_root)) = (root_of(r, from_name), root_of(r, to_name)) {
+            let pairs: Vec<(LocalDefId, LocalDefId)> = r.modules[&from_root]
+                .children
+                .iter()
+                .filter_map(|(&name, &fc)| {
+                    if name.as_str() == "prelude" {
+                        return None;
+                    }
+                    r.modules[&to_root].children.get(&name).map(|&tc| (fc, tc))
+                })
+                .collect();
+            for (fc, tc) in pairs {
+                merge_module_reexports(r, fc, tc);
+            }
+        }
+    }
+}
+
+fn merge_module_reexports(r: &mut Resolver<'_>, from: LocalDefId, to: LocalDefId) {
+    let pub_bindings: Vec<((Symbol, Namespace), crate::Binding)> = r.modules[&from]
+        .bindings
+        .iter()
+        .filter(|(_, b)| matches!(b.vis, Visibility::Public))
+        .map(|(&k, &b)| (k, b))
+        .collect();
+    let to_mod = r.modules.get_mut(&to).unwrap();
+    for (k, b) in pub_bindings {
+        if !to_mod.bindings.contains_key(&k) {
+            to_mod.bindings.insert(k, b);
+        }
+    }
+    let from_children: Vec<(Symbol, LocalDefId)> =
+        r.modules[&from].children.iter().map(|(&k, &v)| (k, v)).collect();
+    for (name, fc) in from_children {
+        if let Some(&tc) = r.modules[&to].children.get(&name) {
+            merge_module_reexports(r, fc, tc);
+        } else {
+            r.modules.get_mut(&to).unwrap().children.insert(name, fc);
+        }
     }
 }
 
@@ -35,31 +164,27 @@ fn resolve_package(r: &mut Resolver<'_>, pkg: &Package) {
 
 fn resolve_import(r: &mut Resolver<'_>, module: LocalDefId, file: usize, import: &Import) {
     let text = import.path.as_str();
-    let (relative, rest) = match text.strip_prefix("./") {
-        Some(rest) => (true, rest),
-        None => (false, text),
-    };
-    let segments: Vec<&str> = rest.split('/').collect();
-    if rest.is_empty() || segments.iter().any(|s| !vsc_lexer_is_ident(s)) {
+    let Some(path) = ImportPath::parse(text) else {
         r.dcx()
             .struct_span_err(import.path_span, format!("invalid import path `{text}`"))
-            .with_note("an import path is a crate name and the folders inside it, or `./` and folders of this package: `\"std/fs\"`, `\"./geometry\"`")
+            .with_note("an import path is a package (`\"fs\"`, `\"sync/atomic\"`), a scoped package (`\"@acme/web\"`), or a folder of this crate (`\"./geometry\"`, `\"../shared\"`)")
             .emit();
         return;
-    }
+    };
 
-    let res = if relative {
-        walk_children(r, module, &segments, import)
-    } else {
-        let krate = Symbol::intern(segments[0]);
-        if krate == r.crate_name {
-            walk_children(r, CRATE_DEF_ID, &segments[1..], import)
-        } else if let Some(&ext_root) = r.extern_crates.get(&krate) {
-            walk_children(r, ext_root, &segments[1..], import)
-        } else {
-            report_missing_crate(r, krate, import);
-            Res::Err
-        }
+    let res = match &path {
+        ImportPath::Relative { up, segments } => match climb(r, module, *up, import) {
+            Some(start) => walk_children(r, start, segments, import),
+            None => Res::Err,
+        },
+        ImportPath::Scoped { key, segments } => match r.extern_crates.get(&Symbol::intern(key)) {
+            Some(&root) => walk_children(r, root, segments, import),
+            None => {
+                report_missing_package(r, key, import, false);
+                Res::Err
+            }
+        },
+        ImportPath::Bare { segments } => resolve_bare(r, module, segments, import),
     };
 
     if import.rename.is_some() || import.items.is_none() {
@@ -67,7 +192,7 @@ fn resolve_import(r: &mut Resolver<'_>, module: LocalDefId, file: usize, import:
             Some(rename) if rename.name == kw::Underscore => None,
             Some(rename) => Some(rename),
             None => {
-                let last = segments.last().unwrap();
+                let last = path.last();
                 let lo = vsc_span::BytePos(import.path_span.hi().0 - 1 - last.len() as u32);
                 Some(Ident::new(Symbol::intern(last), vsc_span::Span::new(lo, vsc_span::BytePos(lo.0 + last.len() as u32))))
             }
@@ -81,7 +206,7 @@ fn resolve_import(r: &mut Resolver<'_>, module: LocalDefId, file: usize, import:
         for item in items {
             let bound = item.rename.unwrap_or(item.ident);
             match res {
-                Res::Def(DefKind::Mod, def) => {
+                Res::Def(DefKind::Mod | DefKind::Enum, def) => {
                     let target = def.expect_local();
                     let ty_b = r.module_binding(target, item.ident.name, Namespace::TypeNS);
                     let val_b = r.module_binding(target, item.ident.name, Namespace::ValueNS);
@@ -161,43 +286,192 @@ fn bind_import(
 }
 
 fn walk_children(r: &mut Resolver<'_>, start: LocalDefId, segments: &[&str], import: &Import) -> Res {
-    let mut current = start;
-    for seg in segments {
-        let name = Symbol::intern(seg);
-        match r.modules[&current].children.get(&name) {
-            Some(&child) => current = child,
+    let mut current = (start, DefKind::Mod);
+    for (i, seg) in segments.iter().enumerate() {
+        match step(r, current.0, seg, i + 1 == segments.len()) {
+            Some(next) => current = next,
             None => {
-                let parent = r.modules[&current].name;
+                let parent = r.modules[&current.0].name.to_string();
+                let label = missing_step_label(r, current.0, seg, &parent);
                 r.dcx()
                     .struct_span_err(import.path_span, format!("unresolved import `{}`", import.path))
                     .with_code(ErrCode(432))
-                    .with_span_label(import.path_span, format!("no package `{seg}` in `{parent}`"))
+                    .with_span_label(import.path_span, label)
                     .emit();
                 return Res::Err;
             }
         }
     }
-    Res::Def(DefKind::Mod, current.to_def_id())
+    Res::Def(current.1, current.0.to_def_id())
 }
 
-fn report_missing_crate(r: &mut Resolver<'_>, krate: Symbol, import: &Import) {
-    if !r.missing_crates.insert(krate) {
+/// One step of an import path: a child package, or, as the last step, a
+/// public enum in the package, so its variants can be imported by name
+/// (`import { Some, None } from "option/Option"`, Rust's
+/// `use core::option::Option::{Some, None}`).
+fn step(r: &Resolver<'_>, current: LocalDefId, seg: &str, last: bool) -> Option<(LocalDefId, DefKind)> {
+    let name = Symbol::intern(seg);
+    let module = &r.modules[&current];
+    if let Some(&child) = module.children.get(&name) {
+        return Some((child, DefKind::Mod));
+    }
+    if !last || module.kind != DefKind::Mod {
+        return None;
+    }
+    match module.bindings.get(&(name, Namespace::TypeNS)) {
+        Some(b) if matches!(b.vis, Visibility::Public) => match b.res {
+            Res::Def(DefKind::Enum, def) => {
+                let def = def.as_local()?;
+                r.modules.contains_key(&def).then_some((def, DefKind::Enum))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Why `seg` isn't a step from `current`: no such package, or an item
+/// that a path can only end in.
+fn missing_step_label(r: &Resolver<'_>, current: LocalDefId, seg: &str, parent: &str) -> String {
+    let binding = r.modules[&current].bindings.get(&(Symbol::intern(seg), Namespace::TypeNS));
+    match binding.map(|b| b.res) {
+        Some(Res::Def(DefKind::Enum, _)) => format!("`{seg}` is an enum: an import path can only end in one"),
+        Some(res @ Res::Def(..)) => format!("`{seg}` is a {} in `{parent}`, not a package", res.descr()),
+        _ => format!("no package `{seg}` in `{parent}`"),
+    }
+}
+
+/// Goes `up` packages above `module` for `../`, stopping at the crate root.
+fn climb(r: &mut Resolver<'_>, module: LocalDefId, up: usize, import: &Import) -> Option<LocalDefId> {
+    let mut current = module;
+    for _ in 0..up {
+        match r.modules[&current].parent {
+            Some(parent) => current = parent,
+            None => {
+                r.dcx()
+                    .struct_span_err(import.path_span, format!("unresolved import `{}`", import.path))
+                    .with_code(ErrCode(432))
+                    .with_span_label(import.path_span, "`../` goes above the crate root")
+                    .with_note("`../` reaches this crate's other packages; import another crate by its name")
+                    .emit();
+                return None;
+            }
+        }
+    }
+    Some(current)
+}
+
+/// A bare path: this crate by its own name, an official package passed with
+/// `--extern`, or the standard library.
+fn resolve_bare(r: &mut Resolver<'_>, module: LocalDefId, segments: &[&str], import: &Import) -> Res {
+    let first = Symbol::intern(segments[0]);
+    // A crate imports its own packages by its own name (`"core/option"` inside `core`).
+    let mut own_root = module;
+    while let Some(parent) = r.modules[&own_root].parent {
+        own_root = parent;
+    }
+    let own_name = if own_root == CRATE_DEF_ID { r.crate_name } else { r.modules[&own_root].name };
+    if first == own_name {
+        return walk_children(r, own_root, &segments[1..], import);
+    }
+    // The standard library's own crates name each other: `std` imports
+    // `"core/fmt"`, as Rust's `std` uses `core::fmt`.
+    let std_crates = [sym::std, sym::core, sym::alloc];
+    if std_crates.contains(&first)
+        && std_crates.contains(&own_name)
+        && let Some(&root) = r.extern_crates.get(&first)
+    {
+        return walk_children(r, root, &segments[1..], import);
+    }
+    // The old spellings: `std/fs`, `core/option`, `alloc/vec`.
+    if std_crates.contains(&first) {
+        let rest = segments[1..].join("/");
+        let mut err = r
+            .dcx()
+            .struct_span_err(import.path_span, format!("unresolved import `{}`", import.path))
+            .with_code(ErrCode(432))
+            .with_span_label(import.path_span, format!("standard library paths don't start with `{first}/`"));
+        if rest.is_empty() {
+            err.help("import a package from it directly: `import \"fs\"`, `import \"sync/atomic\"`");
+        } else {
+            err.help(format!("write `import \"{rest}\"`"));
+        }
+        err.emit();
+        return Res::Err;
+    }
+    if let Some(&root) = r.extern_crates.get(&first) {
+        return walk_children(r, root, &segments[1..], import);
+    }
+    let local_folder = r.modules[&module].children.contains_key(&first);
+    // The standard library: `std`'s packages, then `alloc`'s and `core`'s,
+    // as Rust's `std` re-exports theirs.
+    let roots: Vec<LocalDefId> = [sym::std, sym::alloc, sym::core].iter().filter_map(|k| r.extern_crates.get(k).copied()).collect();
+    let Some(&std_root) = roots.iter().find(|root| r.modules[root].children.contains_key(&first)).or(roots.first()) else {
+        report_missing_package(r, segments[0], import, local_folder);
+        return Res::Err;
+    };
+    let mut current = (std_root, DefKind::Mod);
+    for (i, seg) in segments.iter().enumerate() {
+        match step(r, current.0, seg, i + 1 == segments.len()) {
+            Some(next) => current = next,
+            None if i == 0 => {
+                report_missing_package(r, seg, import, local_folder);
+                return Res::Err;
+            }
+            None => {
+                let parent = segments[..i].join("/");
+                r.dcx()
+                    .struct_span_err(import.path_span, format!("unresolved import `{}`", import.path))
+                    .with_code(ErrCode(432))
+                    .with_span_label(import.path_span, missing_step_label(r, current.0, seg, &parent))
+                    .emit();
+                return Res::Err;
+            }
+        }
+    }
+    Res::Def(current.1, current.0.to_def_id())
+}
+
+/// A package that is neither in the standard library nor passed as a dependency.
+fn report_missing_package(r: &mut Resolver<'_>, name: &str, import: &Import, local_folder: bool) {
+    let key = Symbol::intern(name);
+    if !r.missing_crates.insert(key) {
         return;
     }
+    let std_loaded = r.extern_crates.contains_key(&sym::std);
+    let planned_std = PLANNED_STD.contains(&name);
+    let label = if !std_loaded && planned_std {
+        "the standard library isn't available yet"
+    } else if planned_std {
+        "the standard library doesn't have this package yet"
+    } else {
+        "not in the standard library or this crate's dependencies"
+    };
     let mut err = r
         .dcx()
-        .struct_span_err(import.path_span, format!("can't find crate for `{krate}`"))
+        .struct_span_err(import.path_span, format!("can't find package `{name}`"))
         .with_code(ErrCode(463))
-        .with_span_label(import.path_span, "can't find crate");
-    if [vsc_span::sym::std, vsc_span::sym::core, vsc_span::sym::alloc].contains(&krate) {
-        err.note("vsc can't build the standard library yet, so only this crate's own packages can be imported");
-    } else {
-        err.note(format!("add `{krate}` to `[dependencies]`, or import one of this crate's packages with `./`"));
+        .with_span_label(import.path_span, label);
+    if !std_loaded && planned_std {
+        err.note(format!("`{name}` is part of the standard library, which vsc can't build yet"));
+        err.note("until then, only `core`'s packages can be imported, such as `\"option\"` and `\"sync/atomic\"`");
+    } else if planned_std {
+        err.note(format!("`{name}` is planned for the standard library, which is still being written"));
+    } else if !std_loaded && !name.starts_with('@') {
+        err.note("vsc can't build the standard library yet, so only `core`'s packages can be imported, such as `\"option\"` and `\"sync/atomic\"`");
+    }
+    if name == "net" && import.path.as_str() == "net/http" {
+        err.help("`http` is its own package: `import \"http\"`");
+    } else if !planned_std {
+        err.help(format!("add `{name}` to `[dependencies]` in `vs.mod`, or pass `--extern {name}=PATH`"));
+    }
+    if local_folder {
+        err.help(format!("to import this package's own `{name}` folder, write `\"./{name}\"`"));
     }
     err.emit();
 }
 
-fn vsc_lexer_is_ident(s: &str) -> bool {
+fn is_ident(s: &str) -> bool {
     let mut chars = s.chars();
     matches!(chars.next(), Some(c) if c == '_' || c.is_alphabetic()) && chars.all(|c| c == '_' || c.is_alphanumeric())
 }

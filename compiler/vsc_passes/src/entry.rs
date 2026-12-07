@@ -93,4 +93,14 @@ pub fn check_entry_fn(tcx: TyCtxt<'_>) {
             "`async func main` requires a runtime defining `@lang(\"blockOn\")` (e.g. `import \"runtime\"`)",
         );
     }
+
+    // A `@noStd` binary (one that loads `core`, so `LangItem::Panic` is present,
+    // without `std`) must provide a `@panicHandler` function, as in Rust.
+    let li = tcx.lang_items();
+    if li.get(vsc_hir::LangItem::Panic).is_some() && li.get(vsc_hir::LangItem::PanicImpl).is_none() {
+        tcx.dcx().span_err(
+            tcx.def_span(CRATE_DEF_ID.to_def_id()),
+            "`@panicHandler` function required, but not found",
+        );
+    }
 }

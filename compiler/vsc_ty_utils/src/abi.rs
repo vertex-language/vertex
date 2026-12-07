@@ -169,7 +169,7 @@ fn make_arg_abi<'tcx>(cx: &LayoutCx<'tcx>, layout: TyAndLayout<'tcx>) -> ArgAbi<
 fn fn_abi_from_sig<'tcx>(
     tcx: TyCtxt<'tcx>,
     sig: ty::FnSig<'tcx>,
-    extra_args: &'tcx [Ty<'tcx>],
+    extra_args: &[Ty<'tcx>],
     can_unwind: bool,
 ) -> Result<&'tcx FnAbi<'tcx, Ty<'tcx>>, FnAbiError<'tcx>> {
     let cx = LayoutCx::new(tcx);
@@ -220,5 +220,14 @@ pub(crate) fn fn_abi_of_instance<'tcx>(
     (instance, extra_args): (Instance<'tcx>, &'tcx [Ty<'tcx>]),
 ) -> Result<&'tcx FnAbi<'tcx, Ty<'tcx>>, FnAbiError<'tcx>> {
     let sig = fn_sig_for_instance(tcx, instance);
+    // A `@trackCaller` function takes its caller's location last, after
+    // any variadic arguments (Rust's `fn_abi_of_instance`).
+    if instance.def.requires_caller_location(tcx)
+        && let Some(loc_ty) = tcx.caller_location_ty()
+    {
+        let mut extra = extra_args.to_vec();
+        extra.push(loc_ty);
+        return fn_abi_from_sig(tcx, sig, &extra, false);
+    }
     fn_abi_from_sig(tcx, sig, extra_args, false)
 }

@@ -583,7 +583,7 @@ pub fn walk_expr<V: MutVisitor>(v: &mut V, e: &mut Expr) {
                     v.visit_expr(cond);
                     fmt(v, msg);
                 }
-                BuiltinKind::AssertEq { left, right, msg } => {
+                BuiltinKind::AssertEq { left, right, msg, .. } => {
                     v.visit_expr(left);
                     v.visit_expr(right);
                     fmt(v, msg);
