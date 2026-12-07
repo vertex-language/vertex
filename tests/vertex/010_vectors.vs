@@ -14,7 +14,7 @@ func main() {
         }
     }
     println("{evens:?}")
-    let zeros = vec[0u8; 4]
+    let zeros: Vec<uint8> = vec[0; 4]
     println("{zeros:?}")
     var empty: Vec<int32> = vec[]
     println("{:?} {:?}", empty.pop(), empty.len())

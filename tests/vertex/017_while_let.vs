@@ -22,7 +22,7 @@ func main() {
     println("{:?}", fib)
 
     var digits = vec[]
-    var n = 90817u32
+    var n: uint32 = 90817
     while n > 0 {
         digits.push(n % 10)
         n /= 10

@@ -83,7 +83,7 @@ implement GlobalAlloc for System {
         } else {
             let ptr = unsafe { alignedMalloc(size, align) }
             if !ptr.isNull() {
-                unsafe { writeBytes(ptr, 0u8, size) }
+                unsafe { writeBytes(ptr, 0, size) }
             }
             ptr
         }

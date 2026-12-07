@@ -23,8 +23,8 @@ func main() {
     println("ackermann(2, 3) = {}", ackermann(2, 3))
     println("gcd(1071, 462) = {}", gcd(1071, 462))
     var factorial: uint64 = 1
-    for i in 1..16u64 {
-        factorial *= i
+    for i in 1..16 {
+        factorial *= i as uint64
     }
     println("15! = {factorial}")
 }

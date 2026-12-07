@@ -44,7 +44,7 @@ func main() {
     let xs = [1, 2, 3]
     let total = sum(&xs)
     let ratio = 2.5
-    let small = 7u8
+    let small: uint8 = 7
     let pair = (open, n)
     let doubled = vec[0; n]
     for i in 0..3 {

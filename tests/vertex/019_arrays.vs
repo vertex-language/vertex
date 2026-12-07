@@ -29,7 +29,7 @@ func main() {
     var data = [5, -1, 8, 3, 0, 2]
     bubbleSort(&mut data)
     println("{:?}", data)
-    var squares = [0u64; 8]
+    var squares: [uint64; 8] = [0; 8]
     for i in 0..8 {
         squares[i] = (i * i) as uint64
     }

@@ -44,7 +44,7 @@ func main() {
     }
     println("{:?}", colSums)
 
-    var counts = vec[0u32; 5]
+    var counts: Vec<uint32> = vec[0; 5]
     for x in &[1, 3, 3, 4, 1, 1] {
         counts[*x] += 1
     }

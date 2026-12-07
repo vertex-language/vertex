@@ -143,7 +143,7 @@ public unsafe trait GlobalAlloc {
         let size = layout.size()
         let ptr = unsafe { self.alloc(layout) }
         if !ptr.isNull() {
-            unsafe { writeBytes(ptr, 0u8, size) }
+            unsafe { writeBytes(ptr, 0, size) }
         }
         ptr
     }

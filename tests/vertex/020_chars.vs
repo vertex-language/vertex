@@ -35,6 +35,6 @@ func main() {
     let upper = (b'a' - 32) as char
     println("{upper}")
     println("{}", 'z' > 'a')
-    let c = 65u8 as char
+    let c = (65 as uint8) as char
     println("[{c:>3}] [{c:<3}] [{c:^5}]")
 }

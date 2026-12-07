@@ -52,7 +52,8 @@ func main() {
     for t in &toks {
         println("{:?} -> {}", t, classify(t))
     }
-    for x in &[0u8, 5, 50, 255] {
+    let bytes: [uint8; 4] = [0, 5, 50, 255]
+    for x in &bytes {
         println("{x}: {}", bucket(*x))
     }
     for pair in &[(0, 3), (4, 0), (2, -2), (1, 1)] {

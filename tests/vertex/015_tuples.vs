@@ -28,7 +28,7 @@ func main() {
     let nested = ((1, 2), (3, (4, 5)))
     let ((p, _), (q, (r, s))) = nested
     println("{}", p + q + r + s)
-    let t = (1u8, 'z', 2.5f32, "s")
+    let t: (uint8, char, float32, &string) = (1, 'z', 2.5, "s")
     println("{:?} {} {}", t, t.1, (t.0 as float32) * t.2)
     var pt = (0, 0)
     pt.0 += 5
