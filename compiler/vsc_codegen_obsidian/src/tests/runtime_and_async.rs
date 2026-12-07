@@ -335,19 +335,6 @@ import "task"
 import "ops"
 import "marker"
 
-@lang("blockOn")
-func testBlockOn<F: future.Future>(var f: F) -> F.Output {
-    let waker = task.Waker.noop()
-    var cx = task.Context.fromWaker(&waker)
-    loop {
-        let pinned = unsafe { pin.Pin.newUnchecked(&mut f) }
-        match future.Future.poll(pinned, &mut cx) {
-            task.Poll.Ready(v) => return v
-            task.Poll.Pending => {}
-        }
-    }
-}
-
 static var CANCEL_DROPS: int64 = 0
 
 struct CancelGuard {

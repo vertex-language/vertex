@@ -344,11 +344,13 @@ pub(crate) fn layout_of<'tcx>(
             alloc(data)
         }
 
-        TyKind::Closure(def_id, _) => {
+        TyKind::Closure(def_id, args) => {
+            let parent_args = if args.len() > 1 { &args[..args.len() - 1] } else { &[] };
             let upvars = tcx.closure_upvars(def_id);
             let mut fields = IndexVec::with_capacity(upvars.len());
             for &upvar_ty in upvars {
-                fields.push(cx.layout_of(upvar_ty)?.layout);
+                let inst = tcx.erase_regions(tcx.instantiate(upvar_ty, parent_args));
+                fields.push(cx.layout_of(inst)?.layout);
             }
             let variants = IndexVec::from_raw(vec![fields]);
             let calc = LayoutCalculator::new(cx);

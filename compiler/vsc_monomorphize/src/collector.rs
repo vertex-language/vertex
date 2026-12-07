@@ -145,6 +145,16 @@ fn collect_instance<'tcx>(
         InstanceKind::ClosureOnceShim { closure, .. } => {
             let closure_inst = Instance::new_raw(closure, instance.args);
             enqueue(tcx, MonoItem::Fn(closure_inst), visited, worklist);
+            // The shim drops the environment after the call.
+            let closure_ty = tcx.mk_ty(TyKind::Closure(closure, instance.args));
+            if tcx.needs_drop_raw(closure_ty) {
+                enqueue(
+                    tcx,
+                    MonoItem::Fn(Instance::resolve_drop_in_place(tcx, closure_ty)),
+                    visited,
+                    worklist,
+                );
+            }
         }
         InstanceKind::Item(def_id)
         | InstanceKind::FnPtrShim(def_id, _)

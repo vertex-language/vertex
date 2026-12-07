@@ -3,8 +3,10 @@
 package slice
 
 import { Option } from "core/option"
+import { Result } from "core/result"
 import { Iterator, IntoIterator, ExactSizeIterator, DoubleEndedIterator, FusedIterator } from "core/iter"
-import { PartialEq } from "core/cmp"
+import { PartialEq, Ord, Ordering } from "core/cmp"
+import { FnMut } from "core/ops"
 import { sliceLen, sizeOf } from "core/intrinsics"
 import { swap as ptrSwap } from "core/ptr"
 import { panicMsg } from "core/panicking"
@@ -281,6 +283,104 @@ implement<T> [T] {
         }
         let p = self.asMutPtr()
         unsafe { ptrSwap(p.add(a), p.add(b)) }
+    }
+
+    /// Reverses the order of elements in the slice, in place.
+    public func reverse(&mut self) {
+        let n = sliceLen(self)
+        var i: uint = 0
+        while i < n / 2 {
+            self.swap(i, n - 1 - i)
+            i += 1
+        }
+    }
+
+    /// Returns a mutable reference to the element at `index`, or `None` if out of bounds.
+    public func getMut<a>(&a mut self, index: uint) -> Option<&a mut T> {
+        if index < sliceLen(self) {
+            Option.Some(&mut self[index])
+        } else {
+            Option.None
+        }
+    }
+
+    /// Sorts the slice in ascending order in place.
+    public func sort(&mut self) where T: Ord {
+        self.sortBy(func(a: &T, b: &T) -> Ordering { a.cmp(b) })
+    }
+
+    /// Sorts the slice with a comparator function in place (O(n log n) heapsort).
+    public func sortBy<F: for<a> FnMut(&a T, &a T) -> Ordering>(&mut self, var compare: F) {
+        let n = sliceLen(self)
+        if n <= 1 {
+            return
+        }
+        // Build max-heap.
+        var start = n / 2
+        while start > 0 {
+            start -= 1
+            var root = start
+            loop {
+                let left = root * 2 + 1
+                if left >= n {
+                    break
+                }
+                var largest = root
+                if compare(&self[left], &self[largest]) == Ordering.Greater {
+                    largest = left
+                }
+                let right = left + 1
+                if right < n && compare(&self[right], &self[largest]) == Ordering.Greater {
+                    largest = right
+                }
+                if largest == root {
+                    break
+                }
+                self.swap(root, largest)
+                root = largest
+            }
+        }
+        // Extract max elements one by one.
+        var end = n - 1
+        while end > 0 {
+            self.swap(0, end)
+            var root: uint = 0
+            loop {
+                let left = root * 2 + 1
+                if left >= end {
+                    break
+                }
+                var largest = root
+                if compare(&self[left], &self[largest]) == Ordering.Greater {
+                    largest = left
+                }
+                let right = left + 1
+                if right < end && compare(&self[right], &self[largest]) == Ordering.Greater {
+                    largest = right
+                }
+                if largest == root {
+                    break
+                }
+                self.swap(root, largest)
+                root = largest
+            }
+            end -= 1
+        }
+    }
+
+    /// Binary searches this sorted slice for `x`.
+    public func binarySearch(&self, x: &T) -> Result<uint, uint> where T: Ord {
+        var lo: uint = 0
+        var hi = sliceLen(self)
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            match self[mid].cmp(x) {
+                Ordering.Equal => return Result.Ok(mid)
+                Ordering.Less => { lo = mid + 1 }
+                Ordering.Greater => { hi = mid }
+            }
+        }
+        Result.Err(lo)
     }
 }
 

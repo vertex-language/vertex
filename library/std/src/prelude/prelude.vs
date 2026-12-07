@@ -17,7 +17,7 @@ import { Clone } from "core/clone"
 import { PartialEq, PartialOrd, Eq, Ord } from "core/cmp"
 import { AsRef, AsMut, Into, From, TryFrom, TryInto } from "core/convert"
 import { Default } from "core/default"
-import { Iterator, IntoIterator, DoubleEndedIterator, ExactSizeIterator } from "core/iter"
+import { Iterator, IntoIterator, DoubleEndedIterator, ExactSizeIterator, FromIterator } from "core/iter"
 import { Future, IntoFuture } from "core/future"
 
 // Core types and their variants.
@@ -32,3 +32,4 @@ import { Weak } from "alloc/rc"
 import { Box } from "alloc/boxed"
 import { Vec } from "alloc/vec"
 import { String, ToString } from "alloc/string"
+import { Arc } from "alloc/sync"

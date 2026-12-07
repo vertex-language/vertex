@@ -658,7 +658,8 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
         let tcx = self.tcx();
         match *self.infcx.shallow_resolve(ty).kind() {
             TyKind::Closure(def, args) => {
-                let TyKind::FnPtr(sig) = *args[0].expect_ty().kind() else { return None };
+                let Some(last) = args.last() else { return None };
+                let TyKind::FnPtr(sig) = *last.expect_ty().kind() else { return None };
                 let known = self.infcx.closure_kinds.borrow().get(&def).copied();
                 let kind = known.or_else(|| tcx.typeck(def).closure_kinds.get(&def.expect_local()).copied()).unwrap_or(ClosureKind::Fn);
                 Some((sig.value, kind))

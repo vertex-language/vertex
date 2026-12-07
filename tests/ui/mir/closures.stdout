@@ -34,7 +34,7 @@ fn capture(_1: int64) -> int64 {
     }
 }
 
-fn capture.{function literal}(_1: &{function literal}, _2: int64) -> () {
+fn capture.{function literal}(_1: &mut {function literal}, _2: int64) -> () {
     debug n => _2;
     let mut _0: ();
     let mut _3: int64;

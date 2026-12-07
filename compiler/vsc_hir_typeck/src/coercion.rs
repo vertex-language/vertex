@@ -350,7 +350,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
 
 /// A function literal's signature, kept as its type's argument.
 pub fn closure_sig(cargs: GenericArgsRef<'_>) -> FnSig<'_> {
-    match *cargs[0].expect_ty().kind() {
+    match *cargs.last().expect("closure missing signature arg").expect_ty().kind() {
         TyKind::FnPtr(s) => s.value,
         _ => unreachable!("a function literal's argument is its signature"),
     }

@@ -47,7 +47,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         match &e.kind {
             hir::ExprKind::Lit(lit) => self.check_lit(lit, expected, e.span),
             hir::ExprKind::Path(q) => self.check_expr_path(q, e.hir_id, e.span),
-            hir::ExprKind::Call(callee, args) => self.check_call(e, callee, args),
+            hir::ExprKind::Call(callee, args) => self.check_call(e, callee, args, expected),
             hir::ExprKind::MethodCall(seg, recv, args, span) => self.check_method_call(e, seg, recv, args, *span),
             hir::ExprKind::Tup(es) => {
                 let expected_elems = match expected.only_has_type().map(|t| *self.infcx.shallow_resolve(t).kind()) {

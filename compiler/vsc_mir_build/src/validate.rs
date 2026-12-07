@@ -83,7 +83,7 @@ impl<'a, 'tcx> Validator<'a, 'tcx> {
                             let v = &adt.variants()[variant.unwrap_or(0)];
                             v.fields.get(i).map(|f| tcx.erase_regions(tcx.instantiate(tcx.type_of(f.did), args)))
                         }
-                        TyKind::Closure(..) => Some(fty),
+                        TyKind::Closure(..) | TyKind::Coroutine(..) => Some(fty),
                         TyKind::Error => Some(fty),
                         _ => None,
                     };

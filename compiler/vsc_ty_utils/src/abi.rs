@@ -62,7 +62,7 @@ fn fn_sig_for_instance<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> ty:
     match *ty.kind() {
         TyKind::FnPtr(sig) => sig.value,
         TyKind::Closure(def_id, args) => {
-            let sig = match *args[0].expect_ty().kind() {
+            let sig = match *args.last().expect("closure without signature arg").expect_ty().kind() {
                 TyKind::FnPtr(s) => s.value,
                 _ => panic!("closure without signature arg"),
             };
@@ -76,12 +76,13 @@ fn fn_sig_for_instance<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> ty:
                         .copied()
                         .unwrap_or(ty::ClosureKind::Fn);
                     match closure_kind {
-                        ty::ClosureKind::Fn | ty::ClosureKind::FnOnce => {
+                        ty::ClosureKind::Fn => {
                             tcx.mk_ref(tcx.regions.re_erased, ty, Mutability::Not)
                         }
                         ty::ClosureKind::FnMut => {
                             tcx.mk_ref(tcx.regions.re_erased, ty, Mutability::Mut)
                         }
+                        ty::ClosureKind::FnOnce => ty,
                     }
                 }
             };

@@ -3,6 +3,7 @@
 package raw_vec
 
 import { Layout } from "core/alloc"
+import { Send, Sync } from "core/marker"
 import { alloc, dealloc, realloc, handleAllocError } from "alloc/alloc"
 import { Drop } from "core/ops"
 import { sizeOf, alignOf } from "core/mem"
@@ -27,6 +28,9 @@ public struct RawVec<T> {
     ptr: *mut T
     cap: uint
 }
+
+unsafe implement<T: Send> Send for RawVec<T> {}
+unsafe implement<T: Sync> Sync for RawVec<T> {}
 
 implement<T> RawVec<T> {
     /// Creates the biggest possible `RawVec` (on the system heap) without

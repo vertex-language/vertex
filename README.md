@@ -117,16 +117,18 @@ methods can change its fields.
 
 Threads share state through `Arc` and `Mutex`. A function literal given to
 `thread.spawn` owns what it captures, so the compiler rules out data races.
-*Planned: `thread`, `Arc` and `Mutex` arrive with the standard library.*
+`thread.scope` runs threads that borrow the caller's locals instead, and
+`sync` adds `RwLock`, `Condition`, `Barrier`, `Once` and `Lazy`.
 
 <img src="docs/assets/snippets/threads.png" alt="Four threads adding to a total inside an Arc of Mutex, printing 100" width="100%">
 
 ### Write async code
 
 `async func` compiles to a state machine that keeps only what it needs across
-each `.await`. `async func main` runs without any setup.
-*Planned: the state machines work today; the runtime that runs them
-(`task`) arrives with the standard library.*
+each `.await`. `async func main` runs without any setup: `task.spawn` runs
+tasks on a worker thread per CPU, and `task.scope` runs child tasks that
+borrow, cancelling the rest when one fails. Timers (`time.sleep`,
+`task.timeout`), async channels and `task.spawnBlocking` come with it.
 
 <img src="docs/assets/snippets/async.png" alt="An async fetchLen function, with two calls run together by task.join" width="100%">
 
@@ -137,8 +139,9 @@ each `.await`. `async func main` runs without any setup.
 > `println`/`eprintln`, `format`, `Box`, `Vec`, `string`, `class` reference
 > counting (`Arc`/`Rc` + `Weak`), `@derive`, `dyn Trait` trait objects and
 > `core`'s packages (`"option"`, `"cmp"`, `"mem"`, `"iter"`, `"ops"`, `"fmt"`,
-> `"sync/atomic"`, `"future"`, …) all work natively. `HashMap`/`collections`,
-> `fs`, `thread`, `sync` and the `task` runtime are coming next; `-Z run-mir`
+> `"sync/atomic"`, `"future"`, …) all work natively, as do `collections`,
+> `fs`, `thread`, `sync`, `channel`, `time` and the `task` runtime (POSIX
+> systems for now: macOS, Linux and Android). `net` is next; `-Z run-mir`
 > also runs examples in the interpreter.
 
 Import packages by path. `import "fs"` binds `fs`, and
@@ -150,7 +153,7 @@ Import packages by path. `import "fs"` binds `fs`, and
 | Core | `fmt` · `ops` · `num` · `mem` |
 | Data | `collections` · `rc` |
 | System | `fs` · `io` · `ffi` |
-| Concurrency | `thread` · `sync` · `sync/mpsc` · `task` |
+| Concurrency | `thread` · `sync` · `channel` · `task` |
 | Networking | `http` (official package) |
 
 ### Read and write files

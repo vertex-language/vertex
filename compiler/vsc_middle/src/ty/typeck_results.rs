@@ -1,6 +1,6 @@
 //! What type checking found in a body (rustc's `ty/typeck_results.rs`).
 
-use vsc_data_structures::FxHashMap;
+use vsc_data_structures::{FxHashMap, FxHashSet};
 use vsc_hir::HirId;
 use vsc_hir::def::DefKind;
 use vsc_span::def_id::{DefId, LocalDefId};
@@ -39,6 +39,10 @@ pub struct TypeckResults<'tcx> {
     pub closure_sigs: FxHashMap<LocalDefId, PolyFnSig<'tcx>>,
     /// Which function traits each function literal implements.
     pub closure_kinds: FxHashMap<LocalDefId, ClosureKind>,
+    /// Specific outer local variables each function literal captures by value (moved in body).
+    pub closure_by_value: FxHashMap<LocalDefId, FxHashSet<HirId>>,
+    /// Function literals that escape (e.g. `Send`-bounded) and therefore capture all outer locals by value.
+    pub closure_capture_all_by_value: FxHashSet<LocalDefId>,
     /// The references a pattern looked through under default binding
     /// modes, outermost first (rustc's `pat_adjustments`).
     pub pat_adjustments: FxHashMap<HirId, Vec<Ty<'tcx>>>,
@@ -64,6 +68,8 @@ impl<'tcx> TypeckResults<'tcx> {
             adjustments: FxHashMap::default(),
             closure_sigs: FxHashMap::default(),
             closure_kinds: FxHashMap::default(),
+            closure_by_value: FxHashMap::default(),
+            closure_capture_all_by_value: FxHashSet::default(),
             pat_adjustments: FxHashMap::default(),
             pat_binding_modes: FxHashMap::default(),
             concrete_opaque_types: FxHashMap::default(),

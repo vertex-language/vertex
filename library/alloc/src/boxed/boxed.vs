@@ -3,6 +3,7 @@
 package boxed
 
 import { Layout } from "core/alloc"
+import { Send, Sync } from "core/marker"
 import { alloc, dealloc, handleAllocError } from "alloc/alloc"
 import { Deref, DerefMut, Drop } from "core/ops"
 import { Clone } from "core/clone"
@@ -18,6 +19,9 @@ import { read as ptrRead, write as ptrWrite, dropInPlace } from "core/ptr"
 public struct Box<T> {
     ptr: *mut T
 }
+
+unsafe implement<T: Send> Send for Box<T> {}
+unsafe implement<T: Sync> Sync for Box<T> {}
 
 implement<T> Box<T> {
     /// Allocates memory on the heap and then places `x` into it.

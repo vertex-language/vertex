@@ -1215,8 +1215,10 @@ let shout = func(s: &string) -> string { s.toUppercase() }
 ```
 
 **Captures.** There's no `move` keyword. A function literal that escapes the scope it was
-created in takes ownership of what it captures: one that's stored, returned or spawned. A
-literal that doesn't escape borrows, as Rust closures do.
+created in takes ownership of what it captures: one that's stored, returned, or passed where
+a `static` value is wanted (Rust's `'static`), as `thread.spawn` asks for. A literal that
+doesn't escape borrows, as Rust closures do. That includes one passed to `thread.scope`'s
+`spawn`, which can borrow the caller's locals because the scope waits for its threads.
 
 ```rust
 // Rust
@@ -1718,7 +1720,7 @@ for value in rx {
 ```vertex
 // Vertex
 import { Arc, Mutex } from "sync"
-import "sync/mpsc"
+import "channel"
 import "thread"
 
 let counter = Arc.new(Mutex.new(0))
@@ -1726,24 +1728,30 @@ var handles = vec[]
 for _ in 0..4 {
     let counter = Arc.clone(&counter)
     handles.push(thread.spawn(func() {
-        *counter.lock().unwrap() += 1
+        *counter.lock() += 1                // no poisoning, so no `unwrap`
     }))
 }
 for h in handles {
     h.join().unwrap()
 }
-println("{}", *counter.lock().unwrap())       // 4
+println("{}", *counter.lock())            // 4
 
-let (tx, rx) = mpsc.channel()
+let (tx, rx) = channel.unbounded()        // multi-producer, multi-consumer
 thread.spawn(func() {
     for i in 0..3 {
-        tx.send(i).unwrap()
+        tx.sendBlocking(i).unwrap()
     }
 })
 for value in rx {
     println("got {value}")
 }
 ```
+
+Vertex doesn't unwind yet, so a panic on any thread ends the process (Rust
+ends only that thread and hands the panic to `join`). With no unwinding,
+locks can't be poisoned, so `lock` returns the guard itself. `channel`
+replaces `mpsc` and allows several receivers. `thread.scope`, `thread.current`,
+`thread.Builder`, `park`/`unpark`, `sync.Barrier` and `sync.Lazy` match Rust's.
 
 `async func` and `.await` are Rust's `async fn` and `.await`. The runtime runs
 `async func main`, so it needs no attribute:

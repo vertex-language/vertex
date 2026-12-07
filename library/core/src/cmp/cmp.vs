@@ -339,6 +339,24 @@ implement<T: Ord> Ord for Reverse<T> {
     }
 }
 
+implement PartialEq for () {
+    func eq(&self, _other: &()) -> bool { true }
+}
+
+implement Eq for () {}
+
+implement PartialOrd for () {
+    func partialCmp(&self, _other: &()) -> Option<Ordering> {
+        Option.Some(Ordering.Equal)
+    }
+}
+
+implement Ord for () {
+    func cmp(&self, _other: &()) -> Ordering {
+        Ordering.Equal
+    }
+}
+
 /// Compares and returns the minimum of two values.
 public func min<T: Ord>(v1: T, v2: T) -> T {
     match v1.cmp(&v2) {

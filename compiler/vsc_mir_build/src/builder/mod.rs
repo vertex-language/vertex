@@ -24,6 +24,7 @@ use vsc_middle::thir::{self, Thir};
 use vsc_middle::ty::{self, Mutability, Ty, TyCtxt, TyKind};
 use vsc_span::def_id::DefId;
 use vsc_span::{Span, Symbol};
+use expr::{is_class_handle, is_copy};
 
 pub fn mir_built<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
     let thir = tcx.thir_body(def);
@@ -39,6 +40,7 @@ pub fn mir_built<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
         block_depth: 0,
         breakables: Vec::new(),
         upvars: FxHashMap::default(),
+        env_by_value: false,
     };
     let value = thir.value.expect("a body has a value");
     let ret_ty = thir.exprs[value].ty;
@@ -56,12 +58,29 @@ pub fn mir_built<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
         let closure_ty = match sig {
             Some(s) => {
                 let sig_ty = tcx.mk_ty(TyKind::FnPtr(s));
-                tcx.mk_ty(TyKind::Closure(def, tcx.mk_args(&[ty::GenericArg::Type(sig_ty)])))
+                let parent_args = tcx.identity_args(tcx.parent(def));
+                let mut closure_args = parent_args.to_vec();
+                closure_args.push(ty::GenericArg::Type(sig_ty));
+                tcx.mk_ty(TyKind::Closure(def, tcx.mk_args(&closure_args)))
             }
             None => tcx.types.error,
         };
-        let env_ty = tcx.mk_ref(tcx.regions.re_erased, closure_ty, Mutability::Not);
-        b.locals.push(LocalDecl { mutability: Mutability::Not, ty: env_ty, span, kind: LocalKind::Arg });
+        let closure_kind = tcx
+            .typeck(def)
+            .closure_kinds
+            .get(&def.expect_local())
+            .copied()
+            .unwrap_or(ty::ClosureKind::Fn);
+        let env_ty = match closure_kind {
+            ty::ClosureKind::Fn => tcx.mk_ref(tcx.regions.re_erased, closure_ty, Mutability::Not),
+            ty::ClosureKind::FnMut => tcx.mk_ref(tcx.regions.re_erased, closure_ty, Mutability::Mut),
+            ty::ClosureKind::FnOnce => {
+                b.env_by_value = true;
+                closure_ty
+            }
+        };
+        let env_mut = if b.env_by_value { Mutability::Mut } else { Mutability::Not };
+        b.locals.push(LocalDecl { mutability: env_mut, ty: env_ty, span, kind: LocalKind::Arg });
         for (i, c) in captures(tcx, def).into_iter().enumerate() {
             b.upvars.insert(c.var, (i, c.field_ty, c.by_ref));
         }
@@ -221,13 +240,21 @@ pub fn captures<'tcx>(tcx: TyCtxt<'tcx>, closure: DefId) -> Vec<Capture<'tcx>> {
             closure.as_local().and_then(|l| tcx.hir_node(l)),
             Some(vsc_middle::hir::map::Node::Closure(c)) if c.kind == vsc_hir::ClosureKind::AsyncFn
         );
+    let typeck = tcx.typeck(closure);
+    let local_def = closure.as_local();
+    let capture_all_by_value = local_def
+        .is_some_and(|l| typeck.closure_capture_all_by_value.contains(&l));
+    let moved_vars = local_def.and_then(|l| typeck.closure_by_value.get(&l));
     f.found
         .into_iter()
         .map(|(var, ty, mutable)| {
-            // For `async func` inner coroutines, all parameters are moved in by value (matching Rust).
-            // For `async { ... }` blocks, capture by value as well (Vertex exception 14: inferred ownership;
-            // explicit `&x` outside the block captures the reference by value).
-            if is_async_fn || is_coroutine {
+            // For `async func` inner coroutines, `async { ... }` blocks, escaping
+            // (`Send`) closures, or variables moved inside the closure body, capture by value.
+            let by_value = is_async_fn
+                || is_coroutine
+                || capture_all_by_value
+                || moved_vars.is_some_and(|s| s.contains(&var));
+            if by_value {
                 Capture { var, field_ty: ty, by_ref: false }
             } else {
                 Capture {
@@ -277,6 +304,9 @@ struct Breakable<'tcx> {
     continue_block: Option<BasicBlock>,
     /// Where `break value` writes.
     dest: Place<'tcx>,
+    /// The first local made inside it: `break` and `continue` leave the
+    /// scopes of those made since, so they're dropped on the way out.
+    locals_start: usize,
 }
 
 pub(crate) struct Builder<'a, 'tcx> {
@@ -292,6 +322,8 @@ pub(crate) struct Builder<'a, 'tcx> {
     /// In a function literal: each captured variable's field, its type,
     /// and whether it's captured by reference.
     upvars: FxHashMap<HirId, (usize, Ty<'tcx>, bool)>,
+    /// True for `FnOnce` closures whose `_1` environment argument is passed by value.
+    env_by_value: bool,
 }
 
 impl<'a, 'tcx> Builder<'a, 'tcx> {
@@ -361,6 +393,22 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
     }
 
     fn push_breakable(&mut self, target: HirId, break_block: BasicBlock, continue_block: Option<BasicBlock>, dest: Place<'tcx>) {
-        self.breakables.push(Breakable { target, break_block, continue_block, dest });
+        let locals_start = self.locals.len();
+        self.breakables.push(Breakable { target, break_block, continue_block, dest, locals_start });
+    }
+
+    /// Before a `break` or `continue` jumps out of scopes: marks dead, in
+    /// reverse order, the locals made since `start` whose scopes haven't
+    /// ended, so drop elaboration drops them on this path (as Rust drops a
+    /// lock guard at the `break`). Not recorded in `emitted_storage_dead`,
+    /// since the fall-through path still needs its own.
+    pub fn storage_dead_for_jump(&mut self, block: BasicBlock, start: usize, span: Span) {
+        for idx in (start..self.locals.len()).rev() {
+            let local: Local = vsc_index::Idx::new(idx);
+            let ty = self.locals[local].ty;
+            if (!is_copy(ty) || is_class_handle(self.tcx, ty)) && !self.emitted_storage_dead.contains(&local) {
+                self.blocks[block].statements.push(Statement { span, kind: StatementKind::StorageDead(local) });
+            }
+        }
     }
 }

@@ -439,9 +439,10 @@ impl<'tcx, C: HasDataLayout + HasTyCtxt<'tcx>> TyAbiInterface<'tcx, C> for Ty<'t
                     def.variants()[variant_index].fields[i].ty(tcx, args)
                 }
             }
-            TyKind::Closure(def_id, _) => {
+            TyKind::Closure(def_id, args) => {
+                let parent_args = if args.len() > 1 { &args[..args.len() - 1] } else { &[] };
                 let upvars = tcx.closure_upvars(def_id);
-                upvars[i]
+                tcx.erase_regions(tcx.instantiate(upvars[i], parent_args))
             }
             TyKind::Coroutine(def_id, args) => {
                 let coro = tcx.coroutine_layout(def_id);

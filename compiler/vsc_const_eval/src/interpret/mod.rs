@@ -610,7 +610,12 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                         }
                         None => Value::Adt { variant: *variant_index, fields: vals },
                     },
-                    AggregateKind::Closure(d, _) => Value::Closure { def: *d, args: self.frame().args, captures: vals },
+                    AggregateKind::Closure(d, cargs) => {
+                        // The closure's own args (parent generics, then its
+                        // kind and signature), instantiated for this frame.
+                        let args = tcx.erase_regions_args(tcx.instantiate_args(cargs, self.frame().args));
+                        Value::Closure { def: *d, args, captures: vals }
+                    }
                     AggregateKind::Coroutine(..) => Value::Adt { variant: 0, fields: vals },
                 })
             }

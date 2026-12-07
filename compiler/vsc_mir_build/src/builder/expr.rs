@@ -79,6 +79,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                     return self.new_block();
                 };
                 let (bdest, bblock) = (self.breakables[i].dest.clone(), self.breakables[i].break_block);
+                let start = self.breakables[i].locals_start;
                 let b = match value {
                     Some(v) => self.expr_into_dest(bdest, block, *v),
                     None => {
@@ -88,12 +89,17 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                         block
                     }
                 };
+                self.storage_dead_for_jump(b, start, span);
                 self.goto(b, bblock, span);
                 self.new_block()
             }
             ExprKind::Continue { target } => {
-                match self.breakables.iter().rev().find(|b| b.target == *target).and_then(|b| b.continue_block) {
-                    Some(head) => self.goto(block, head, span),
+                let found = self.breakables.iter().rev().find(|b| b.target == *target);
+                match found.and_then(|b| b.continue_block.map(|head| (head, b.locals_start))) {
+                    Some((head, start)) => {
+                        self.storage_dead_for_jump(block, start, span);
+                        self.goto(block, head, span)
+                    }
                     None => self.terminate(block, TerminatorKind::Unreachable, span),
                 }
                 self.new_block()
@@ -350,6 +356,10 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 }
                 next
             }
+            ExprKind::Error => {
+                self.terminate(block, TerminatorKind::Unreachable, span);
+                self.new_block()
+            }
             _ => {
                 let (b, rv) = self.as_rvalue(block, expr);
                 self.push_assign(b, dest, rv, span);
@@ -412,16 +422,40 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
     }
 
     fn stmt(&mut self, block: BasicBlock, s: thir::StmtId) -> BasicBlock {
-        match &self.thir.stmts[s].kind {
+        let temps_start = self.locals.len();
+        let (end, span, drop_temps) = match &self.thir.stmts[s].kind {
             thir::StmtKind::Expr { expr } => {
                 let e = &self.thir.exprs[*expr];
+                let span = e.span;
                 let tmp = self.temp(e.ty, e.span);
-                self.expr_into_dest(Place::from_local(tmp), block, *expr)
+                (self.expr_into_dest(Place::from_local(tmp), block, *expr), span, true)
             }
             thir::StmtKind::Let { pattern, initializer, else_block, span } => {
-                self.let_stmt(block, pattern, *initializer, *else_block, *span)
+                // Rust extends a temporary's life to the end of the block
+                // when the `let` keeps a borrow of it (`let x = &f()`); only
+                // drop the statement's temporaries when nothing bound can
+                // hold such a borrow.
+                let keeps = pat_may_borrow(pattern);
+                (self.let_stmt(block, pattern, *initializer, *else_block, *span), *span, !keeps)
+            }
+        };
+        if drop_temps {
+            // A statement's temporaries (a lock guard in
+            // `let n = *m.lock()`, say) are dropped when it ends, in
+            // reverse order of creation.
+            for idx in (temps_start..self.locals.len()).rev() {
+                let local: Local = vsc_index::Idx::new(idx);
+                let decl = &self.locals[local];
+                if !matches!(decl.kind, LocalKind::Temp) {
+                    continue;
+                }
+                let ty = decl.ty;
+                if (!is_copy(ty) || is_class_handle(self.tcx, ty)) && self.emitted_storage_dead.insert(local) {
+                    self.blocks[end].statements.push(Statement { span, kind: StatementKind::StorageDead(local) });
+                }
             }
         }
+        end
     }
 
     /// For a condition: the block where it holds and the block where it
@@ -473,7 +507,12 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 if let Some(&l) = self.var_indices.get(var_hir_id) {
                     (block, Place::from_local(l))
                 } else if let Some((field, field_ty, by_ref)) = self.upvars.get(var_hir_id).copied() {
-                    let env = Place::from_local(Local::from_usize(1)).deref().field(field, field_ty);
+                    let base = Place::from_local(Local::from_usize(1));
+                    let env = if self.env_by_value {
+                        base.field(field, field_ty)
+                    } else {
+                        base.deref().field(field, field_ty)
+                    };
                     (block, if by_ref { env.deref() } else { env })
                 } else {
                     self.as_temp_place(block, expr)
@@ -495,7 +534,8 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                         .struct_span_err(span, "indexing by a range isn't supported in MIR yet")
                         .with_note("slicing needs the standard library's `Index` implementations, which vsc can't build yet")
                         .emit();
-                    return self.as_temp_place(block, expr);
+                    let tmp = self.temp(e.ty, span);
+                    return (block, Place::from_local(tmp));
                 }
                 let (b, base) = self.as_place(block, *lhs);
                 let (b, idx) = self.as_operand(b, *index);
@@ -787,7 +827,12 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             return Place::from_local(l);
         }
         if let Some(&(field, field_ty, by_ref)) = self.upvars.get(&var) {
-            let env = Place::from_local(Local::from_usize(1)).deref().field(field, field_ty);
+            let base = Place::from_local(Local::from_usize(1));
+            let env = if self.env_by_value {
+                base.field(field, field_ty)
+            } else {
+                base.deref().field(field, field_ty)
+            };
             return if by_ref { env.deref() } else { env };
         }
         self.tcx.dcx().struct_span_err(_span, "a function literal captures a variable vsc can't find").with_code(ErrCode(0)).emit();
@@ -860,6 +905,53 @@ fn as_copy(o: Operand<'_>) -> Operand<'_> {
 
 pub(super) fn is_class_handle<'tcx>(tcx: vsc_middle::ty::TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
     matches!(*ty.kind(), TyKind::Adt(adt, _) if tcx.is_lang_item(adt.did(), vsc_hir::LangItem::Class))
+}
+
+/// Whether anything a `let` pattern binds could hold a borrow of a temporary.
+fn pat_may_borrow(p: &thir::Pat<'_>) -> bool {
+    if ty_may_borrow(p.ty) {
+        return true;
+    }
+    match &p.kind {
+        thir::PatKind::Binding { mode, ty, subpattern, .. } => {
+            !matches!(mode, thir::ByRef::No) || ty_may_borrow(*ty) || subpattern.as_ref().is_some_and(|s| pat_may_borrow(s))
+        }
+        thir::PatKind::Variant { subpatterns, .. } | thir::PatKind::Leaf { subpatterns } => {
+            subpatterns.iter().any(|s| pat_may_borrow(&s.pattern))
+        }
+        thir::PatKind::Deref { .. } => true,
+        thir::PatKind::Slice { prefix, slice, suffix } | thir::PatKind::Array { prefix, slice, suffix } => {
+            prefix.iter().chain(suffix.iter()).any(pat_may_borrow) || slice.as_ref().is_some_and(|s| pat_may_borrow(s))
+        }
+        thir::PatKind::Or { pats } => pats.iter().any(pat_may_borrow),
+        thir::PatKind::Wild | thir::PatKind::Constant { .. } | thir::PatKind::Range { .. } | thir::PatKind::Error => false,
+    }
+}
+
+/// Whether a value of `ty` could hold a borrow (of a temporary, say). Errs
+/// toward `true` for anything it can't see into, such as type parameters.
+pub(super) fn ty_may_borrow(ty: Ty<'_>) -> bool {
+    match *ty.kind() {
+        TyKind::Bool
+        | TyKind::Char
+        | TyKind::Int(_)
+        | TyKind::Uint(_)
+        | TyKind::Float(_)
+        | TyKind::Str
+        | TyKind::Never
+        | TyKind::RawPtr(..)
+        | TyKind::FnDef(..)
+        | TyKind::FnPtr(_)
+        | TyKind::Foreign(_) => false,
+        TyKind::Adt(_, args) => args.iter().any(|a| match a {
+            vsc_middle::ty::GenericArg::Region(_) => true,
+            vsc_middle::ty::GenericArg::Type(t) => ty_may_borrow(*t),
+            vsc_middle::ty::GenericArg::Const(_) => false,
+        }),
+        TyKind::Tuple(tys) => tys.iter().any(|t| ty_may_borrow(*t)),
+        TyKind::Array(t, _) | TyKind::Slice(t) => ty_may_borrow(t),
+        _ => true,
+    }
 }
 
 /// Types whose values are copied rather than moved.

@@ -462,6 +462,38 @@ fn write_interp_value<'tcx>(
                 push_reloc(alloc, offset, cx.get_fn(inst));
             }
         }
+        // A `func()` value: the `(fn_ptr, env_ptr)` pair `ToFunc` builds at
+        // run time, built here as data.
+        Value::Func(inner) => {
+            let ptr_bytes = cx.tcx.target.pointer_width / 8;
+            match &**inner {
+                Value::FnDef(def, args) => {
+                    let tramp =
+                        crate::callee::get_or_emit_fn_def_trampoline(cx, *def, args);
+                    push_reloc(alloc, offset, tramp);
+                }
+                Value::Closure { def, args, .. } => {
+                    let tcx = cx.tcx;
+                    let inst = Instance::resolve_closure(
+                        tcx,
+                        *def,
+                        args,
+                        vsc_middle::ty::ClosureKind::Fn,
+                    );
+                    push_reloc(alloc, offset, cx.get_fn(inst));
+                    let closure_layout = cx.layout_of(tcx.mk_ty(TyKind::Closure(*def, args)));
+                    let env = if closure_layout.is_zst() {
+                        cx.zst_env_ptr()
+                    } else {
+                        let env_alloc = interp_value_to_alloc(cx, interp, inner, closure_layout);
+                        emit_anon_const_global(cx, &env_alloc, closure_layout.align.bytes().max(1))
+                    };
+                    push_reloc(alloc, offset + ptr_bytes as u64, env);
+                }
+                Value::Func(_) => write_interp_value(cx, interp, alloc, offset, inner, layout),
+                _ => {}
+            }
+        }
         Value::Ptr(ptr) => {
             let ptee_ty = match *layout.ty.kind() {
                 TyKind::Ref(_, inner, _) | TyKind::RawPtr(inner, _) => inner,

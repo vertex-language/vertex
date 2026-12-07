@@ -6,7 +6,7 @@ package string
 
 import { Vec } from "alloc/vec"
 import { Clone } from "core/clone"
-import { PartialEq, Eq } from "core/cmp"
+import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
 import { Default } from "core/default"
 import { Display, Debug, Formatter, Write, Result as FmtResult, encodeUtf8 } from "core/fmt"
 import { Hash, Hasher } from "core/hash"
@@ -183,6 +183,18 @@ implement<a> PartialEq<String> for &a string {
 }
 
 implement Eq for String {}
+
+implement PartialOrd for String {
+    func partialCmp(&self, other: &String) -> Option<Ordering> {
+        Option.Some(self.cmp(other))
+    }
+}
+
+implement Ord for String {
+    func cmp(&self, other: &String) -> Ordering {
+        self.asStr().cmp(&other.asStr())
+    }
+}
 
 implement Hash for String {
     func hash<H: Hasher>(&self, state: &mut H) {

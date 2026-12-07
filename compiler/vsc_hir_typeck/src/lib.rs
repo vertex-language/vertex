@@ -146,6 +146,9 @@ pub struct FnCtxt<'a, 'tcx> {
     pub(crate) closure_mutations: RefCell<FxHashMap<LocalDefId, Vec<(HirId, Span, vsc_span::Symbol)>>>,
     /// Each function literal's `func(…) -> T`, for diagnostics.
     pub(crate) closure_decl_spans: RefCell<FxHashMap<LocalDefId, Span>>,
+    /// Types a callee's `T: static` bounds apply to: a function literal
+    /// passed there outlives the caller, so it captures by value.
+    pub(crate) static_bounds: RefCell<Vec<Ty<'tcx>>>,
     /// Whether we are currently checking inside an `async` coroutine body.
     pub(crate) in_async: Cell<bool>,
     /// Opaque return types (`impl Trait` / `async func`) whose hidden type is being inferred.
@@ -188,6 +191,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             errors_at_start: tcx.dcx().err_count(),
             closure_mutations: RefCell::default(),
             closure_decl_spans: RefCell::default(),
+            static_bounds: RefCell::default(),
             in_async: Cell::new(false),
             pending_opaques: RefCell::default(),
         }
@@ -421,7 +425,13 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         while let Some(x) = d {
             let p = self.tcx.predicates_of(x);
             for (c, _) in p.predicates {
-                match self.tcx.erase_regions_clause(self.tcx.instantiate_clause(*c, args)) {
+                let inst = self.tcx.instantiate_clause(*c, args);
+                if let Clause::TypeOutlives(t, r) = inst
+                    && matches!(r.kind(), vsc_middle::ty::RegionKind::ReStatic)
+                {
+                    self.static_bounds.borrow_mut().push(t);
+                }
+                match self.tcx.erase_regions_clause(inst) {
                     Clause::Trait(t) => {
                         // A trait's `Self: Trait` is the caller's obligation
                         // too, so it's kept. Normalize projections inside its

@@ -62,8 +62,16 @@ fn codegen_closure_once_shim<'tcx>(
     }
     unpack_abi_args_into_places(&mut bx, fn_abi, &arg_places);
 
-    let target_inst =
-        Instance::resolve_closure(cx.tcx, closure_def, instance.args, ClosureKind::Fn);
+    // Call the body in its own kind (`Fn` or `FnMut`): either takes the
+    // environment by pointer, so the shim's reference works for both.
+    let own_kind = cx
+        .tcx
+        .typeck(closure_def)
+        .closure_kinds
+        .get(&closure_def.expect_local())
+        .copied()
+        .unwrap_or(ClosureKind::Fn);
+    let target_inst = Instance::resolve_closure(cx.tcx, closure_def, instance.args, own_kind);
     let target_fn = cx.get_fn(target_inst);
     let target_abi = cx.fn_abi_of_instance(target_inst);
 

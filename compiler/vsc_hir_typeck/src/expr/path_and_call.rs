@@ -9,7 +9,7 @@ use vsc_span::def_id::DefId;
 
 use super::{callee_text, ty_text};
 use crate::coercion::closure_sig;
-use crate::FnCtxt;
+use crate::{Expectation, FnCtxt};
 
 impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
     pub fn check_expr_path(&self, q: &hir::QPath, id: HirId, span: Span) -> Ty<'tcx> {
@@ -221,7 +221,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
     // Calls
     // -----------------------------------------------------------------------
 
-    pub(super) fn check_call(&self, e: &hir::Expr, callee: &hir::Expr, args: &[hir::Expr]) -> Ty<'tcx> {
+    pub(super) fn check_call(&self, e: &hir::Expr, callee: &hir::Expr, args: &[hir::Expr], expected: Expectation<'tcx>) -> Ty<'tcx> {
         let tcx = self.tcx;
         let callee_ty = self.check_expr(callee);
         let mut t = self.structurally_resolve(callee_ty, callee.span);
@@ -255,8 +255,37 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             }
             return sig.output();
         }
+        self.pin_func_inputs_from_expected(&sig, args, expected);
         self.check_args(e.span, &sig, sig.inputs(), args, "function");
         sig.output()
+    }
+
+    /// `static T: Lazy<V, func() -> V> = Lazy.new(build)`: the expected
+    /// result type says the generic parameter behind an argument is a
+    /// `func(...)` value, so the argument (a function item) is checked
+    /// against that and coerces to it. Like rustc's
+    /// `expected_inputs_for_expected_output`, the guess is made in a probe;
+    /// unlike rustc, it's only used for `func` types, where coercing to the
+    /// guess is always what was meant.
+    fn pin_func_inputs_from_expected(&self, sig: &FnSig<'tcx>, args: &[hir::Expr], expected: Expectation<'tcx>) {
+        let tcx = self.tcx;
+        let Some(exp) = expected.only_has_type() else { return };
+        let inputs = sig.inputs();
+        let guesses: Option<Vec<Ty<'tcx>>> = self.infcx.probe(|| {
+            self.infcx.unify(sig.output(), exp).ok()?;
+            Some(inputs.iter().map(|&t| self.infcx.resolve_vars_if_possible(t)).collect())
+        });
+        let Some(guesses) = guesses else { return };
+        for ((&formal, guess), arg) in inputs.iter().zip(guesses).zip(args) {
+            let formal = self.infcx.shallow_resolve(formal);
+            if !matches!(formal.kind(), TyKind::Infer(_)) {
+                continue;
+            }
+            if contains_func(tcx, guess) && !has_infer(guess) {
+                let _ = arg;
+                let _ = self.infcx.commit_if_ok(|| self.infcx.unify(formal, guess));
+            }
+        }
     }
 
     /// `Marker.hello()` where `Marker` is a unit struct and `hello` takes
@@ -400,4 +429,32 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
     // Operators
     // -----------------------------------------------------------------------
 
+}
+
+/// Whether `ty` mentions a `func(...)` value type anywhere.
+fn contains_func<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+    match *ty.kind() {
+        TyKind::FnPtr(_) => true,
+        TyKind::Adt(d, args) => {
+            tcx.is_lang_item(d.did(), LangItem::Func)
+                || args.iter().any(|a| matches!(a, GenericArg::Type(t) if contains_func(tcx, *t)))
+        }
+        TyKind::Tuple(ts) => ts.iter().any(|t| contains_func(tcx, *t)),
+        TyKind::Array(t, _) | TyKind::Slice(t) | TyKind::Ref(_, t, _) | TyKind::RawPtr(t, _) => contains_func(tcx, t),
+        _ => false,
+    }
+}
+
+/// Whether `ty` still has an inference variable in it.
+fn has_infer(ty: Ty<'_>) -> bool {
+    match *ty.kind() {
+        TyKind::Infer(_) => true,
+        TyKind::Adt(_, args) | TyKind::FnDef(_, args) | TyKind::Closure(_, args) => {
+            args.iter().any(|a| matches!(a, GenericArg::Type(t) if has_infer(*t)))
+        }
+        TyKind::Tuple(ts) => ts.iter().any(|t| has_infer(*t)),
+        TyKind::Array(t, _) | TyKind::Slice(t) | TyKind::Ref(_, t, _) | TyKind::RawPtr(t, _) => has_infer(t),
+        TyKind::FnPtr(sig) => sig.value.inputs_and_output.iter().any(|t| has_infer(*t)),
+        _ => false,
+    }
 }

@@ -283,6 +283,28 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             hir::FnRetTy::DefaultReturn(_) => self.infcx.next_ty_var(),
         });
         let sig = FnSig { inputs_and_output: tcx.mk_type_list(&io), c_variadic: false, safety: Safety::Safe, abi: None };
+        // A literal that escapes owns what it captures (usage guide,
+        // "Captures"): one returned as an `impl Fn`, or passed where a
+        // `static` value is wanted (`thread.spawn`, `task.spawnBlocking`), as
+        // Rust's `move` closures are. `thread.scope`'s `spawn` has no `static`
+        // bound, so a literal passed there borrows.
+        let escapes = expected.only_has_type().is_some_and(|exp| {
+            let exp = self.infcx.shallow_resolve(exp);
+            let returned = self
+                .pending_opaques
+                .borrow()
+                .iter()
+                .any(|&(_, hidden, _)| self.infcx.shallow_resolve(hidden) == exp);
+            returned
+                || self
+                    .static_bounds
+                    .borrow()
+                    .iter()
+                    .any(|&t| self.infcx.shallow_resolve(t) == exp)
+        });
+        if escapes {
+            self.results.borrow_mut().closure_capture_all_by_value.insert(c.def_id);
+        }
         // The expected type fills in what isn't written: `func(x) { … }`
         // passed where a `func(int64) -> int64` is wanted.
         if let Some(exp) = expected.only_has_type() {
@@ -319,12 +341,18 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         let saved = self.diverges.replace(false);
         self.check_fn_body(body, sig.inputs(), sig.output());
         self.diverges.set(saved);
-        let (kind, mutated) = self.closure_kind(body);
+        let (kind, mutated, moved) = self.closure_kind(body);
         self.closure_mutations.borrow_mut().insert(c.def_id, mutated);
         self.closure_decl_spans.borrow_mut().insert(c.def_id, c.fn_decl_span);
         self.infcx.closure_kinds.borrow_mut().insert(c.def_id.to_def_id(), kind);
         self.results.borrow_mut().closure_kinds.insert(c.def_id, kind);
+        if !moved.is_empty() {
+            self.results.borrow_mut().closure_by_value.insert(c.def_id, moved);
+        }
         let sig_ty = tcx.mk_ty(TyKind::FnPtr(Binder::dummy(sig)));
-        tcx.mk_ty(TyKind::Closure(c.def_id.to_def_id(), tcx.mk_args(&[GenericArg::Type(sig_ty)])))
+        let parent_args = tcx.identity_args(tcx.parent(c.def_id.to_def_id()));
+        let mut closure_args = parent_args.to_vec();
+        closure_args.push(GenericArg::Type(sig_ty));
+        tcx.mk_ty(TyKind::Closure(c.def_id.to_def_id(), tcx.mk_args(&closure_args)))
     }
 }

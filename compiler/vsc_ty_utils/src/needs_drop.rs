@@ -45,8 +45,12 @@ fn ty_needs_drop<'tcx>(
 
         TyKind::Slice(elem) => ty_needs_drop(tcx, elem, visited),
 
-        TyKind::Closure(def_id, _) => {
-            tcx.closure_upvars(def_id).iter().any(|&upvar| ty_needs_drop(tcx, upvar, visited))
+        TyKind::Closure(def_id, args) => {
+            let parent_args = if args.len() > 1 { &args[..args.len() - 1] } else { &[] };
+            tcx.closure_upvars(def_id).iter().any(|&upvar| {
+                let inst = tcx.erase_regions(tcx.instantiate(upvar, parent_args));
+                ty_needs_drop(tcx, inst, visited)
+            })
         }
 
         TyKind::Coroutine(..) => true,

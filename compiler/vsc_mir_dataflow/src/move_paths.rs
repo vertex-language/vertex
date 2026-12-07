@@ -265,6 +265,11 @@ impl<'tcx> MoveData<'tcx> {
             data.init_path_map[mp].push(init_idx);
         }
 
+        // Give every place the body touches its own move path first, so a
+        // read of `_1.1` after a move out of `_1.0` finds `_1.1` itself rather
+        // than falling back to the partially moved `_1`.
+        data.intern_all_places(body);
+
         for (bb, block_data) in body.basic_blocks.iter_enumerated() {
             for (stmt_idx, stmt) in block_data.statements.iter().enumerate() {
                 let loc = Location::new(bb, stmt_idx);
@@ -327,6 +332,64 @@ impl<'tcx> MoveData<'tcx> {
         }
 
         data
+    }
+
+    fn intern_all_places(&mut self, body: &Body<'tcx>) {
+        fn op_place<'a, 'tcx>(op: &'a Operand<'tcx>) -> Option<&'a Place<'tcx>> {
+            match op {
+                Operand::Copy(p) | Operand::Move(p) => Some(p),
+                Operand::Constant(_) => None,
+            }
+        }
+        let mut places: Vec<Place<'tcx>> = Vec::new();
+        for block_data in body.basic_blocks.iter() {
+            for stmt in &block_data.statements {
+                if let StatementKind::Assign(box_pair) = &stmt.kind {
+                    let (lhs, rvalue) = &**box_pair;
+                    places.push(lhs.clone());
+                    match rvalue {
+                        Rvalue::Use(op)
+                        | Rvalue::Repeat(op, _)
+                        | Rvalue::Cast(_, op, _)
+                        | Rvalue::UnaryOp(_, op)
+                        | Rvalue::ClassNew(op) => places.extend(op_place(op).cloned()),
+                        Rvalue::BinaryOp(_, ops) | Rvalue::CheckedBinaryOp(_, ops) => {
+                            places.extend(op_place(&ops.0).cloned());
+                            places.extend(op_place(&ops.1).cloned());
+                        }
+                        Rvalue::Aggregate(_, ops) => {
+                            places.extend(ops.iter().filter_map(op_place).cloned());
+                        }
+                        Rvalue::Ref(_, p) | Rvalue::RawPtr(_, p) | Rvalue::Len(p) | Rvalue::Discriminant(p) => {
+                            places.push(p.clone());
+                        }
+                    }
+                }
+            }
+            match &block_data.terminator().kind {
+                TerminatorKind::Call { func, args, destination, .. } => {
+                    places.extend(op_place(func).cloned());
+                    places.extend(args.iter().filter_map(op_place).cloned());
+                    places.push(destination.clone());
+                }
+                TerminatorKind::Drop { place, .. } => places.push(place.clone()),
+                TerminatorKind::SwitchInt { discr: op, .. } | TerminatorKind::Assert { cond: op, .. } => {
+                    places.extend(op_place(op).cloned());
+                }
+                TerminatorKind::InlineAsm { operands, .. } => {
+                    places.extend(operands.iter().filter_map(op_place).cloned());
+                }
+                TerminatorKind::Yield { value, resume_arg, .. } => {
+                    places.extend(op_place(value).cloned());
+                    places.push(resume_arg.clone());
+                }
+                TerminatorKind::Goto { .. } | TerminatorKind::Return | TerminatorKind::Unreachable => {}
+            }
+        }
+        for p in &places {
+            // Only the prefix before the first `Deref`/index is a move path.
+            self.intern_place(p);
+        }
     }
 
     fn intern_place(&mut self, place: &Place<'tcx>) -> MovePathIndex {

@@ -188,23 +188,31 @@ pub fn run<'tcx>(tcx: TyCtxt<'tcx>, param_env: &ParamEnv<'tcx>, body: &mut Body<
     // indices in the same block remain valid.
     insertions.sort_by(|a, b| insert_point_ord(&b.0).cmp(&insert_point_ord(&a.0)));
 
+    // Within a block, statement splits come first (highest index first); the
+    // first one moves the block's terminator into a new block, which is where
+    // the terminator's own drops then go.
+    let mut term_holder: FxHashMap<BasicBlock, BasicBlock> = FxHashMap::default();
     for (point, drops) in insertions {
         match point {
             InsertPoint::BeforeStatement { block, stmt_index } => {
-                apply_drops_before_statement(block, stmt_index, &drops, &flagged_paths, body);
+                let cont = apply_drops_before_statement(block, stmt_index, &drops, &flagged_paths, body);
+                term_holder.entry(block).or_insert(cont);
             }
             InsertPoint::BeforeTerminator { block } => {
-                let stmt_index = body.basic_blocks[block].statements.len();
-                apply_drops_before_terminator(block, stmt_index, &drops, &flagged_paths, body);
+                let holder = term_holder.get(&block).copied().unwrap_or(block);
+                let stmt_index = body.basic_blocks[holder].statements.len();
+                apply_drops_before_terminator(holder, stmt_index, &drops, &flagged_paths, body);
             }
         }
     }
 }
 
-fn insert_point_ord(p: &InsertPoint) -> (usize, usize) {
+fn insert_point_ord(p: &InsertPoint) -> (usize, usize, usize) {
+    // Sorted descending: per block, statement splits (rank 1) before the
+    // terminator's drops (rank 0).
     match p {
-        InsertPoint::BeforeTerminator { block } => (block.index(), usize::MAX),
-        InsertPoint::BeforeStatement { block, stmt_index } => (block.index(), *stmt_index),
+        InsertPoint::BeforeTerminator { block } => (block.index(), 0, 0),
+        InsertPoint::BeforeStatement { block, stmt_index } => (block.index(), 1, *stmt_index),
     }
 }
 
@@ -473,7 +481,7 @@ fn apply_drops_before_statement<'tcx>(
     drops: &[PendingDrop<'tcx>],
     flagged_paths: &FxHashMap<MovePathIndex, Local>,
     body: &mut Body<'tcx>,
-) {
+) -> BasicBlock {
     let tail_stmts = body.basic_blocks[block].statements.split_off(stmt_index);
     let tail_term = body.basic_blocks[block].terminator.take().unwrap();
 
@@ -483,6 +491,7 @@ fn apply_drops_before_statement<'tcx>(
     });
 
     chain_drops(block, cont_bb, drops, flagged_paths, body);
+    cont_bb
 }
 
 fn apply_drops_before_terminator<'tcx>(

@@ -3,7 +3,7 @@
 
 package io
 
-import { FormatArguments, Write, Error, Result as FmtResult, write as fmtWrite } from "core/fmt"
+import { FormatArguments, Write, Error as FmtError, Result as FmtResult, write as fmtWrite } from "core/fmt"
 import { fromRawParts } from "core/slice"
 import { fromUtf8Unchecked } from "core/str"
 
@@ -69,7 +69,7 @@ implement Write for StreamWriter {
             }
             self.len += bytes.len()
         }
-        if self.failed { Err(Error) } else { Ok(()) }
+        if self.failed { Err(FmtError) } else { Ok(()) }
     }
 }
 

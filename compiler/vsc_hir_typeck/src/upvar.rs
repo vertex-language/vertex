@@ -99,16 +99,167 @@ impl<'hir> Visitor<'hir> for Mutations<'_, '_, '_> {
     }
 }
 
+struct Moves<'a, 'b, 'tcx> {
+    fcx: &'a FnCtxt<'b, 'tcx>,
+    own: FxHashSet<HirId>,
+    moved: FxHashSet<HirId>,
+}
+
+impl<'a, 'b, 'tcx> Moves<'a, 'b, 'tcx> {
+    fn has_borrow_adj(&self, e: &hir::Expr) -> bool {
+        let results = self.fcx.results.borrow();
+        results.adjustments.get(&e.hir_id).is_some_and(|adj| {
+            adj.iter().any(|a| matches!(a.kind, Adjust::Borrow(_) | Adjust::Deref(_)))
+        })
+    }
+
+    fn is_likely_copy(&self, ty: Ty<'tcx>) -> bool {
+        let ty = self.fcx.infcx.resolve_vars_if_possible(ty);
+        match *ty.kind() {
+            TyKind::Bool
+            | TyKind::Char
+            | TyKind::Int(_)
+            | TyKind::Uint(_)
+            | TyKind::Float(_)
+            | TyKind::Never
+            | TyKind::RawPtr(..)
+            | TyKind::FnDef(..)
+            | TyKind::FnPtr(..)
+            | TyKind::Error => true,
+            TyKind::Ref(_, _, Mutability::Not) => true,
+            TyKind::Tuple(ts) => ts.iter().all(|&t| self.is_likely_copy(t)),
+            _ => false,
+        }
+    }
+
+    fn mark_if_non_copy_upvar(&mut self, e: &hir::Expr) {
+        if let hir::ExprKind::Path(hir::QPath::Resolved(None, p)) = &e.kind
+            && let Res::Local(id) = p.res
+            && !self.own.contains(&id)
+        {
+            let ty = self.fcx.results.borrow().node_types.get(&e.hir_id).copied()
+                .or_else(|| self.fcx.local_ty(id));
+            if ty.is_none_or(|t| !self.is_likely_copy(t)) {
+                self.moved.insert(id);
+            }
+        }
+    }
+
+    /// Walks subexpressions inside a borrowed/place position (like `&x.f[i]` or `x.m()`)
+    /// without treating the base local itself as moved.
+    fn visit_place_expr(&mut self, e: &hir::Expr) {
+        match &e.kind {
+            hir::ExprKind::Path(_) => {}
+            hir::ExprKind::Field(base, _) | hir::ExprKind::Unary(vsc_ast::UnOp::Deref, base) => {
+                self.visit_place_expr(base);
+            }
+            hir::ExprKind::Index(base, idx, _) => {
+                self.visit_place_expr(base);
+                self.visit_expr(idx);
+            }
+            _ => self.visit_expr(e),
+        }
+    }
+}
+
+impl<'hir> Visitor<'hir> for Moves<'_, '_, '_> {
+    fn visit_expr(&mut self, e: &'hir hir::Expr) {
+        match &e.kind {
+            hir::ExprKind::AddrOf(_, _, inner) => {
+                self.visit_place_expr(inner);
+                return;
+            }
+            hir::ExprKind::Assign(lhs, rhs, _) | hir::ExprKind::AssignOp(_, lhs, rhs) => {
+                self.visit_place_expr(lhs);
+                self.visit_expr(rhs);
+                return;
+            }
+            hir::ExprKind::MethodCall(_, recv, args, _) => {
+                if self.has_borrow_adj(recv) {
+                    self.visit_place_expr(recv);
+                } else {
+                    self.visit_expr(recv);
+                }
+                for a in args.iter() {
+                    self.visit_expr(a);
+                }
+                return;
+            }
+            hir::ExprKind::Call(callee, args) => {
+                if self.has_borrow_adj(callee) {
+                    self.visit_place_expr(callee);
+                } else {
+                    self.visit_expr(callee);
+                }
+                for a in args.iter() {
+                    self.visit_expr(a);
+                }
+                return;
+            }
+            hir::ExprKind::Field(base, _) => {
+                if self.has_borrow_adj(e) || self.has_borrow_adj(base) {
+                    self.visit_place_expr(base);
+                } else {
+                    let field_copy = self.fcx.results.borrow().node_types.get(&e.hir_id).copied()
+                        .is_some_and(|t| self.is_likely_copy(t));
+                    if field_copy {
+                        self.visit_place_expr(base);
+                    } else {
+                        self.visit_expr(base);
+                    }
+                }
+                return;
+            }
+            hir::ExprKind::Unary(vsc_ast::UnOp::Deref, inner) => {
+                self.visit_place_expr(inner);
+                return;
+            }
+            hir::ExprKind::Index(base, idx, _) => {
+                self.visit_place_expr(base);
+                self.visit_expr(idx);
+                return;
+            }
+            hir::ExprKind::Path(_) => {
+                if !self.has_borrow_adj(e) {
+                    self.mark_if_non_copy_upvar(e);
+                }
+                return;
+            }
+            hir::ExprKind::Closure(c) => {
+                let inner = self.fcx.results.borrow().closure_by_value.get(&c.def_id).cloned();
+                if let Some(vars) = inner {
+                    for id in vars {
+                        if !self.own.contains(&id) {
+                            self.moved.insert(id);
+                        }
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
+        intravisit::walk_expr(self, e);
+    }
+}
+
 impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
-    /// A checked literal's kind, and the captured variables it mutates
-    /// with where.
-    pub fn closure_kind(&self, body: &hir::Body) -> (ClosureKind, Vec<(HirId, Span, Symbol)>) {
+    /// A checked literal's kind, the captured variables it mutates, and the
+    /// captured variables it moves by value.
+    pub fn closure_kind(&self, body: &hir::Body) -> (ClosureKind, Vec<(HirId, Span, Symbol)>, FxHashSet<HirId>) {
         let mut own = Bindings(FxHashSet::default());
         own.visit_body(body);
-        let mut m = Mutations { fcx: self, own: own.0, mutated: Vec::new() };
+        let mut m = Mutations { fcx: self, own: own.0.clone(), mutated: Vec::new() };
         m.visit_body(body);
-        let kind = if m.mutated.is_empty() { ClosureKind::Fn } else { ClosureKind::FnMut };
-        (kind, m.mutated)
+        let mut mv = Moves { fcx: self, own: own.0, moved: FxHashSet::default() };
+        mv.visit_body(body);
+        let kind = if !mv.moved.is_empty() {
+            ClosureKind::FnOnce
+        } else if !m.mutated.is_empty() {
+            ClosureKind::FnMut
+        } else {
+            ClosureKind::Fn
+        };
+        (kind, m.mutated, mv.moved)
     }
 
     /// Collects the types of all outer local variables captured by a coroutine body

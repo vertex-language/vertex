@@ -3,7 +3,7 @@
 // crate's own folders. Packages planned for std that it doesn't have yet
 // can't be found.
 
-import "fs" //~ ERROR can't find package `fs`
+import "signal" //~ ERROR can't find package `signal`
 import "std/io" //~ ERROR unresolved import `std/io`
 import "net/http" //~ ERROR can't find package `net`
 import "@acme/web" //~ ERROR can't find package `@acme/web`

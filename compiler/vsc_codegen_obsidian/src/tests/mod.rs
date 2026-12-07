@@ -1293,6 +1293,867 @@ iter4: peek=10 10 true 11 word=hi!
     );
 }
 
+#[test]
+fn std_collections_and_str_helpers() {
+    let src = r#"
+package main
 
+import { Ordering } from "cmp"
+import {
+    HashMap, HashSet, Deque, VecDeque,
+    SortedMap, BTreeMap, SortedSet, BTreeSet,
+    PriorityQueue, BinaryHeap,
+} from "collections"
 
+func main() {
+    // 1. Str helpers: trim, stripPrefix/Suffix, lines, splitWhitespace, split, rfind
+    let raw = "  hello,world,vertex  "
+    let trimmed = raw.trim()
+    let parts: Vec<&string> = trimmed.split(",").collect()
+    let stripped = "prefix_core_suffix".stripPrefix("prefix_").unwrap().stripSuffix("_suffix").unwrap()
+    let linesVec: Vec<&string> = "a\nb\r\nc\n".lines().collect()
+    let rf = "a/b/c".rfind("/")
+    println("str: trimmed={} parts={:?} stripped={} lines={:?} rfind={:?}", trimmed, parts, stripped, linesVec, rf)
 
+    // 2. Slice helpers: sort, binarySearch, reverse
+    var nums = vec[5, 1, 4, 2, 8, 3, 7, 6]
+    nums.asMutSlice().sort()
+    let found = nums.asSlice().binarySearch(&4)
+    let missing = nums.asSlice().binarySearch(&9)
+    nums.asMutSlice().reverse()
+    println("slice: sorted_rev={:?} found={:?} missing={:?}", nums, found, missing)
+
+    // 3. HashMap: insert, get, getMut, remove, entry().orInsert(), rehash >20 keys, word count
+    var counts: HashMap<&string, uint> = HashMap.new()
+    let text = "the quick brown fox jumps over the lazy dog the fox"
+    for word in text.splitWhitespace() {
+        *counts.entry(word).orInsert(0) += 1
+    }
+    var ranked: Vec<(&string, uint)> = counts.iter().map(func(kv) { (*kv.0, *kv.1) }).collect()
+    ranked.asMutSlice().sortBy(func(a, b) {
+        let ord = b.1.cmp(&a.1)
+        if ord == Ordering.Equal { a.0.cmp(&b.0) } else { ord }
+    })
+    println("words: len={} top0={}({}) top1={}({})",
+        counts.len(), ranked[0].0, ranked[0].1, ranked[1].0, ranked[1].1)
+
+    // Rehash stress test (>24 entries) + remove
+    var big: HashMap<int32, int32> = HashMap.new()
+    var i: int32 = 0
+    while i < 30 {
+        big.insert(i, i * 10)
+        i += 1
+    }
+    let old5 = big.insert(5, 555)
+    let rem10 = big.remove(&10)
+    println("map_big: len={} old5={:?} rem10={:?} get5={:?} has10={}",
+        big.len(), old5, rem10, big.get(&5), big.containsKey(&10))
+
+    // 4. HashSet
+    var s1: HashSet<int32> = HashSet.new()
+    s1.insert(1)
+    s1.insert(2)
+    s1.insert(3)
+    var s2: HashSet<int32> = HashSet.new()
+    s2.insert(2)
+    s2.insert(3)
+    var s3: HashSet<int32> = HashSet.new()
+    s3.insert(9)
+    println("set: len={} has2={} sub={} sup={} disj={}",
+        s1.len(), s1.contains(&2), s2.isSubset(&s1), s1.isSuperset(&s2), s1.isDisjoint(&s3))
+
+    // 5. Deque / VecDeque wrap-around & growth
+    var dq: VecDeque<int32> = Deque.new()
+    dq.pushBack(10)
+    dq.pushBack(20)
+    dq.pushFront(5)
+    dq.pushFront(1)
+    let pf = dq.popFront()
+    let pb = dq.popBack()
+    var k: int32 = 100
+    while k < 110 {
+        dq.pushBack(k)
+        k += 1
+    }
+    let dqVec: Vec<int32> = dq.iter().copied().collect()
+    println("deque: pf={:?} pb={:?} len={} front={:?} back={:?} items={:?}",
+        pf, pb, dq.len(), dq.front(), dq.back(), dqVec)
+
+    // 6. SortedMap / BTreeMap & SortedSet / BTreeSet
+    var sm: BTreeMap<int32, &string> = SortedMap.new()
+    sm.insert(30, "thirty")
+    sm.insert(10, "ten")
+    sm.insert(20, "twenty")
+    let smKeys: Vec<int32> = sm.keys().copied().collect()
+    let smRev: Vec<int32> = sm.iter().rev().map(func(kv) { *kv.0 }).collect()
+    let first = sm.firstKeyValue().unwrap()
+    let last = sm.lastKeyValue().unwrap()
+    sm.remove(&20)
+    println("smap: keys={:?} rev={:?} first={} last={} after_rem={}",
+        smKeys, smRev, first.1, last.1, sm.len())
+
+    var ss: BTreeSet<int32> = SortedSet.new()
+    ss.insert(4)
+    ss.insert(1)
+    ss.insert(3)
+    ss.insert(1)
+    let ssItems: Vec<int32> = ss.iter().copied().collect()
+    println("sset: items={:?}", ssItems)
+
+    // 7. PriorityQueue / BinaryHeap
+    var pq: BinaryHeap<int32> = PriorityQueue.new()
+    pq.push(3)
+    pq.push(10)
+    pq.push(1)
+    pq.push(7)
+    pq.push(10)
+    let top = *pq.peek().unwrap()
+    var popped: Vec<int32> = vec[]
+    while let Some(v) = pq.pop() {
+        popped.push(v)
+    }
+    println("pq: top={} popped={:?}", top, popped)
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_collections_and_str");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(
+        stdout,
+        "\
+str: trimmed=hello,world,vertex parts=[\"hello\", \"world\", \"vertex\"] stripped=core lines=[\"a\", \"b\", \"c\"] rfind=Some(3)
+slice: sorted_rev=[8, 7, 6, 5, 4, 3, 2, 1] found=Ok(3) missing=Err(8)
+words: len=8 top0=the(3) top1=fox(2)
+map_big: len=29 old5=Some(50) rem10=Some(100) get5=Some(555) has10=false
+set: len=3 has2=true sub=true sup=true disj=true
+deque: pf=Some(1) pb=Some(20) len=12 front=Some(5) back=Some(109) items=[5, 10, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109]
+smap: keys=[10, 20, 30] rev=[30, 20, 10] first=ten last=thirty after_rem=2
+sset: items=[1, 3, 4]
+pq: top=10 popped=[10, 10, 7, 3, 1]
+"
+    );
+}
+
+#[test]
+fn std_path_io_and_fs() {
+    let src = r#"
+package main
+
+import "fs"
+import { Path } from "path"
+import { BufReader, BufWriter, BlockingWriter, ErrorKind } from "io"
+
+func main() {
+    // 1. Path manipulation
+    let p = Path.from("/tmp/vertex_fs_test_dir").join("nested/hello.txt")
+    println("path: str={} abs={} parent={:?} name={:?} stem={:?} ext={:?} md={}",
+        p.asStr(), p.isAbsolute(), p.parent(), p.fileName(), p.fileStem(), p.extension(),
+        p.withExtension("md").asStr())
+
+    // 2. Filesystem operations in a temp directory
+    let root = Path.from("/tmp/vsc_std_fs_test_run")
+    if fs.existsBlocking(root.asStr()) {
+        fs.removeDirAllBlocking(root.asStr()).unwrap()
+    }
+    let sub = root.join("a/b")
+    fs.createDirAllBlocking(sub.asStr()).unwrap()
+
+    let f1 = sub.join("note.txt")
+    fs.writeTextBlocking(f1.asStr(), "line1\nline2\nline3\n").unwrap()
+    let readBack = fs.readTextBlocking(f1.asStr()).unwrap()
+    let meta = fs.metadataBlocking(f1.asStr()).unwrap()
+    println("fs1: exists={} isFile={} isDir={} len={} same={}",
+        fs.existsBlocking(f1.asStr()), meta.isFile(), fs.isDirBlocking(sub.asStr()),
+        meta.len(), readBack.asStr() == "line1\nline2\nline3\n")
+
+    // 3. BufWriter + BufReader lines
+    let f2 = sub.join("buf.txt")
+    {
+        let raw = fs.File.createBlocking(f2.asStr()).unwrap()
+        var bw = BufWriter.new(raw)
+        bw.writeAllBlocking("alpha\nbeta\r\ngamma\n".asBytes()).unwrap()
+        bw.flushBlocking().unwrap()
+    }
+    let rf = fs.File.openBlocking(f2.asStr()).unwrap()
+    let br = BufReader.new(rf)
+    var lines: Vec<string> = vec[]
+    for lr in br.linesBlocking() {
+        lines.push(lr.unwrap())
+    }
+    println("buf: lines={:?}", lines)
+
+    // 4. copyBlocking + renameBlocking + readDirBlocking
+    let f3 = sub.join("copied.txt")
+    let copiedBytes = fs.copyBlocking(f1.asStr(), f3.asStr()).unwrap()
+    let f4 = sub.join("renamed.txt")
+    fs.renameBlocking(f3.asStr(), f4.asStr()).unwrap()
+    let entries = fs.readDirBlocking(sub.asStr()).unwrap()
+    var names: Vec<string> = vec[]
+    for e in &entries {
+        names.push(String.from(e.fileName()))
+    }
+    names.asMutSlice().sort()
+    println("dir: copied={} names={:?}", copiedBytes, names)
+
+    // 5. Missing file returns ErrorKind.NotFound
+    let missingErr = fs.readTextBlocking("/tmp/vsc_std_fs_test_run/does_not_exist.txt").unwrapErr()
+    println("err: kind={:?}", missingErr.kind() == ErrorKind.NotFound)
+
+    // Clean up
+    fs.removeDirAllBlocking(root.asStr()).unwrap()
+    println("cleanup: exists={}", fs.existsBlocking(root.asStr()))
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_path_io_and_fs");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(
+        stdout,
+        "\
+path: str=/tmp/vertex_fs_test_dir/nested/hello.txt abs=true parent=Some(\"/tmp/vertex_fs_test_dir/nested\") name=Some(\"hello.txt\") stem=Some(\"hello\") ext=Some(\"txt\") md=/tmp/vertex_fs_test_dir/nested/hello.md
+fs1: exists=true isFile=true isDir=true len=18 same=true
+buf: lines=[\"alpha\", \"beta\", \"gamma\"]
+dir: copied=18 names=[\"buf.txt\", \"note.txt\", \"renamed.txt\"]
+err: kind=true
+cleanup: exists=false
+"
+    );
+}
+
+#[test]
+fn std_env_process_and_time() {
+    let src = r#"
+package main
+
+import "env"
+import "process"
+import { Duration, Instant, Timestamp, sleepBlocking } from "time"
+import { fromUtf8 } from "str"
+
+func main() {
+    // 1. env: args, get/set/remove, currentDir, tempDir, os, arch
+    let argv = env.args()
+    env.set("VERTEX_TEST_ENV_KEY", "hello_vertex")
+    let got = env.get("VERTEX_TEST_ENV_KEY").unwrap()
+    env.remove("VERTEX_TEST_ENV_KEY")
+    let gone = env.get("VERTEX_TEST_ENV_KEY").isNone()
+    let cwd = env.currentDir().unwrap()
+    println("env: argc_ok={} got={} gone={} cwd_abs={} os={} arch={}",
+        argv.len() >= 1, got, gone, cwd.isAbsolute(), env.os(), env.arch())
+
+    // 2. process: id, Command.outputBlocking with args and env
+    let pid = process.id()
+    var cmd = process.Command.new("/bin/sh")
+    cmd.arg("-c").arg("printf 'out=%s' \"$VSC_CHILD_VAR\"; printf 'err=ok' >&2")
+    cmd.env("VSC_CHILD_VAR", "42")
+    let out = cmd.outputBlocking().unwrap()
+    let outStr = fromUtf8(out.stdout.asSlice()).unwrap()
+    let errStr = fromUtf8(out.stderr.asSlice()).unwrap()
+    println("proc: pid_ok={} ok={} code={:?} out={} err={}",
+        pid > 0, out.status.success(), out.status.code(), outStr, errStr)
+
+    var failCmd = process.Command.new("/bin/sh")
+    failCmd.arg("-c").arg("exit 7")
+    let st = failCmd.statusBlocking().unwrap()
+    println("proc_fail: ok={} code={:?}", st.success(), st.code())
+
+    // 3. time: Instant, sleepBlocking, Timestamp
+    let t0 = Instant.now()
+    sleepBlocking(Duration.fromMillis(15))
+    let dt = t0.elapsed()
+    let wall = Timestamp.now()
+    println("time: slept_ok={} wall_ok={}", dt.asMillis() >= 10, wall.asSecs() > 1700000000)
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_env_process_and_time");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(
+        stdout,
+        "\
+env: argc_ok=true got=hello_vertex gone=true cwd_abs=true os=macos arch=aarch64
+proc: pid_ok=true ok=true code=Some(0) out=out=42 err=err=ok
+proc_fail: ok=false code=Some(7)
+time: slept_ok=true wall_ok=true
+"
+    );
+}
+
+#[test]
+fn std_threads_sync_and_channel() {
+    let src = r#"
+package main
+
+import { Mutex, RwLock, Once } from "sync"
+import { Rc } from "rc"
+import "thread"
+import "channel"
+
+func main() {
+    // 1. README 4-thread Arc<Mutex<int64>> counter example
+    let counter = Arc.new(Mutex.new(0 as int64))
+    var handles: Vec<thread.JoinHandle<int64>> = vec[]
+    var t: int64 = 0
+    while t < 4 {
+        let c = counter.clone()
+        let tid = t
+        handles.push(thread.spawn(func() -> int64 {
+            var i: int64 = 0
+            while i < 1000 {
+                *c.lock() += 1
+                i += 1
+            }
+            tid * 10
+        }))
+        t += 1
+    }
+    var tidSum: int64 = 0
+    for h in handles {
+        tidSum += h.join().unwrap()
+    }
+    println("mutex: count={} tidSum={} strong={}", *counter.lock(), tidSum, Arc.strongCount(&counter))
+
+    // 2. RwLock + Once
+    let rw = Arc.new(RwLock.new(10 as int32))
+    let r1 = *rw.read()
+    *rw.write() = 99
+    let r2 = *rw.read()
+
+    let once = Arc.new(Once.new())
+    let hits = Arc.new(Mutex.new(0 as int32))
+    var oh: Vec<thread.JoinHandle<()>> = vec[]
+    var k: int32 = 0
+    while k < 4 {
+        let o = once.clone()
+        let h = hits.clone()
+        oh.push(thread.spawn(func() {
+            o.callOnce(func() {
+                *h.lock() += 1
+            })
+        }))
+        k += 1
+    }
+    for j in oh {
+        j.join().unwrap()
+    }
+    println("rw_once: r1={} r2={} hits={} done={}", r1, r2, *hits.lock(), once.isCompleted())
+
+    // 3. MPMC channel (bounded + multi-producer)
+    let (tx, rx) = channel.bounded<int32>(4)
+    let tx2 = tx.clone()
+    let p1 = thread.spawn(func() {
+        var i: int32 = 1
+        while i <= 5 {
+            tx.sendBlocking(i).unwrap()
+            i += 1
+        }
+    })
+    let p2 = thread.spawn(func() {
+        var i: int32 = 10
+        while i <= 50 {
+            tx2.sendBlocking(i).unwrap()
+            i += 10
+        }
+    })
+    var chSum: int32 = 0
+    var chCount: int32 = 0
+    for v in rx {
+        chSum += v
+        chCount += 1
+    }
+    p1.join().unwrap()
+    p2.join().unwrap()
+    println("channel: count={} sum={}", chCount, chSum)
+
+    // 4. Rc + availableParallelism
+    let r = Rc.new(77 as int32)
+    let rClone = r.clone()
+    let rcCount = Rc.strongCount(&r)
+    drop(rClone)
+    println("rc_par: val={} c2={} c1={} cores_ok={}", *r, rcCount, Rc.strongCount(&r), thread.availableParallelism() >= 1)
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_threads_sync_and_channel");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(
+        stdout,
+        "\
+mutex: count=4000 tidSum=60 strong=1
+rw_once: r1=10 r2=99 hits=1 done=true
+channel: count=10 sum=165
+rc_par: val=77 c2=2 c1=1 cores_ok=true
+"
+    );
+}
+
+#[test]
+fn std_async_task_runtime() {
+    let src = r#"
+package main
+
+import "task"
+import "time"
+import "fs"
+import { Duration, Instant } from "time"
+
+async func computeSquare(n: int64) -> int64 {
+    task.yieldNow().await
+    time.sleep(Duration.fromMillis(10)).await
+    n * n
+}
+
+async func main() {
+    // 1. Zero-boilerplate async main using std/task @lang("blockOn")
+    let t0 = Instant.now()
+    let h1 = task.spawn(computeSquare(6))
+    let h2 = task.spawn(computeSquare(7))
+    let (a, b) = task.join(h1, h2).await
+    let elapsed = t0.elapsed()
+
+    // 2. spawnBlocking
+    let blk = task.spawnBlocking(func() -> int64 { 100 + 23 }).await
+
+    // 3. Async fs.writeText & fs.readText
+    let p = "/tmp/vsc_std_async_fs_test.txt"
+    fs.writeText(p, "hello async vertex").await.unwrap()
+    let content = fs.readText(p).await.unwrap()
+    fs.removeFileBlocking(p).unwrap()
+
+    println("async: a={} b={} sum={} blk={} slept_ok={} content={}",
+        a, b, a + b, blk, elapsed.asMillis() >= 8, content)
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_async_task_runtime");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(
+        stdout,
+        "async: a=36 b=49 sum=85 blk=123 slept_ok=true content=hello async vertex\n"
+    );
+}
+
+#[test]
+fn std_task_executor_timer_and_async_channel() {
+    let src = r#"
+package main
+
+import "task"
+import "time"
+import "channel"
+import { Duration, Instant } from "time"
+import { AtomicUint, Ordering } from "sync/atomic"
+
+static DONE: AtomicUint = AtomicUint.new(0)
+
+async func nap(ms: uint64) -> uint64 {
+    time.sleep(Duration.fromMillis(ms)).await
+    let _ = DONE.fetchAdd(1, Ordering.Relaxed)
+    ms
+}
+
+async func producer(tx: channel.Sender<int32>) {
+    var i: int32 = 1
+    while i <= 20 {
+        tx.send(i).await.unwrap()
+        i += 1
+    }
+}
+
+async func main() {
+    // 1. Thousands of sleeping tasks share the worker pool and one timer
+    //    thread, so they all finish in about one sleep.
+    let start = Instant.now()
+    var hs: Vec<task.TaskHandle<uint64>> = vec[]
+    var i = 0
+    while i < 2000 {
+        hs.push(task.spawn(nap(50)))
+        i += 1
+    }
+    var total: uint64 = 0
+    for h in hs {
+        total += h.await
+    }
+    println("spawn: done={} total={} together={}",
+        DONE.load(Ordering.Relaxed), total, start.elapsed().asMillis() < 1000)
+
+    // 2. Async bounded channel: a producer task waits while it's full.
+    let (tx, rx) = channel.bounded<int32>(2)
+    let p = task.spawn(producer(tx))
+    var sum: int32 = 0
+    loop {
+        match rx.recv().await {
+            Ok(v) => sum += v
+            Err(_) => break
+        }
+    }
+    p.await
+    println("channel: sum={}", sum)
+
+    // 3. Timeouts; a timed-out future is dropped and never finishes.
+    let fast = task.timeout(Duration.fromMillis(500), nap(1)).await
+    let slow = task.timeout(Duration.fromMillis(5), nap(10000)).await
+    time.sleep(Duration.fromMillis(20)).await
+    println("timeout: fast={:?} slow={} done={}", fast, slow.isErr(), DONE.load(Ordering.Relaxed))
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_task_executor_timer_and_async_channel");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(
+        stdout,
+        "spawn: done=2000 total=100000 together=true\nchannel: sum=210\ntimeout: fast=Ok(1) slow=true done=2001\n"
+    );
+}
+
+#[test]
+fn std_block_on_inside_the_runtime_panics() {
+    let src = r#"
+package main
+
+import "task"
+
+async func inner() -> int32 { 1 }
+
+async func nested() {
+    let _ = task.blockOn(inner())
+}
+
+async func main() {
+    task.spawn(nested()).await
+}
+"#;
+    let (code, _stdout, stderr, _) = compile_and_run_binary(src, "std_block_on_inside_the_runtime_panics");
+    assert_eq!(code, 101, "stderr:\n{stderr}");
+    assert!(
+        stderr.contains("`task.blockOn` can't run inside the task runtime; use `.await` instead"),
+        "stderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn std_thread_handles_scope_barrier_and_lazy() {
+    let src = r#"
+package main
+
+import { Barrier, Lazy, Mutex } from "sync"
+import { AtomicBool, AtomicUint, Ordering } from "sync/atomic"
+import "thread"
+
+static CALLS: AtomicUint = AtomicUint.new(0)
+
+func buildTable() -> Vec<uint32> {
+    let _ = CALLS.fetchAdd(1, Ordering.Relaxed)
+    vec[1, 2, 3]
+}
+
+static TABLE: Lazy<Vec<uint32>, func() -> Vec<uint32>> = Lazy.new(buildTable)
+
+func depth(n: uint64) -> uint64 {
+    if n == 0 { 0 } else { 1 + depth(n - 1) }
+}
+
+func main() {
+    // 1. Names and IDs.
+    let me = thread.current()
+    println("main: {:?} {:?}", me.name(), me.id())
+    let named = thread.Builder.new().name("worker-1".toString()).spawn(func() -> String {
+        let t = thread.current()
+        format("{}:{:?}", t.name().unwrapOr("?"), t.id())
+    }).unwrap()
+    println("named: {}", named.join().unwrap())
+    let unnamed = thread.spawn(func() -> bool { thread.current().name().isNone() })
+    let other = unnamed.thread().id() != me.id()
+    println("unnamed: {} {}", unnamed.join().unwrap(), other)
+
+    // 2. Scoped threads borrow locals.
+    let words = ["a", "bb", "ccc"]
+    var total = 0
+    var longest = 0
+    thread.scope(func(s) {
+        s.spawn(func() { total = words.iter().map(func(w) { w.len() }).sum() })
+        s.spawn(func() { longest = words[2].len() })
+    })
+    let r = thread.scope(func(s) {
+        let a = s.spawn(func() -> uint { words.len() * 10 })
+        let b = s.spawn(func() -> uint { words[0].len() })
+        a.join().unwrap() + b.join().unwrap()
+    })
+    println("scope: {} {} {}", total, longest, r)
+
+    // 3. park / unpark.
+    let flag = Arc.new(AtomicBool.new(false))
+    let f2 = flag.clone()
+    let main = thread.current()
+    let p = thread.spawn(func() {
+        f2.store(true, Ordering.Release)
+        main.unpark()
+    })
+    while !flag.load(Ordering.Acquire) {
+        thread.park()
+    }
+    p.join().unwrap()
+    println("park: {}", flag.load(Ordering.Acquire))
+
+    // 4. A bigger stack.
+    let big = thread.Builder.new().stackSize(32 * 1024 * 1024).spawn(func() -> uint64 { depth(100000) }).unwrap()
+    println("stack: {}", big.join().unwrap())
+
+    // 5. Barrier: one leader, everyone arrived first.
+    let barrier = Arc.new(Barrier.new(4))
+    let order = Arc.new(Mutex.new(Vec.new()))
+    var hs: Vec<thread.JoinHandle<bool>> = vec[]
+    var i = 0
+    while i < 4 {
+        let b = barrier.clone()
+        let o = order.clone()
+        let id = i
+        hs.push(thread.spawn(func() -> bool {
+            o.lock().push(id)
+            let r = b.wait()
+            let seen = o.lock().len()
+            r.isLeader() && seen == 4
+        }))
+        i += 1
+    }
+    var leaders = 0
+    for h in hs {
+        if h.join().unwrap() { leaders += 1 }
+    }
+    println("barrier: {} {}", leaders, order.lock().len())
+
+    // 6. Lazy in a static, forced from many threads, built once.
+    var ts: Vec<thread.JoinHandle<uint>> = vec[]
+    var k = 0
+    while k < 8 {
+        ts.push(thread.spawn(func() -> uint { TABLE.len() }))
+        k += 1
+    }
+    var sum: uint = 0
+    for t in ts { sum += t.join().unwrap() }
+    println("lazy: {} {} {:?}", sum, CALLS.load(Ordering.Relaxed), *TABLE)
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_thread_handles_scope_barrier_and_lazy");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(
+        stdout,
+        "main: Some(\"main\") ThreadId(1)\n\
+         named: worker-1:ThreadId(2)\n\
+         unnamed: true true\n\
+         scope: 6 3 31\n\
+         park: true\n\
+         stack: 100000\n\
+         barrier: 1 4\n\
+         lazy: 24 1 [1, 2, 3]\n"
+    );
+}
+
+#[test]
+fn std_panic_names_the_thread() {
+    let src = r#"
+package main
+
+import "thread"
+
+func main() {
+    let h = thread.Builder.new().name("loader".toString()).spawn(func() {
+        let v: Option<int32> = None
+        let _ = v.unwrap()
+    }).unwrap()
+    let _ = h.join()
+}
+"#;
+    let (code, _stdout, stderr, _) = compile_and_run_binary(src, "std_panic_names_the_thread");
+    assert_eq!(code, 101, "stderr:\n{stderr}");
+    assert!(stderr.starts_with("thread 'loader' panicked at "), "stderr:\n{stderr}");
+    assert!(stderr.contains("called `Option.unwrap()` on a `None` value"), "stderr:\n{stderr}");
+}
+
+#[test]
+fn std_task_scope_spawn_local_and_blocking_pool() {
+    let src = r#"
+package main
+
+import "task"
+import "thread"
+import "time"
+import { Duration, Instant } from "time"
+import { Rc } from "rc"
+import { Cell } from "cell"
+
+struct Noisy { name: &static string }
+implement Drop for Noisy {
+    func drop(&mut self) { println("dropped {}", self.name) }
+}
+
+async func fetch(words: &[&static string], i: uint, ms: uint64) -> Result<uint, String> {
+    time.sleep(Duration.fromMillis(ms)).await
+    Ok(words[i].len())
+}
+
+async func failAfter(ms: uint64) -> Result<uint, String> {
+    time.sleep(Duration.fromMillis(ms)).await
+    Err("boom".toString())
+}
+
+async func slow(ms: uint64) -> Result<uint, String> {
+    let _n = Noisy { name: "slow child" }
+    time.sleep(Duration.fromMillis(ms)).await
+    println("slow child finished")
+    Ok(0)
+}
+
+async func main() {
+    let start = Instant.now()
+
+    // 1. task.scope: borrowing children, results in the returned shape.
+    let words = ["alpha", "be", "gamma"]
+    let pair = task.scope(func(s) {
+        let x = s.spawn(fetch(&words, 0, 30))
+        let y = s.spawn(fetch(&words, 1, 10))
+        (x, y)
+    }).await
+    println("pair: {:?}", pair)
+    let all = task.scope(func(s) {
+        var hs = Vec.new()
+        var i: uint = 0
+        while i < 3 {
+            hs.push(s.spawn(fetch(&words, i, 5)))
+            i += 1
+        }
+        hs
+    }).await
+    println("vec: {:?}", all)
+
+    // 2. The first failure cancels the rest.
+    let failed = task.scope(func(s) {
+        s.spawn(slow(5000))
+        s.spawn(failAfter(10))
+    }).await
+    println("failed: {:?}", failed)
+
+    // 3. spawnLocal takes futures that aren't Send.
+    let shared = Rc.new(Cell.new(0))
+    let a = shared.clone()
+    let h1 = task.spawnLocal(async {
+        time.sleep(Duration.fromMillis(10)).await
+        a.set(a.get() + 1)
+        10
+    })
+    let b = shared.clone()
+    let h2 = task.spawnLocal(async {
+        b.set(b.get() + 2)
+        task.yieldNow().await
+        b.set(b.get() + 4)
+        20
+    })
+    println("local: {}", h1.await + h2.await + shared.get())
+
+    // 4. spawnBlocking runs on a pool of named threads, in parallel.
+    var hs: Vec<task.TaskHandle<uint64>> = vec[]
+    var i: uint64 = 0
+    while i < 20 {
+        let n = i
+        hs.push(task.spawnBlocking(func() -> uint64 {
+            thread.sleep(Duration.fromMillis(20))
+            n * 2
+        }))
+        i += 1
+    }
+    var sum: uint64 = 0
+    for h in hs {
+        sum += h.await
+    }
+    let name = task.spawnBlocking(func() -> String {
+        thread.current().name().unwrapOr("?").toString()
+    }).await
+    println("blocking: {} {}", sum, name)
+    println("fast: {}", start.elapsed().asMillis() < 2000)
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_task_scope_spawn_local_and_blocking_pool");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(
+        stdout,
+        "pair: Ok((5, 2))\n\
+         vec: Ok([5, 2, 5])\n\
+         dropped slow child\n\
+         failed: Err(\"boom\")\n\
+         local: 37\n\
+         blocking: 380 task-blocking\n\
+         fast: true\n"
+    );
+}
+
+/// A `break` or `continue` drops the locals of the scopes it leaves, at the
+/// jump, in reverse order, as in Rust; a moved-out local isn't dropped again.
+#[test]
+fn drops_locals_on_break_and_continue() {
+    let src = r#"
+package main
+
+struct G { n: int32 }
+
+implement Drop for G {
+    func drop(&mut self) { println("drop G{}", self.n) }
+}
+
+func consume(g: G) { println("consume G{}", g.n) }
+
+func main() {
+    var i = 0
+    while i < 3 {
+        let g = G { n: i }
+        i += 1
+        if i == 2 {
+            continue
+        }
+        println("body {}", i)
+    }
+    println("--")
+    var j = 0
+    outer: loop {
+        let a = G { n: 10 + j }
+        loop {
+            let b = G { n: 20 + j }
+            j += 1
+            if j == 2 {
+                break outer
+            }
+            break
+        }
+        println("outer tail {}", j)
+    }
+    println("--")
+    loop {
+        let c = G { n: 30 }
+        consume(c)
+        break
+    }
+    println("--")
+    var k = 0
+    loop {
+        let v = {
+            let g = G { n: 50 + k }
+            if k >= 1 {
+                break
+            }
+            k
+        }
+        println("v={}", v)
+        k += 1
+    }
+    println("--")
+    let r = loop {
+        let d = G { n: 40 }
+        break d.n + 1
+    }
+    println("r={}", r)
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "drops_locals_on_break_and_continue");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(
+        stdout,
+        "body 1\ndrop G0\ndrop G1\nbody 3\ndrop G2\n--\n\
+         drop G20\nouter tail 1\ndrop G10\ndrop G21\ndrop G11\n--\n\
+         consume G30\ndrop G30\n--\n\
+         drop G50\nv=0\ndrop G51\n--\n\
+         drop G40\nr=41\n"
+    );
+}

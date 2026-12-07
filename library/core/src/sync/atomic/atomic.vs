@@ -2,7 +2,7 @@
 
 package atomic
 
-import { Copy } from "core/marker"
+import { Copy, Sync } from "core/marker"
 import { Clone } from "core/clone"
 import { Default } from "core/default"
 import { Result } from "core/result"
@@ -347,3 +347,10 @@ implement AtomicUint {
 implement Default for AtomicUint {
     func default() -> AtomicUint { AtomicUint.new(0) }
 }
+
+unsafe implement Sync for AtomicBool {}
+unsafe implement Sync for AtomicInt32 {}
+unsafe implement Sync for AtomicInt64 {}
+unsafe implement Sync for AtomicUint32 {}
+unsafe implement Sync for AtomicUint64 {}
+unsafe implement Sync for AtomicUint {}
