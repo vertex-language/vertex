@@ -1867,6 +1867,33 @@ for r in streams.iterMut() {
 This holds for any trait: an `async func` without type parameters doesn't
 stop a trait being `dyn`.
 
+### Pipes and copying both ways
+
+`io.pipe(n)` is a one-way in-memory stream (tokio's `simplex`, Go's
+`io.Pipe`): a `PipeReader` and a `PipeWriter` with up to `n` bytes waiting
+between them. `io.duplex(n)` is a connected pair of `DuplexStream`s, each
+reading what the other writes, which stands in for a socket in tests.
+Closing the writing side ends the other side's reads; dropping the reader
+makes writes fail with `BrokenPipe`.
+
+`io.copyBidirectional(&a, &b)` copies both ways at once until both streams
+end, closing each writer when its source ends, and returns the byte counts:
+
+```rust
+// Rust (tokio)
+let (up, down) = tokio::io::copy_bidirectional(&mut client, &mut upstream).await?;
+```
+
+```vertex
+// Vertex
+let (up, down) = io.copyBidirectional(&client, &upstream).await?
+```
+
+It takes shared references where tokio takes `&mut`: Vertex's async
+traits have no `poll_read`/`poll_write` to interleave on one `&mut`, so it
+needs a reader and a writer for each stream at once. `&TcpStream` and
+`&DuplexStream` are both.
+
 ### Bytes and ByteBuffer
 
 The `bytes` package has the `bytes` crate's two buffers. `Bytes` is an

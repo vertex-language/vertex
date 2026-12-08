@@ -2837,6 +2837,78 @@ func main() {
 }
 
 #[test]
+fn std_io_pipe_duplex_and_copy_bidirectional() {
+    let src = r#"package main
+
+import { Reader, Writer, ErrorKind, Error as IoError } from "io"
+import { TcpListener, TcpStream } from "net"
+import "io"
+import "task"
+
+async func main() -> Result<(), IoError> {
+    // A small pipe: the writer waits for the reader.
+    var (r, w) = io.pipe(4)
+    let writer = task.spawn(async {
+        w.writeAll("hello through a pipe".asBytes()).await.unwrap()
+        w.close().await.unwrap()
+    })
+    var got = String.new()
+    r.readText(&mut got).await?
+    writer.await
+    println("{got}")
+
+    // Reader dropped: writes fail.
+    let (r2, w2) = io.pipe(8)
+    drop(r2)
+    var w2 = w2
+    println("{:?}", w2.write("x".asBytes()).await.unwrapErr().kind())
+
+    // Duplex: each end reads what the other writes.
+    var (client, server) = io.duplex(16)
+    let srv = task.spawn(async {
+        var buf: [uint8; 5] = [0; 5]
+        server.readExact(&mut buf).await.unwrap()
+        server.writeAll("pong:".asBytes()).await.unwrap()
+        server.writeAll(&buf).await.unwrap()
+    })
+    client.writeAll("ping!".asBytes()).await?
+    var reply = String.new()
+    client.readText(&mut reply).await?   // ends when the server's end drops
+    srv.await
+    println("{reply}")
+
+    // copyBidirectional: a proxy between a duplex end and a TCP connection.
+    let listener = TcpListener.bind("127.0.0.1:0").await?
+    let addr = listener.localAddress()?
+    let echo = task.spawn(async {
+        var (s, _) = listener.accept().await.unwrap()
+        var buf: Vec<uint8> = Vec.new()
+        s.readToEnd(&mut buf).await.unwrap()
+        buf.reverse()
+        s.writeAll(&buf).await.unwrap()
+        s.close().await.unwrap()
+    })
+    let upstream = TcpStream.connect(addr).await?
+    var (user, proxySide) = io.duplex(8)
+    let proxy = task.spawn(async {
+        io.copyBidirectional(&proxySide, &upstream).await.unwrap()
+    })
+    user.writeAll("abcdefghijklmnopqrstuvwxyz".asBytes()).await?
+    user.close().await?
+    var back = String.new()
+    user.readText(&mut back).await?
+    let (up, down) = proxy.await
+    echo.await
+    println("{back} {up} {down}")
+    Ok(())
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_io_pipe_duplex_and_copy_bidirectional");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(stdout, "hello through a pipe\nBrokenPipe\npong:ping!\nzyxwvutsrqponmlkjihgfedcba 26 26\n");
+}
+
+#[test]
 fn closures_through_fnmut_variant_methods_and_duration_debug() {
     let src = r#"package main
 
