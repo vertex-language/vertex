@@ -14,7 +14,8 @@ and Android. This repository also holds Vertex's core, alloc and standard librar
 ### What's inside
 
 1. [**Compiler**](compiler): the `vsc` driver and every stage from parsing to code generation
-1. [**Standard libraries**](library): `core`, `alloc` (`Box`, `Vec`, `string`, `Weak`) and `std` (`io`, `alloc`, `panicking`)
+1. [**Package tool**](src/tools/vertex): the `vertex` command (`new`, `build`, `run`, `test`, `add`, `update`)
+1. [**Standard libraries**](library): `core`, `alloc` and `std` (`io`, `fs`, `bytes`, `net`, `task`, `thread`, `sync`, `channel`, `time`, `collections`, …)
 1. [**Build tool**](src/bootstrap): `./x`, which builds, tests and formats the workspace
 1. [**Tests**](tests): diagnostics checked stage by stage, and programs checked against Rust
 1. [**Reference**](src/doc/reference): the usage guide and the grammar
@@ -34,8 +35,8 @@ git clone https://github.com/vertex-language/obsidian
 cd vertex && ./x build
 ```
 
-`rustup` picks the right Rust toolchain for you, and the compiler is written to
-`target/debug/vsc`.
+`rustup` picks the right Rust toolchain for you. The build writes `vertex`
+(`target/debug/vertex`) and the compiler `vsc` (`target/debug/vsc`).
 
 ### Run your first program
 
@@ -43,11 +44,18 @@ Create a file called `hello.vs`:
 
 <img src="docs/assets/snippets/hello.png" alt="hello.vs: package main, with a main function that prints Hello, Vertex!" width="100%">
 
-Then compile and run it:
+Then run it with `vertex`:
 
 ```bash
-vsc hello.vs -o hello
-./hello
+vertex run hello.vs
+```
+
+Or create a package with a `vs.mod` manifest:
+
+```bash
+vertex new hello
+cd hello
+vertex run
 ```
 
 ## Learn the language
@@ -178,7 +186,7 @@ geo/
 <img src="docs/assets/snippets/package-main.png" alt="main.vs: imports ./shape and prints shape.hypot(3.0, 4.0), which is 5" width="100%">
 
 ```bash
-vsc main.vs -o geo
+vertex run
 ```
 
 Names are private to their package unless you mark them `package` (visible to
@@ -188,13 +196,15 @@ An import path says who owns what it names: a bare name (`"fs"`, `"http"`) is
 the Vertex project's, `"@acme/web"` is a community package under its owner's
 scope, and `"./shape"` or `"../shared"` is one of your own folders.
 
-### Build a library
+### Manage dependencies
 
-Build a library once, then link it into every program that uses it:
+Add path or git dependencies to `vs.mod` (locked with SHA-256 checksums in `vs.sum`):
 
 ```bash
-vsc shape/shape.vs --crate-type=lib --crate-name=shape -o libshape.rlib
-vsc main.vs --extern shape=libshape.rlib -o geo
+vertex add sample --git https://github.com/vertex-language/sample --tag v0.1.0
+vertex add "@acme/log" --path ../log
+vertex build --release
+vertex update
 ```
 
 ## Call C code
@@ -207,17 +217,21 @@ scope. Raw pointers and calls the compiler can't check go inside
 
 ## Write tests
 
-Mark a function with `@test` to make it a test. `--test` builds every test into
-a program that runs them all.
+Mark a function with `@test` to make it a test (sync or `async`). `vertex test`
+builds every test into a runner and runs them all (or filter by name):
 
 <img src="docs/assets/snippets/tests.png" alt="A double function and a doublesNegatives test using assertEq" width="100%">
 
 ```bash
-vsc math.vs --test -o math-tests
-./math-tests
+vertex test
+vertex test doubles
 ```
 
 ## Command-line options
+
+Use `vertex` for day-to-day development (`new`, `init`, `build`, `run`, `test`,
+`add`, `remove`, `update`, `clean`). Build systems and debugging tools can call
+`vsc` directly:
 
 | | |
 | :--- | :--- |

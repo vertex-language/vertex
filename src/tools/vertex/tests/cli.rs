@@ -1,0 +1,311 @@
+//! End-to-end tests for the `vertex` CLI: scaffolding, building, running,
+//! `@test` harness (sync + async + integration), transitive path deps,
+//! scoped self-imports, git lockfiles, checksum verification, and `update`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn temp_dir(label: &str) -> PathBuf {
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("vertex_cli_{label}_{}_{n}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn vertex_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_vertex"))
+}
+
+fn vsc_bin() -> PathBuf {
+    let v = vertex_bin();
+    let name = if cfg!(windows) { "vsc.exe" } else { "vsc" };
+    v.with_file_name(name)
+}
+
+fn run_vertex(cwd: &Path, home: &Path, args: &[&str]) -> Output {
+    Command::new(vertex_bin())
+        .args(args)
+        .current_dir(cwd)
+        .env("VERTEX_HOME", home)
+        .env("VSC", vsc_bin())
+        .output()
+        .expect("failed to launch vertex binary")
+}
+
+fn run_git(cwd: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_AUTHOR_NAME", "vertex-test")
+        .env("GIT_AUTHOR_EMAIL", "test@vertex.invalid")
+        .env("GIT_COMMITTER_NAME", "vertex-test")
+        .env("GIT_COMMITTER_EMAIL", "test@vertex.invalid")
+        .output()
+        .expect("failed to launch git");
+    assert!(
+        out.status.success(),
+        "git {:?} failed:\nstdout: {}\nstderr: {}",
+        args,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+}
+
+#[test]
+fn new_run_build_test_clean_and_standalone_file() {
+    let root = temp_dir("basic");
+    let home = root.join("home");
+
+    // 1. `vertex new hello` + `vertex run` + `vertex build --release` + `vertex clean`
+    let out = run_vertex(&root, &home, &["new", "hello"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let app = root.join("hello");
+    assert!(app.join("vs.mod").is_file());
+    assert!(app.join("src/main.vs").is_file());
+
+    let out = run_vertex(&app, &home, &["run"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "hello, vertex\n");
+
+    let out = run_vertex(&app, &home, &["build", "--release"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(app.join("target/release/hello").is_file());
+
+    let out = run_vertex(&app, &home, &["clean"]);
+    assert!(out.status.success());
+    assert!(!app.join("target").exists());
+
+    // 2. `vertex new mathlib --lib` + `vertex test` (with and without filter)
+    let out = run_vertex(&root, &home, &["new", "mathlib", "--lib"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let lib = root.join("mathlib");
+
+    let out = run_vertex(&lib, &home, &["test"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("running 1 test"), "stdout:\n{stdout}");
+    assert!(stdout.contains("test addsNumbers ... ok"), "stdout:\n{stdout}");
+    assert!(stdout.contains("1 passed; 0 failed; 0 filtered out"), "stdout:\n{stdout}");
+
+    let out = run_vertex(&lib, &home, &["test", "nomatch"]);
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("0 passed; 0 failed; 1 filtered out"), "stdout:\n{stdout}");
+
+    // 3. Standalone `vertex run script.vs -- arg1 arg2` (no vs.mod)
+    let script = root.join("script.vs");
+    fs::write(
+        &script,
+        "package main\nimport \"env\"\nfunc main() {\n    let a = env.args()\n    println(\"{} {}\", a[1], a[2])\n}\n",
+    )
+    .unwrap();
+    let out = run_vertex(&root, &home, &["run", "script.vs", "--", "alpha", "beta"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "alpha beta\n");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn transitive_scoped_path_deps_async_tests_and_remove() {
+    let root = temp_dir("transitive");
+    let home = root.join("home");
+
+    // `@acme/core` library
+    let core_dir = root.join("core");
+    fs::create_dir_all(core_dir.join("src")).unwrap();
+    fs::write(
+        core_dir.join("vs.mod"),
+        "[package]\nname = \"@acme/core\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        core_dir.join("src/lib.vs"),
+        "package core\npublic func prefix() -> &static string { \"core\" }\n",
+    )
+    .unwrap();
+
+    // `@acme/web` depends on `@acme/core`, has a child package `router`,
+    // imports itself by its scoped name, and has sync + async + integration tests.
+    let web_dir = root.join("web");
+    fs::create_dir_all(web_dir.join("src/router")).unwrap();
+    fs::create_dir_all(web_dir.join("tests")).unwrap();
+    fs::write(
+        web_dir.join("vs.mod"),
+        "[package]\nname = \"@acme/web\"\nversion = \"0.2.0\"\n\n[dependencies]\n\"@acme/core\" = { path = \"../core\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        web_dir.join("src/router/router.vs"),
+        "package router\npublic func route() -> &static string { \"/home\" }\n\n@test\nfunc routerUnit() { assertEq(route(), \"/home\") }\n",
+    )
+    .unwrap();
+    fs::write(
+        web_dir.join("src/lib.vs"),
+        "package web\n\
+         import { prefix } from \"@acme/core\"\n\
+         import { route } from \"@acme/web/router\"\n\
+         import \"task\"\n\n\
+         public func describe() -> string {\n\
+             format(\"{}:{}\", prefix(), route())\n\
+         }\n\n\
+         @test\n\
+         async func asyncDescribe() {\n\
+             let s = task.spawn(async { describe() }).await\n\
+             assertEq(s.asStr(), \"core:/home\")\n\
+         }\n",
+    )
+    .unwrap();
+    fs::write(
+        web_dir.join("tests/it.vs"),
+        "package it\n\
+         import { describe } from \"@acme/web\"\n\n\
+         @test\n\
+         func integrationWorks() {\n\
+             assertEq(describe().asStr(), \"core:/home\")\n\
+         }\n",
+    )
+    .unwrap();
+
+    // Run `@acme/web`'s unit + async + child-package + integration tests.
+    let out = run_vertex(&web_dir, &home, &["test"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("test asyncDescribe ... ok"), "stdout:\n{stdout}");
+    assert!(stdout.contains("test router.routerUnit ... ok"), "stdout:\n{stdout}");
+    assert!(stdout.contains("test integrationWorks ... ok"), "stdout:\n{stdout}");
+
+    // `app` adds `@acme/web` via `vertex add`, which pulls `@acme/core` transitively.
+    let app_dir = root.join("app");
+    fs::create_dir_all(&app_dir).unwrap();
+    let out = run_vertex(&app_dir, &home, &["init", "--name", "app"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+
+    let out = run_vertex(&app_dir, &home, &["add", "@acme/web", "--path", "../web"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(app_dir.join("vs.sum").is_file());
+
+    fs::write(
+        app_dir.join("src/main.vs"),
+        "package main\nimport { describe } from \"@acme/web\"\nfunc main() { println(\"{}\", describe()) }\n",
+    )
+    .unwrap();
+    let out = run_vertex(&app_dir, &home, &["run"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "core:/home\n");
+
+    let out = run_vertex(&app_dir, &home, &["remove", "@acme/web"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let mod_text = fs::read_to_string(app_dir.join("vs.mod")).unwrap();
+    assert!(!mod_text.contains("@acme/web"));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn git_dependency_tag_lock_checksum_and_update() {
+    let root = temp_dir("gitdep");
+    let home = root.join("home");
+
+    // Create a local git repo `greeter` with two commits and a tag.
+    let repo = root.join("greeter-repo");
+    fs::create_dir_all(repo.join("src")).unwrap();
+    run_git(&repo, &["init", "-b", "main"]);
+    fs::write(
+        repo.join("vs.mod"),
+        "[package]\nname = \"greeter\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("src/lib.vs"),
+        "package greeter\npublic func greeting() -> &static string { \"hello v1\" }\n",
+    )
+    .unwrap();
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "v1"]);
+    run_git(&repo, &["tag", "v0.1.0"]);
+
+    fs::write(
+        repo.join("src/lib.vs"),
+        "package greeter\npublic func greeting() -> &static string { \"hello v2\" }\n",
+    )
+    .unwrap();
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "v2"]);
+
+    let repo_url = format!("file://{}", repo.display());
+
+    let app = root.join("consumer");
+    fs::create_dir_all(&app).unwrap();
+    let out = run_vertex(&app, &home, &["init", "--name", "consumer"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+
+    // 1. Add pinned to tag v0.1.0 -> gets "hello v1"
+    let out = run_vertex(
+        &app,
+        &home,
+        &["add", "greeter", "--git", &repo_url, "--tag", "v0.1.0"],
+    );
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    fs::write(
+        app.join("src/main.vs"),
+        "package main\nimport { greeting } from \"greeter\"\nfunc main() { println(\"{}\", greeting()) }\n",
+    )
+    .unwrap();
+    let out = run_vertex(&app, &home, &["run"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "hello v1\n");
+
+    // 2. Corrupting checksum in vs.sum is rejected on build.
+    let sum_path = app.join("vs.sum");
+    let orig_sum = fs::read_to_string(&sum_path).unwrap();
+    let bad_sum = orig_sum.replace("sha256:", "sha256:deadbeef");
+    fs::write(&sum_path, bad_sum).unwrap();
+    let out = run_vertex(&app, &home, &["build"]);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("checksum mismatch"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr),
+    );
+    fs::write(&sum_path, orig_sum).unwrap();
+
+    // 3. Switch to `--branch main`: locks at v2, stays at v2 after v3 is pushed,
+    // then `vertex update greeter` moves the lock forward to v3.
+    let out = run_vertex(
+        &app,
+        &home,
+        &["add", "greeter", "--git", &repo_url, "--branch", "main"],
+    );
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let out = run_vertex(&app, &home, &["run"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "hello v2\n");
+
+    fs::write(
+        repo.join("src/lib.vs"),
+        "package greeter\npublic func greeting() -> &static string { \"hello v3\" }\n",
+    )
+    .unwrap();
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "v3"]);
+
+    // Still locked at v2 before update.
+    let out = run_vertex(&app, &home, &["run"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "hello v2\n");
+
+    // `vertex update greeter` fetches v3 and updates vs.sum.
+    let out = run_vertex(&app, &home, &["update", "greeter"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let out = run_vertex(&app, &home, &["run"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "hello v3\n");
+
+    let _ = fs::remove_dir_all(&root);
+}

@@ -76,7 +76,7 @@ fn load_children(psess: &ParseSess, dir: &Path, at_crate_root: bool) -> std::io:
     let mut children = Vec::new();
     for sub in subdirs(dir)? {
         let name = sub.file_name().unwrap().to_string_lossy().into_owned();
-        if name.starts_with('.') || name == "target" || (at_crate_root && name == "bin") {
+        if name.starts_with('.') || name == "target" || (at_crate_root && name == "bin") || sub.join("vs.mod").is_file() {
             continue;
         }
         if !contains_vertex(&sub) {
@@ -175,7 +175,11 @@ fn contains_vertex(dir: &Path) -> bool {
     entries.flatten().any(|e| {
         let p = e.path();
         if p.is_dir() {
-            !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) && contains_vertex(&p)
+            !p.file_name().is_some_and(|n| {
+                let s = n.to_string_lossy();
+                s.starts_with('.') || s == "target"
+            }) && !p.join("vs.mod").is_file()
+                && contains_vertex(&p)
         } else {
             p.extension().is_some_and(|e| e == "vs")
         }

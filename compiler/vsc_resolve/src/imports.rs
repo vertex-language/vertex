@@ -177,13 +177,24 @@ fn resolve_import(r: &mut Resolver<'_>, module: LocalDefId, file: usize, import:
             Some(start) => walk_children(r, start, segments, import),
             None => Res::Err,
         },
-        ImportPath::Scoped { key, segments } => match r.extern_crates.get(&Symbol::intern(key)) {
-            Some(&root) => walk_children(r, root, segments, import),
-            None => {
-                report_missing_package(r, key, import, false);
-                Res::Err
+        ImportPath::Scoped { key, segments } => {
+            let sym_key = Symbol::intern(key);
+            let root = r.extern_crates.get(&sym_key).copied().or_else(|| {
+                let mut own_root = module;
+                while let Some(parent) = r.modules[&own_root].parent {
+                    own_root = parent;
+                }
+                let own_name = if own_root == CRATE_DEF_ID { r.crate_name } else { r.modules[&own_root].name };
+                (own_name == sym_key).then_some(own_root)
+            });
+            match root {
+                Some(root) => walk_children(r, root, segments, import),
+                None => {
+                    report_missing_package(r, key, import, false);
+                    Res::Err
+                }
             }
-        },
+        }
         ImportPath::Bare { segments } => resolve_bare(r, module, segments, import),
     };
 

@@ -5,6 +5,7 @@ members = [
     "src/bootstrap",
     "src/tools/compiletest",
     "src/tools/tidy",
+    "src/tools/vertex",
 ]
 
 [workspace.package]

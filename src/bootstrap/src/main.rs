@@ -62,7 +62,7 @@ fn test(root: &Path, args: &[String]) -> bool {
     let only_ui = rest.first().is_some_and(|a| a.trim_end_matches('/') == "tests/ui");
     let filters: Vec<String> = rest.iter().skip(usize::from(only_ui)).map(|s| s.to_string()).collect();
 
-    if !cargo(root, &["build", "-q", "-p", "vsc", "-p", "compiletest"]) {
+    if !cargo(root, &["build", "-q", "-p", "vsc", "-p", "compiletest", "-p", "vertex"]) {
         return false;
     }
     if !only_ui && !(tidy(root) && cargo(root, &["test", "-q", "--workspace"])) {

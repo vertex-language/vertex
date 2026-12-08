@@ -11,6 +11,7 @@
 
 pub mod config;
 pub mod module;
+pub mod test_harness;
 
 use std::path::{Path, PathBuf};
 
@@ -19,6 +20,7 @@ use vsc_ast::node_id::{CRATE_NODE_ID, NodeId};
 use vsc_ast::{Crate, DUMMY_NODE_ID, Package};
 use vsc_session::ParseSess;
 use vsc_session::config::Cfg;
+use vsc_span::Symbol;
 
 /// What expansion needs to know about the compilation.
 pub struct ExpansionConfig<'a> {
@@ -72,6 +74,16 @@ pub fn expand_crate_with_externs(
         }
     }
     config::StripUnconfigured { psess, cfg: ecfg.cfg }.visit_crate(&mut krate);
+    for ext in &mut krate.extern_crates {
+        test_harness::strip_tests(ext);
+    }
+    if ecfg.cfg.contains(Symbol::intern("test"), None) {
+        if !no_std {
+            test_harness::inject(psess, &mut krate);
+        }
+    } else {
+        test_harness::strip_tests(&mut krate.root);
+    }
     vsc_builtin_macros::expand_builtins(psess, &mut krate);
     assign_node_ids(&mut krate);
     Ok(krate)

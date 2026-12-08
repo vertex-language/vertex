@@ -1,0 +1,255 @@
+//! Recursive dependency resolution (`path` and `git`) with `vs.sum`
+//! locking and SHA-256 verification.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use crate::git::{self, GitRef};
+use crate::lockfile::{self, LockedPackage, Lockfile};
+use crate::manifest::{self, DepSpec, Manifest};
+use crate::sha256;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateMode {
+    /// Reuse `vs.sum` locks whenever they still match `vs.mod`.
+    Locked,
+    /// Re-fetch all git dependencies and refresh `vs.sum`.
+    All,
+    /// Re-fetch only the named git dependency.
+    One(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct ResolvedDep {
+    pub name: String,
+    pub version: String,
+    pub dir: PathBuf,
+    pub lib_root: PathBuf,
+    pub source: String,
+    pub checksum: Option<String>,
+    pub link_libs: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ResolvedGraph {
+    pub deps: Vec<ResolvedDep>,
+    pub all_link_libs: Vec<String>,
+}
+
+pub fn resolve(
+    root_dir: &Path,
+    root_manifest: &Manifest,
+    lock_path: &Path,
+    mode: UpdateMode,
+) -> Result<ResolvedGraph, String> {
+    let existing_lock = match &mode {
+        UpdateMode::All => None,
+        UpdateMode::Locked | UpdateMode::One(_) => Lockfile::load(lock_path)?,
+    };
+
+    let mut resolved: BTreeMap<String, ResolvedDep> = BTreeMap::new();
+    let mut stack: Vec<String> = Vec::new();
+    if let Some(pkg) = &root_manifest.package {
+        stack.push(pkg.name.clone());
+    }
+
+    resolve_deps(
+        root_dir,
+        &root_manifest.dependencies,
+        existing_lock.as_ref(),
+        &mode,
+        &mut resolved,
+        &mut stack,
+    )?;
+
+    let mut all_link_libs = Vec::new();
+    let mut seen_libs = BTreeSet::new();
+    for lib in &root_manifest.link_libs {
+        if seen_libs.insert(lib.clone()) {
+            all_link_libs.push(lib.clone());
+        }
+    }
+    let mut deps = Vec::new();
+    let mut locked_pkgs = Vec::new();
+    for dep in resolved.into_values() {
+        for lib in &dep.link_libs {
+            if seen_libs.insert(lib.clone()) {
+                all_link_libs.push(lib.clone());
+            }
+        }
+        locked_pkgs.push(LockedPackage {
+            name: dep.name.clone(),
+            version: dep.version.clone(),
+            source: dep.source.clone(),
+            checksum: dep.checksum.clone(),
+        });
+        deps.push(dep);
+    }
+
+    let lockfile = Lockfile { packages: locked_pkgs };
+    if !lockfile.packages.is_empty() || lock_path.is_file() {
+        lockfile.save(lock_path)?;
+    }
+
+    Ok(ResolvedGraph { deps, all_link_libs })
+}
+
+fn resolve_deps(
+    base_dir: &Path,
+    deps: &BTreeMap<String, DepSpec>,
+    existing_lock: Option<&Lockfile>,
+    mode: &UpdateMode,
+    resolved: &mut BTreeMap<String, ResolvedDep>,
+    stack: &mut Vec<String>,
+) -> Result<(), String> {
+    for (name, spec) in deps {
+        if stack.contains(name) {
+            let chain = stack.join(" -> ");
+            return Err(format!("dependency cycle detected: {chain} -> {name}"));
+        }
+
+        let dep = fetch_one(name, spec, base_dir, existing_lock, mode)?;
+        if let Some(prev) = resolved.get(name) {
+            if prev.source != dep.source {
+                return Err(format!(
+                    "conflicting sources for dependency `{name}`:\n  {}\n  {}\n(phase 1 allows one version of each package per build)",
+                    prev.source, dep.source
+                ));
+            }
+            continue;
+        }
+
+        let sub_manifest_path = dep.dir.join("vs.mod");
+        let sub_manifest = if sub_manifest_path.is_file() {
+            Some(Manifest::load(&sub_manifest_path)?)
+        } else {
+            None
+        };
+
+        let mut dep = dep;
+        if let Some(m) = &sub_manifest {
+            if let Some(pkg) = &m.package {
+                dep.version = pkg.version.clone();
+            }
+            dep.link_libs = m.link_libs.clone();
+        }
+        let dep_dir = dep.dir.clone();
+        resolved.insert(name.clone(), dep);
+
+        if let Some(m) = &sub_manifest {
+            stack.push(name.clone());
+            resolve_deps(&dep_dir, &m.dependencies, existing_lock, mode, resolved, stack)?;
+            stack.pop();
+        }
+    }
+    Ok(())
+}
+
+fn fetch_one(
+    name: &str,
+    spec: &DepSpec,
+    base_dir: &Path,
+    existing_lock: Option<&Lockfile>,
+    mode: &UpdateMode,
+) -> Result<ResolvedDep, String> {
+    match spec {
+        DepSpec::Path { path } => {
+            let raw = base_dir.join(path);
+            let dir = raw.canonicalize().map_err(|e| {
+                format!("path dependency `{name}` at `{}` could not be found: {e}", raw.display())
+            })?;
+            let lib_root = manifest::find_lib_root(&dir)?;
+            let source = format!("path+{}", dir.display());
+            Ok(ResolvedDep {
+                name: name.to_string(),
+                version: "0.1.0".to_string(),
+                dir,
+                lib_root,
+                source,
+                checksum: None,
+                link_libs: Vec::new(),
+            })
+        }
+        DepSpec::Git { url, rev, tag, branch, dir: subdir } => {
+            let force_update = match mode {
+                UpdateMode::All => true,
+                UpdateMode::One(target) => target == name,
+                UpdateMode::Locked => false,
+            };
+            let source_base = lockfile::format_git_source_base(
+                url,
+                tag.as_deref(),
+                branch.as_deref(),
+                subdir.as_deref(),
+            );
+            let locked = if force_update {
+                None
+            } else {
+                existing_lock.and_then(|l| l.find_git(name, &source_base))
+            };
+            let locked_rev = locked.and_then(|l| l.parse_git_source().map(|(_, r)| r));
+
+            // If vs.mod explicitly pins a different `rev` than vs.sum, honor vs.mod.
+            let use_locked_rev = match (rev.as_deref(), locked_rev) {
+                (Some(pinned), Some(lrev)) if !lrev.starts_with(pinned) => None,
+                (_, lrev) => lrev,
+            };
+
+            let checkout = git::fetch_and_checkout(
+                url,
+                GitRef {
+                    rev: rev.as_deref(),
+                    tag: tag.as_deref(),
+                    branch: branch.as_deref(),
+                },
+                use_locked_rev,
+                force_update,
+            )?;
+
+            let pkg_dir = match subdir {
+                Some(sub) => checkout.dir.join(sub),
+                None => checkout.dir.clone(),
+            };
+            if !pkg_dir.is_dir() {
+                return Err(format!(
+                    "git dependency `{name}` directory `{}` does not exist at commit {}",
+                    pkg_dir.display(),
+                    checkout.rev
+                ));
+            }
+            let lib_root = manifest::find_lib_root(&pkg_dir)?;
+            let checksum = sha256::hash_package_dir(&pkg_dir)?;
+
+            if let Some(l) = locked
+                && use_locked_rev == Some(checkout.rev.as_str())
+                && let Some(expected) = &l.checksum
+                && expected != &checksum
+            {
+                return Err(format!(
+                    "checksum mismatch for `{name}` ({}):\n  vs.sum:  {expected}\n  actual:  {checksum}\nrun `vertex update {name}` if you intentionally updated the dependency",
+                    checkout.rev
+                ));
+            }
+
+            let source = lockfile::format_git_source(
+                url,
+                tag.as_deref(),
+                branch.as_deref(),
+                subdir.as_deref(),
+                &checkout.rev,
+            );
+            Ok(ResolvedDep {
+                name: name.to_string(),
+                version: "0.1.0".to_string(),
+                dir: pkg_dir,
+                lib_root,
+                source,
+                checksum: Some(checksum),
+                link_libs: Vec::new(),
+            })
+        }
+        DepSpec::Registry { version } => Err(format!(
+            "dependency `{name} = \"{version}\"` requires the package registry (phase 2); use a `git` or `path` dependency for now"
+        )),
+    }
+}

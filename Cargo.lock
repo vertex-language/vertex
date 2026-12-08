@@ -204,6 +204,10 @@ name = "tidy"
 version = "0.1.0"
 
 [[package]]
+name = "vertex"
+version = "0.1.0"
+
+[[package]]
 name = "vsc"
 version = "0.1.0"
 dependencies = [

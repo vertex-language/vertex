@@ -106,12 +106,13 @@ There's no `std/` prefix: only the Vertex project can publish bare names, so the
 collide with std. A crate can also import its own packages by its own name.
 
 > [!NOTE]
-> `vsc` automatically loads `core`, `alloc` (`Box`, `Vec`, `string`, `format`, `Weak`)
-> and the first `std` packages (`io`, `alloc`, `panicking`). Bare paths resolve across
-> `std` → `alloc` → `core` (`"option"`, `"cmp"`, `"mem"`, `"iter"`, `"ops"`, `"fmt"`,
-> `"alloc"`, `"boxed"`, `"vec"`, `"string"`, `"rc"`, `"sync/atomic"`, `"future"`, …).
-> Packages not yet implemented (`"fs"`, `"collections"`, `"thread"`, `"task"`, …) report
-> that they aren't available yet.
+> Use `vertex new`, `vertex run`, `vertex build`, `vertex test`, and
+> `vertex add` (`--path` or `--git`) to work with packages (`vs.mod` and
+> `vs.sum`); `vertex run file.vs` runs a single file without a manifest.
+> `vsc` stays available for build systems (`--extern NAME=PATH`, `--test`,
+> `--crate-type=lib`) and automatically loads `core`, `alloc` and `std`
+> (`"fs"`, `"io"`, `"bytes"`, `"net"`, `"task"`, `"thread"`, `"sync"`,
+> `"channel"`, `"time"`, `"collections"`, …).
 
 Imports come in three forms:
 
