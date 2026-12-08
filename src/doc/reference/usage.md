@@ -94,6 +94,11 @@ func main() {
 A folder is a package, and every `.vs` file in it belongs to it. `func main()` in package
 `main` is the entry point.
 
+No file name is special, so there's no `lib.vs` (Rust's `lib.rs`). The `package`
+line decides what a crate builds, as in Go: `package main` is a program, any other name a
+library. By convention the file that documents a package is named after it
+(`http/src/http.vs`, `std/src/io/io.vs`), and a program's `func main()` is in `main.vs`.
+
 An import path says who owns the code it names:
 
 | Path | Names | Example |
@@ -1637,8 +1642,8 @@ func doubles() {
 Attributes are written with `@` and keep Rust's arguments. Rust's file-wide attributes
 (`#![…]`) go on the `package` declaration (including `@noStd`, `@noCore`, `@noMain`).
 So do package docs: Vertex has no `//!`, and a `///` comment above `package` documents
-the package. Put it in one file of the package (usually `lib.vs`, or the file named after
-the folder), and use `//` for notes about a single file:
+the package. Put it in one file of the package, the one named after it, and use `//` for
+notes about a single file:
 
 ```vertex
 /// HTTP clients and servers.
@@ -2253,7 +2258,7 @@ Notes:
 A Vertex package can be used from Rust as a crate. Names convert to Rust's conventions:
 
 ```vertex
-// Vertex: geo/src/lib.vs
+// Vertex: geo/src/geo.vs
 package geo
 
 @derive(Clone, Copy, Debug)

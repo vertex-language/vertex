@@ -37,27 +37,28 @@ pub fn load_crate(psess: &ParseSess, root: &Path, crate_name: Option<&str>) -> s
     Ok(Crate { root: root_pkg, extern_crates: Vec::new(), id: DUMMY_NODE_ID, span })
 }
 
-/// Loads an external source crate from a root `.vs` file or a crate directory
-/// containing `src/lib.vs` or `lib.vs`.
+/// Loads an external source crate from one of its `.vs` files, or from its
+/// directory: the files in its `src/`, or without one the directory's own.
+/// No file name is special (exception 1), so any of them is the root.
 pub fn load_extern_crate(psess: &ParseSess, name: &str, path: &Path) -> std::io::Result<Package> {
     let root = if path.is_dir() {
-        let src_lib = path.join("src").join("lib.vs");
-        if src_lib.is_file() {
-            src_lib
-        } else {
-            path.join("lib.vs")
-        }
+        let src = path.join("src");
+        let files = if src.is_dir() { vs_files(&src)? } else { Vec::new() };
+        let files = if files.is_empty() { vs_files(path)? } else { files };
+        files.into_iter().next().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, format!("no `.vs` files in `{}`", path.display()))
+        })?
     } else {
         path.to_path_buf()
     };
     Ok(load_crate(psess, &root, Some(name))?.root)
 }
 
-/// The crate name when none is given: the root file's name, or its folder's
-/// for `main.vs` and `lib.vs`.
+/// The crate name when no file declares one: the root file's name, or its
+/// folder's for `main.vs`.
 fn default_crate_name(root: &Path) -> String {
     let stem = root.file_stem().and_then(|s| s.to_str()).unwrap_or("main");
-    if matches!(stem, "main" | "lib") {
+    if stem == "main" {
         let parent = root.canonicalize().ok().and_then(|p| p.parent().map(Path::to_path_buf));
         let dir = parent.as_deref().and_then(|p| p.file_name()).and_then(|n| n.to_str());
         // `src/main.vs` belongs to the folder above `src`.

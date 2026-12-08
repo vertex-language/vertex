@@ -295,14 +295,24 @@ fn render_dep_spec(spec: &DepSpec) -> String {
     }
 }
 
-/// Discovers the binary root, library root, and integration test files in `dir`.
+/// Discovers the package's root file, whether it is a program or a library,
+/// and its integration tests.
+///
+/// A folder is one package (exception 1), so no file name is special: the
+/// package's files are the `.vs` files in `src/` (or, without one, next to
+/// `vs.mod`), and the root handed to `vsc` is any one of them, since `vsc`
+/// reads the whole folder. Their `package` line decides what it builds, as in
+/// Go: `package main` is a program, any other name a library.
 pub fn discover_targets(dir: &Path) -> PackageTargets {
-    let bin = [dir.join("src/main.vs"), dir.join("main.vs")]
-        .into_iter()
-        .find(|p| p.is_file());
-    let lib = [dir.join("src/lib.vs"), dir.join("lib.vs")]
-        .into_iter()
-        .find(|p| p.is_file());
+    let (mut bin, mut lib) = (None, None);
+    if let Some(root) = package_root(dir) {
+        let folder = root.parent().unwrap_or(dir);
+        if is_program(folder) {
+            bin = Some(root);
+        } else {
+            lib = Some(root);
+        }
+    }
     let mut tests = Vec::new();
     let tests_dir = dir.join("tests");
     if tests_dir.is_dir()
@@ -321,16 +331,112 @@ pub fn discover_targets(dir: &Path) -> PackageTargets {
 
 /// Locates the root `.vs` file for a library dependency directory.
 pub fn find_lib_root(dir: &Path) -> Result<PathBuf, String> {
-    let src_lib = dir.join("src/lib.vs");
-    if src_lib.is_file() {
-        return Ok(src_lib);
+    let root = package_root(dir).ok_or_else(|| {
+        format!("dependency directory `{}` has no `.vs` files in `src/` or next to `vs.mod`", dir.display())
+    })?;
+    if is_program(root.parent().unwrap_or(dir)) {
+        return Err(format!(
+            "dependency directory `{}` is a program (`package main`), not a library",
+            dir.display()
+        ));
     }
-    let root_lib = dir.join("lib.vs");
-    if root_lib.is_file() {
-        return Ok(root_lib);
+    Ok(root)
+}
+
+/// One `.vs` file of the package in `dir`: from `src/` if it has any, else
+/// from `dir` itself; `main.vs` if there is one, else the first by name.
+pub fn package_root(dir: &Path) -> Option<PathBuf> {
+    let src = dir.join("src");
+    let files = match vs_files(&src) {
+        files if !files.is_empty() => files,
+        _ => vs_files(dir),
+    };
+    files.iter().find(|p| p.file_name().is_some_and(|n| n == "main.vs")).or(files.first()).cloned()
+}
+
+/// Whether the package in `folder` is a program: its files say
+/// `package main`. With no `package` line in any file, a `main.vs` decides.
+fn is_program(folder: &Path) -> bool {
+    let files = vs_files(folder);
+    match files.iter().find_map(|p| fs::read_to_string(p).ok().as_deref().and_then(declared_package)) {
+        Some(name) => name == "main",
+        None => files.iter().any(|p| p.file_name().is_some_and(|n| n == "main.vs")),
     }
-    Err(format!(
-        "dependency directory `{}` has neither `src/lib.vs` nor `lib.vs`",
-        dir.display()
-    ))
+}
+
+/// The `.vs` files directly in `dir`, sorted by name.
+fn vs_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "vs"))
+        .collect();
+    files.sort();
+    files
+}
+
+/// The name on a file's `package` line, which comes before any import or
+/// item, after comments, doc comments and attributes.
+pub fn declared_package(src: &str) -> Option<String> {
+    let mut depth = 0usize; // `/* */` comments nest
+    for line in src.lines() {
+        let mut rest = line.trim_start();
+        loop {
+            if depth > 0 {
+                match (rest.find("/*"), rest.find("*/")) {
+                    (Some(o), c) if c.is_none_or(|c| o < c) => {
+                        depth += 1;
+                        rest = &rest[o + 2..];
+                    }
+                    (_, Some(c)) => {
+                        depth -= 1;
+                        rest = rest[c + 2..].trim_start();
+                    }
+                    _ => {
+                        rest = "";
+                        break;
+                    }
+                }
+            } else if let Some(after) = rest.strip_prefix("/*") {
+                depth = 1;
+                rest = after;
+            } else {
+                break;
+            }
+        }
+        if rest.is_empty() || rest.starts_with("//") || rest.starts_with('@') {
+            continue;
+        }
+        let after = rest.strip_prefix("package")?;
+        if !after.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let name = after.trim_start();
+        let end = name.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(name.len());
+        return (end > 0).then(|| name[..end].to_string());
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::declared_package;
+
+    #[test]
+    fn package_line_after_comments_and_attributes() {
+        assert_eq!(declared_package("package main\n").as_deref(), Some("main"));
+        assert_eq!(declared_package("/// Docs.\n/// More.\n@cfg(unix)\npackage http\n").as_deref(), Some("http"));
+        assert_eq!(declared_package("// note\n\n/* a /* nested\n */ still\n*/ package crypto_tests\n").as_deref(), Some("crypto_tests"));
+        assert_eq!(declared_package("/** Block\n docs. */\npackage geo\n").as_deref(), Some("geo"));
+    }
+
+    #[test]
+    fn no_package_line() {
+        assert_eq!(declared_package("func main() {}\n"), None);
+        assert_eq!(declared_package("packagemain\n"), None);
+        assert_eq!(declared_package("// package main\nimport \"io\"\n"), None);
+        assert_eq!(declared_package(""), None);
+    }
 }

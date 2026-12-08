@@ -78,9 +78,9 @@ fn compile_and_run_binary_with_opt(
         .nth(2)
         .unwrap()
         .join("library");
-    let core_lib = lib_dir.join("core/src/lib.vs");
-    let alloc_lib = lib_dir.join("alloc/src/lib.vs");
-    let std_lib = lib_dir.join("std/src/lib.vs");
+    let core_lib = lib_dir.join("core/src/core.vs");
+    let alloc_lib = lib_dir.join("alloc/src/alloc.vs");
+    let std_lib = lib_dir.join("std/src/std.vs");
     let krate = expand_crate_with_externs(
         &sess.psess,
         &src_path,
@@ -720,9 +720,9 @@ func main() -> int32 {
         .nth(2)
         .unwrap()
         .join("library");
-    let core_lib = lib_dir.join("core/src/lib.vs");
-    let alloc_lib = lib_dir.join("alloc/src/lib.vs");
-    let std_lib = lib_dir.join("std/src/lib.vs");
+    let core_lib = lib_dir.join("core/src/core.vs");
+    let alloc_lib = lib_dir.join("alloc/src/alloc.vs");
+    let std_lib = lib_dir.join("std/src/std.vs");
     let krate = expand_crate_with_externs(
         &sess.psess,
         &src_path,

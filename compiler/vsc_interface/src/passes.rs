@@ -105,15 +105,15 @@ pub fn parse(sess: &Session, input: &Input) -> vsc_ast::Crate {
     }
 }
 
-/// Locates `library/core/src/lib.vs`.
+/// Locates `library/core/src/core.vs`.
 pub fn find_core_library(sess: &Session) -> Option<std::path::PathBuf> {
     find_library(sess, "core")
 }
 
-/// Locates a standard library crate's root, `library/<name>/src/lib.vs`,
+/// Locates a standard library crate's root, `library/<name>/src/<name>.vs`,
 /// from the search paths, the sysroot, or the source tree.
 pub fn find_library(sess: &Session, name: &str) -> Option<std::path::PathBuf> {
-    let rel = format!("{name}/src/lib.vs");
+    let rel = format!("{name}/src/{name}.vs");
     let lib_rel = format!("library/{rel}");
     let mut candidates = Vec::new();
     for sp in &sess.opts.search_paths {

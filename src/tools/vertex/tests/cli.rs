@@ -84,6 +84,7 @@ fn new_run_build_test_clean_and_standalone_file() {
     let out = run_vertex(&root, &home, &["new", "mathlib", "--lib"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let lib = root.join("mathlib");
+    assert!(lib.join("src/mathlib.vs").is_file());
 
     let out = run_vertex(&lib, &home, &["test"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
@@ -116,7 +117,7 @@ fn transitive_scoped_path_deps_async_tests_and_remove() {
     let root = temp_dir("transitive");
     let home = root.join("home");
 
-    // `@acme/core` library
+    // `@acme/core` library. No file name is special: its one file is `prefix.vs`.
     let core_dir = root.join("core");
     fs::create_dir_all(core_dir.join("src")).unwrap();
     fs::write(
@@ -125,7 +126,7 @@ fn transitive_scoped_path_deps_async_tests_and_remove() {
     )
     .unwrap();
     fs::write(
-        core_dir.join("src/lib.vs"),
+        core_dir.join("src/prefix.vs"),
         "package core\npublic func prefix() -> &static string { \"core\" }\n",
     )
     .unwrap();
@@ -146,7 +147,7 @@ fn transitive_scoped_path_deps_async_tests_and_remove() {
     )
     .unwrap();
     fs::write(
-        web_dir.join("src/lib.vs"),
+        web_dir.join("src/web.vs"),
         "package web\n\
          import { prefix } from \"@acme/core\"\n\
          import { route } from \"@acme/web/router\"\n\
@@ -222,7 +223,7 @@ fn git_dependency_tag_lock_checksum_and_update() {
     )
     .unwrap();
     fs::write(
-        repo.join("src/lib.vs"),
+        repo.join("src/greeter.vs"),
         "package greeter\npublic func greeting() -> &static string { \"hello v1\" }\n",
     )
     .unwrap();
@@ -231,7 +232,7 @@ fn git_dependency_tag_lock_checksum_and_update() {
     run_git(&repo, &["tag", "v0.1.0"]);
 
     fs::write(
-        repo.join("src/lib.vs"),
+        repo.join("src/greeter.vs"),
         "package greeter\npublic func greeting() -> &static string { \"hello v2\" }\n",
     )
     .unwrap();
@@ -288,7 +289,7 @@ fn git_dependency_tag_lock_checksum_and_update() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "hello v2\n");
 
     fs::write(
-        repo.join("src/lib.vs"),
+        repo.join("src/greeter.vs"),
         "package greeter\npublic func greeting() -> &static string { \"hello v3\" }\n",
     )
     .unwrap();

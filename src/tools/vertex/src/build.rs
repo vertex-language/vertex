@@ -107,7 +107,7 @@ fn scaffold_project(dir: &Path, name: &str, lib: bool) -> Result<(), String> {
 
     let pkg_ident = manifest::package_ident(name);
     if lib {
-        let lib_file = src_dir.join("lib.vs");
+        let lib_file = src_dir.join(format!("{pkg_ident}.vs"));
         if !lib_file.exists() {
             let content = format!(
                 "package {pkg_ident}\n\n\
@@ -211,7 +211,7 @@ fn build_package(
     }
 
     Err(format!(
-        "no `src/main.vs`, `main.vs`, `src/lib.vs`, or `lib.vs` found in `{}`",
+        "no `.vs` files in `src/` or next to `vs.mod` in `{}`",
         dir.display()
     ))
 }
@@ -255,7 +255,7 @@ pub fn cmd_run(file: Option<&str>, release: bool, prog_args: &[String]) -> Resul
     let (dir, m) = Manifest::find_from(&cwd)?;
     let (target_root, lock_path) = target_and_lock_roots(&dir);
     let bin = build_package(&dir, &m, &target_root, &lock_path, release)?
-        .ok_or("cannot run a library-only package (no `src/main.vs` or `main.vs`)")?;
+        .ok_or("cannot run a library: only a `package main` package is a program")?;
     run_binary(&bin, prog_args)
 }
 
@@ -302,7 +302,7 @@ fn test_package(
         .lib
         .as_ref()
         .or(targets.bin.as_ref())
-        .ok_or_else(|| format!("no `src/lib.vs` or `src/main.vs` found in `{}`", dir.display()))?;
+        .ok_or_else(|| format!("no `.vs` files in `src/` or next to `vs.mod` in `{}`", dir.display()))?;
 
     let unit_bin = profile_dir.join(if cfg!(windows) {
         format!("{stem}-test.exe")

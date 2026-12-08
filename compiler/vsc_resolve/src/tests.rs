@@ -303,7 +303,7 @@ fn extern_core_library_resolves_and_enforces_visibility() {
         .ancestors()
         .nth(2)
         .unwrap()
-        .join("library/core/src/lib.vs");
+        .join("library/core/src/core.vs");
     let dir = std::env::temp_dir().join(format!("vsc-resolve-core-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -353,7 +353,7 @@ fn relative_parent_and_scoped_imports_resolve() {
     write("app/geometry/geometry.vs", "package geometry\nimport shapes from \"./shapes\"\npublic func area() -> int32 { shapes.sides() }\n");
     write("app/geometry/shapes/shapes.vs", "package shapes\nimport \"../../shared\"\npublic func sides() -> int32 { shared.base() }\n");
     write("app/shared/shared.vs", "package shared\npublic func base() -> int32 { 4 }\n");
-    write("web/lib.vs", "package web\npublic func hello() -> int32 { 1 }\n");
+    write("web/web.vs", "package web\npublic func hello() -> int32 { 1 }\n");
     write("web/router/router.vs", "package router\npublic func depth() -> int32 { 2 }\n");
 
     let buf = SharedBuffer::new();
