@@ -1,6 +1,7 @@
-//! The multi-threaded executor behind `task.spawn`: a pool of worker
-//! threads, one per CPU, sharing a run queue. A task is put back on the
-//! queue when its waker is called.
+//! The multi-threaded work-stealing executor behind `task.spawn`: per-worker
+//! lock-free ring queues + 1-task LIFO slot + global injection queue, with idle
+//! workers driving the I/O reactor directly under `driverLock` (eliminating
+//! the `io-driver` thread hop and global queue mutex contention).
 
 package task
 
@@ -12,9 +13,12 @@ import { Drop } from "core/ops"
 import { Pin } from "core/pin"
 import { Future } from "core/future"
 import { Poll, Context, Waker, RawWaker, RawWakerVTable } from "core/task"
+import { UnsafeCell } from "core/cell"
 import { AtomicUint, Ordering } from "core/sync/atomic"
-import { drop, take } from "core/mem"
+import { atomicLoadRelaxed, atomicStoreRelaxed } from "core/intrinsics"
+import { drop, take, ManuallyDrop } from "core/mem"
 import { Box } from "alloc/boxed"
+import { Vec } from "alloc/vec"
 import { Deque } from "alloc/collections"
 import { Arc } from "alloc/sync"
 import { Mutex, Condition } from "std/sync"
@@ -22,12 +26,12 @@ import { spawnNamed, yieldNow as threadYield, availableParallelism } from "std/t
 
 // A task's state. Only the worker that moved it to RUNNING polls it.
 const IDLE: uint = 0        // waiting for a wake-up
-const SCHEDULED: uint = 1   // in the run queue
+const SCHEDULED: uint = 1   // in a run queue
 const RUNNING: uint = 2     // being polled
 const NOTIFIED: uint = 3    // woken while being polled: poll again
 const DONE: uint = 4        // finished; the future has been dropped
 
-/// A spawned future, with its type erased so the queue can hold any task.
+/// A spawned future, with its type erased so queues can hold any task.
 struct TaskCell {
     state: AtomicUint
     fut: *mut ()
@@ -61,9 +65,147 @@ unsafe func dropErased<F>(raw: *mut ()) {
     let _boxed = unsafe { Box.fromRaw(raw as *mut F) }
 }
 
+// ---------------------------------------------------------------------------
+// Per-worker lock-free work-stealing ring queue (Tokio-style, 256 slots)
+// ---------------------------------------------------------------------------
+
+const LOCAL_CAP: uint = 256
+const LOCAL_MASK: uint = 255
+
+struct WorkQueue {
+    /// Steal/pop cursor (updated by owner on pop and thieves on steal via CAS).
+    head: AtomicUint
+    /// Push cursor (updated ONLY by the owning worker).
+    tail: AtomicUint
+    /// Raw `Arc<TaskCell>.intoRawOpaque` pointers, accessed via relaxed atomics
+    /// so concurrent thief reads before CAS validation are data-race-free.
+    buf: UnsafeCell<[uint; 256]>
+}
+
+unsafe implement Send for WorkQueue {}
+unsafe implement Sync for WorkQueue {}
+
+implement WorkQueue {
+    func new() -> WorkQueue {
+        WorkQueue {
+            head: AtomicUint.new(0),
+            tail: AtomicUint.new(0),
+            buf: UnsafeCell.new([0; 256]),
+        }
+    }
+
+    func loadSlot(&self, idx: uint) -> uint {
+        unsafe { atomicLoadRelaxed((self.buf.get() as *const uint).add(idx)) }
+    }
+
+    func storeSlot(&self, idx: uint, val: uint) {
+        unsafe { atomicStoreRelaxed((self.buf.get() as *mut uint).add(idx), val) }
+    }
+
+    func isEmpty(&self) -> bool {
+        self.head.load(Ordering.Acquire) == self.tail.load(Ordering.Acquire)
+    }
+
+    /// Owner-only push. Returns `Err(task)` if full.
+    func push(&self, task: Arc<TaskCell>) -> Result<(), Arc<TaskCell>> {
+        let t = self.tail.load(Ordering.Relaxed)
+        let h = self.head.load(Ordering.Acquire)
+        if t.wrappingSub(h) >= LOCAL_CAP {
+            return Result.Err(task)
+        }
+        let raw = Arc.intoRawOpaque(task) as uint
+        self.storeSlot(t & LOCAL_MASK, raw)
+        self.tail.store(t.wrappingAdd(1), Ordering.Release)
+        Result.Ok(())
+    }
+
+    /// Owner-only pop (FIFO from `head`, competing only with thieves).
+    func pop(&self) -> Option<Arc<TaskCell>> {
+        loop {
+            let h = self.head.load(Ordering.Acquire)
+            let t = self.tail.load(Ordering.Relaxed)
+            if h == t {
+                return Option.None
+            }
+            let raw = self.loadSlot(h & LOCAL_MASK)
+            if self.head.compareExchange(h, h.wrappingAdd(1), Ordering.AcqRel, Ordering.Relaxed).isOk() {
+                return Option.Some(unsafe { Arc.fromRawOpaque(raw as *const ()) })
+            }
+        }
+    }
+
+    /// Steals up to half of `self` into `dst`, returning the first stolen task
+    /// directly for immediate execution.
+    func stealInto(&self, dst: &WorkQueue) -> Option<Arc<TaskCell>> {
+        var tmp: [uint; 128] = [0; 128]
+        loop {
+            let h = self.head.load(Ordering.Acquire)
+            let t = self.tail.load(Ordering.Acquire)
+            let avail = t.wrappingSub(h)
+            if avail == 0 {
+                return Option.None
+            }
+            var takeCount = (avail + 1) / 2
+            if takeCount > 128 {
+                takeCount = 128
+            }
+            let dstT = dst.tail.load(Ordering.Relaxed)
+            let dstH = dst.head.load(Ordering.Acquire)
+            let dstFree = LOCAL_CAP - dstT.wrappingSub(dstH)
+            // We return 1 task directly and push (takeCount - 1) into dst.
+            if takeCount > dstFree + 1 {
+                takeCount = dstFree + 1
+            }
+            if takeCount == 0 {
+                return Option.None
+            }
+            var k: uint = 0
+            while k < takeCount {
+                tmp[k] = self.loadSlot(h.wrappingAdd(k) & LOCAL_MASK)
+                k += 1
+            }
+            if self.head.compareExchange(h, h.wrappingAdd(takeCount), Ordering.AcqRel, Ordering.Relaxed).isOk() {
+                var j: uint = 1
+                var curT = dstT
+                while j < takeCount {
+                    dst.storeSlot(curT & LOCAL_MASK, tmp[j])
+                    curT = curT.wrappingAdd(1)
+                    j += 1
+                }
+                if takeCount > 1 {
+                    dst.tail.store(curT, Ordering.Release)
+                }
+                return Option.Some(unsafe { Arc.fromRawOpaque(tmp[0] as *const ()) })
+            }
+        }
+    }
+}
+
+struct WorkerState {
+    queue: WorkQueue
+    /// 1-task LIFO cache touched ONLY by this worker thread (zero locks/atomics).
+    lifo: UnsafeCell<Option<Arc<TaskCell>>>
+}
+
+unsafe implement Send for WorkerState {}
+unsafe implement Sync for WorkerState {}
+
+struct ParkState {
+    parked: uint
+    tickets: uint
+}
+
 struct Runtime {
-    queue: Mutex<Deque<Arc<TaskCell>>>
-    available: Condition
+    workers: Vec<WorkerState>
+    inject: Mutex<Deque<Arc<TaskCell>>>
+    /// Number of tasks in `inject`, for lock-free empty checks.
+    injectLen: AtomicUint
+    /// 1 when a worker currently owns the I/O reactor driver token.
+    driverLock: AtomicUint
+    /// Number of workers parked on `parkCond` (SeqCst mirror for fast checks).
+    parkedCount: AtomicUint
+    parkMutex: Mutex<ParkState>
+    parkCond: Condition
 }
 
 const RT_UNINIT: uint = 0
@@ -73,12 +215,12 @@ const RT_READY: uint = 2
 static RUNTIME_STATE: AtomicUint = AtomicUint.new(0)
 static RUNTIME_PTR: AtomicUint = AtomicUint.new(0)
 
-/// True on the runtime's worker threads, where `blockOn` would deadlock.
+/// Worker index on runtime threads (`>= 0`), or `-1` on non-worker threads.
 @threadLocal
-static var ON_WORKER: bool = false
+static var WORKER_ID: int = -1
 
 func onWorker() -> bool {
-    unsafe { ON_WORKER }
+    unsafe { WORKER_ID >= 0 }
 }
 
 /// The process-wide runtime, started on first use.
@@ -92,16 +234,35 @@ func runtime() -> &static Runtime {
 func startRuntime() {
     match RUNTIME_STATE.compareExchange(RT_UNINIT, RT_STARTING, Ordering.AcqRel, Ordering.Acquire) {
         Result.Ok(_) => {
+            var n = availableParallelism()
+            if n == 0 {
+                n = 1
+            }
+            var workers: Vec<WorkerState> = Vec.withCapacity(n)
+            var i: uint = 0
+            while i < n {
+                workers.push(WorkerState {
+                    queue: WorkQueue.new(),
+                    lifo: UnsafeCell.new(Option.None),
+                })
+                i += 1
+            }
             let rt = Box.new(Runtime {
-                queue: Mutex.new(Deque.new()),
-                available: Condition.new(),
+                workers,
+                inject: Mutex.new(Deque.new()),
+                injectLen: AtomicUint.new(0),
+                driverLock: AtomicUint.new(0),
+                parkedCount: AtomicUint.new(0),
+                parkMutex: Mutex.new(ParkState { parked: 0, tickets: 0 }),
+                parkCond: Condition.new(),
             })
             RUNTIME_PTR.store(Box.intoRaw(rt) as uint, Ordering.Release)
             RUNTIME_STATE.store(RT_READY, Ordering.Release)
-            var n = availableParallelism()
-            while n > 0 {
-                spawnNamed("task-worker", func() { workerLoop() })
-                n -= 1
+            var id: uint = 0
+            while id < n {
+                let wid = id
+                spawnNamed("task-worker", func() { workerLoop(wid) })
+                id += 1
             }
         }
         Result.Err(_) => {
@@ -112,20 +273,230 @@ func startRuntime() {
     }
 }
 
-func workerLoop() {
-    unsafe { ON_WORKER = true }
-    let rt = runtime()
-    loop {
-        let task = {
-            var q = rt.queue.lock()
-            var next = q.popFront()
-            while next.isNone() {
-                q = rt.available.wait(q)
-                next = q.popFront()
-            }
-            next.unwrap()
+/// Called by `pollReactor` after arming `sleeping = 1` to avoid losing a wakeup.
+func hasPendingRuntimeWork() -> bool {
+    if RUNTIME_STATE.load(Ordering.Acquire) != RT_READY {
+        return false
+    }
+    let rt = unsafe { &*(RUNTIME_PTR.load(Ordering.Acquire) as *const Runtime) }
+    if rt.injectLen.load(Ordering.SeqCst) > 0 {
+        return true
+    }
+    let wid = unsafe { WORKER_ID }
+    if wid >= 0 {
+        let w = &rt.workers[wid as uint]
+        if unsafe { (*w.lifo.get()).isSome() } || !w.queue.isEmpty() {
+            return true
         }
-        runTask(task)
+    }
+    false
+}
+
+/// Wakes one worker sleeping on `parkCond`, if any.
+func unparkOne(rt: &Runtime) -> bool {
+    if rt.parkedCount.load(Ordering.SeqCst) == 0 {
+        return false
+    }
+    var g = rt.parkMutex.lock()
+    if g.parked > 0 {
+        g.tickets += 1
+        rt.parkCond.notifyOne()
+        return true
+    }
+    false
+}
+
+/// Called once when the reactor finishes initializing so an idle worker picks
+/// up `driverLock` immediately.
+func notifyDriverReady() {
+    if RUNTIME_STATE.load(Ordering.Acquire) != RT_READY {
+        return
+    }
+    let rt = unsafe { &*(RUNTIME_PTR.load(Ordering.Acquire) as *const Runtime) }
+    let _ = unparkOne(rt)
+}
+
+/// Notifies either a parked worker or the worker sleeping in the I/O reactor.
+func notifyWork(rt: &Runtime) {
+    if !unparkOne(rt) {
+        wakeReactor()
+    }
+}
+
+func pushGlobal(rt: &Runtime, task: Arc<TaskCell>) {
+    {
+        var q = rt.inject.lock()
+        q.pushBack(task)
+        let _ = rt.injectLen.fetchAdd(1, Ordering.SeqCst)
+    }
+    notifyWork(rt)
+}
+
+func popGlobal(rt: &Runtime, dst: &WorkQueue, numWorkers: uint) -> Option<Arc<TaskCell>> {
+    if rt.injectLen.load(Ordering.Acquire) == 0 {
+        return Option.None
+    }
+    var q = rt.inject.lock()
+    let first = q.popFront()
+    match first {
+        Option.None => Option.None
+        Option.Some(task) => {
+            let rem = q.len()
+            var takeMore = rem / numWorkers
+            if takeMore > 31 {
+                takeMore = 31
+            }
+            var taken: uint = 1
+            while takeMore > 0 {
+                match q.popFront() {
+                    Option.Some(extra) => {
+                        match dst.push(extra) {
+                            Result.Ok(_) => {
+                                taken += 1
+                                takeMore -= 1
+                            }
+                            Result.Err(back) => {
+                                q.pushFront(back)
+                                break
+                            }
+                        }
+                    }
+                    Option.None => break
+                }
+            }
+            let _ = rt.injectLen.fetchSub(taken, Ordering.Release)
+            Option.Some(task)
+        }
+    }
+}
+
+func workerLoop(id: uint) {
+    unsafe { WORKER_ID = id as int }
+    let rt = runtime()
+    let numWorkers = rt.workers.len()
+    let me = &rt.workers[id]
+    var tick: uint32 = 0
+    var lifoPolls: uint32 = 0
+    var rng: uint32 = ((id as uint32) + 1).wrappingMul(0x9e3779b1)
+    if rng == 0 {
+        rng = 0x12345678
+    }
+
+    loop {
+        tick = tick.wrappingAdd(1)
+
+        // 1. Periodic fairness check: poll global queue & reactor every 61 ticks.
+        if (tick % 61) == 0 {
+            if let Option.Some(t) = popGlobal(rt, &me.queue, numWorkers) {
+                lifoPolls = 0
+                runTask(t)
+                continue
+            }
+            if reactorStarted() && rt.driverLock.compareExchange(0, 1, Ordering.AcqRel, Ordering.Relaxed).isOk() {
+                let _ = pollReactor(false)
+                rt.driverLock.store(0, Ordering.Release)
+            }
+        }
+
+        // 2. Hot 1-task LIFO slot (capped at 3 consecutive polls like Tokio so
+        //    queued tasks never suffer LIFO tail-latency starvation).
+        if lifoPolls < 3 {
+            let lifoTask = unsafe { (*me.lifo.get()).take() }
+            if let Option.Some(t) = lifoTask {
+                lifoPolls += 1
+                runTask(t)
+                continue
+            }
+        }
+
+        // 3. Own lock-free local queue (FIFO).
+        if let Option.Some(t) = me.queue.pop() {
+            lifoPolls = 0
+            runTask(t)
+            continue
+        }
+
+        // 3b. If local FIFO was empty after hitting the LIFO cap, run LIFO now.
+        if lifoPolls >= 3 {
+            let lifoTask = unsafe { (*me.lifo.get()).take() }
+            if let Option.Some(t) = lifoTask {
+                lifoPolls = 1
+                runTask(t)
+                continue
+            }
+        }
+
+        // 4. Global injection queue (lock-free fast skip when empty).
+        if let Option.Some(t) = popGlobal(rt, &me.queue, numWorkers) {
+            lifoPolls = 0
+            runTask(t)
+            continue
+        }
+
+        // 5. Work-stealing from a random peer worker.
+        if numWorkers > 1 {
+            rng = rng ^ (rng << 13)
+            rng = rng ^ (rng >> 17)
+            rng = rng ^ (rng << 5)
+            let start = (rng as uint) % numWorkers
+            var stolen: Option<Arc<TaskCell>> = Option.None
+            var k: uint = 0
+            while k < numWorkers {
+                let victim = (start + k) % numWorkers
+                if victim != id {
+                    if let Option.Some(t) = rt.workers[victim].queue.stealInto(&me.queue) {
+                        stolen = Option.Some(t)
+                        break
+                    }
+                }
+                k += 1
+            }
+            if let Option.Some(t) = stolen {
+                lifoPolls = 0
+                runTask(t)
+                continue
+            }
+        }
+
+        // 6. Idle: if reactor is active and `driverLock` is free, become the
+        //    I/O driver right on this worker thread (zero thread hop!).
+        if reactorStarted() && rt.driverLock.compareExchange(0, 1, Ordering.AcqRel, Ordering.Relaxed).isOk() {
+            let _ = pollReactor(true)
+            rt.driverLock.store(0, Ordering.Release)
+            // If this worker now has work to run, wake an idle peer (if any)
+            // so the reactor stays monitored while we run our task.
+            let hasWork = unsafe { (*me.lifo.get()).isSome() } || !me.queue.isEmpty() || rt.injectLen.load(Ordering.Acquire) > 0
+            if hasWork {
+                let _ = unparkOne(rt)
+            }
+            continue
+        }
+
+        // 7. Otherwise park on the condition variable until notified.
+        var g = rt.parkMutex.lock()
+        // Re-check before sleeping so we never miss a task or a free driverLock.
+        let gotWork = rt.injectLen.load(Ordering.SeqCst) > 0
+            || unsafe { (*me.lifo.get()).isSome() }
+            || !me.queue.isEmpty()
+            || (reactorStarted() && rt.driverLock.load(Ordering.Acquire) == 0)
+        if !gotWork {
+            g.parked += 1
+            let _ = rt.parkedCount.fetchAdd(1, Ordering.SeqCst)
+            while g.tickets == 0 {
+                // Re-check after incrementing parkedCount (SeqCst barrier).
+                if rt.injectLen.load(Ordering.SeqCst) > 0
+                    || (reactorStarted() && rt.driverLock.load(Ordering.Acquire) == 0)
+                {
+                    break
+                }
+                g = rt.parkCond.wait(g)
+            }
+            if g.tickets > 0 {
+                g.tickets -= 1
+            }
+            g.parked -= 1
+            let _ = rt.parkedCount.fetchSub(1, Ordering.Release)
+        }
     }
 }
 
@@ -139,14 +510,42 @@ func schedule(task: Arc<TaskCell>) {
         Option.None => {}
     }
     let rt = runtime()
-    rt.queue.lock().pushBack(task)
-    rt.available.notifyOne()
+    let wid = unsafe { WORKER_ID }
+    if wid >= 0 {
+        let me = &rt.workers[wid as uint]
+        let lifoRef = unsafe { &mut *me.lifo.get() }
+        match lifoRef.take() {
+            Option.None => {
+                // Fast path: park directly in this worker's LIFO slot (0 atomics, 0 locks!).
+                *lifoRef = Option.Some(task)
+            }
+            Option.Some(prev) => {
+                // Move previous LIFO task into the stealable local queue so
+                // idle peer workers can run it in parallel.
+                *lifoRef = Option.Some(task)
+                match me.queue.push(prev) {
+                    Result.Ok(_) => {
+                        let _ = unparkOne(rt)
+                    }
+                    Result.Err(overflow) => {
+                        pushGlobal(rt, overflow)
+                    }
+                }
+            }
+        }
+        return
+    }
+    pushGlobal(rt, task)
 }
 
 func runTask(task: Arc<TaskCell>) {
     task.state.store(RUNNING, Ordering.Release)
-    let waker = taskWaker(Clone.clone(&task))
-    var cx = Context.fromWaker(&waker)
+    // Non-owning `ManuallyDrop<Waker>` with the same `TASK_VTABLE` avoids
+    // 2 atomic RMWs per poll while preserving `Waker.willWake`.
+    let waker = ManuallyDrop.new(unsafe {
+        Waker.fromRaw(RawWaker.new(Arc.asPtr(&task) as *const (), &TASK_VTABLE))
+    })
+    var cx = Context.fromWaker(&*waker)
     let done = unsafe { (task.pollFn)(task.fut, &mut cx) }
     if done {
         task.state.store(DONE, Ordering.Release)
@@ -206,11 +605,6 @@ static TASK_VTABLE: RawWakerVTable = RawWakerVTable {
     wake: taskWake,
     wakeByRef: taskWakeByRef,
     drop: taskDrop,
-}
-
-func taskWaker(task: Arc<TaskCell>) -> Waker {
-    let raw = Arc.intoRawOpaque(task)
-    unsafe { Waker.fromRaw(RawWaker.new(raw, &TASK_VTABLE)) }
 }
 
 /// Puts a future that produces `()` on the runtime's run queue.

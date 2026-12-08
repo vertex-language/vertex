@@ -1,8 +1,7 @@
-//! The I/O reactor behind async sockets: one `io-driver` thread waits in
-//! kqueue (macOS) or epoll (Linux, Android) and wakes the task waiting on a
-//! file descriptor when it becomes readable or writable. It runs beside the
-//! worker pool, as the timer thread does, so a waiting socket costs a table
-//! entry rather than a thread.
+//! The I/O reactor behind async sockets: idle executor workers drive kqueue
+//! (macOS) or epoll (Linux, Android) directly under a single driver token,
+//! waking ready tasks onto their own local queues with zero `io-driver` thread
+//! hop, zero global fd-table lock, and zero per-wait heap allocations.
 //!
 //! `Readiness` is the public face (tokio's `AsyncFd`): register a
 //! non-blocking descriptor, then run an operation through `io` or `pollIo`,
@@ -20,6 +19,7 @@ import { Drop, FnMut } from "core/ops"
 import { Pin } from "core/pin"
 import { Future } from "core/future"
 import { Poll, Context, Waker } from "core/task"
+import { UnsafeCell } from "core/cell"
 import { AtomicUint, Ordering } from "core/sync/atomic"
 import { Debug, Formatter, Result as FmtResult } from "core/fmt"
 import { Box } from "alloc/boxed"
@@ -27,7 +27,7 @@ import { replace } from "core/mem"
 import { Vec } from "alloc/vec"
 import { Arc } from "alloc/sync"
 import { Mutex } from "std/sync"
-import { spawnNamed, yieldNow as threadYield } from "std/thread"
+import { yieldNow as threadYield } from "std/thread"
 import { Error, ErrorKind, Result } from "std/io"
 
 /// Which way an operation waits: for the descriptor to be readable or
@@ -43,6 +43,10 @@ const READABLE: uint = 1
 const WRITABLE: uint = 2
 const TICK: uint = 4
 
+// Sentinel token placed in kqueue udata / epoll data for cross-thread wakeups.
+// Real `Arc<IoEntry>` pointers are aligned and >= 0x1000, so 1 never collides.
+const WAKE_TOKEN: uint64 = 1
+
 func bit(interest: Interest) -> uint {
     match interest {
         Interest.Read => READABLE
@@ -50,14 +54,116 @@ func bit(interest: Interest) -> uint {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Lock-free-fast-path WakerSlot (0 mutexes, 0 Vec mallocs in the 1-waiter case)
+// ---------------------------------------------------------------------------
+
+const SLOT_LOCKED: uint = 1
+const SLOT_NONEMPTY: uint = 2
+
+struct WakerSlot {
+    /// Bit 0: short spinlock (held for ~3 instructions).
+    /// Bit 1: non-empty flag so `wakeAll` returns in one load when idle.
+    state: AtomicUint
+    first: UnsafeCell<Option<Waker>>
+    extra: UnsafeCell<Vec<Waker>>
+}
+
+unsafe implement Send for WakerSlot {}
+unsafe implement Sync for WakerSlot {}
+
+implement WakerSlot {
+    func new() -> WakerSlot {
+        WakerSlot {
+            state: AtomicUint.new(0),
+            first: UnsafeCell.new(Option.None),
+            extra: UnsafeCell.new(Vec.new()),
+        }
+    }
+
+    func acquire(&self) {
+        var spins: uint = 0
+        loop {
+            let s = self.state.load(Ordering.Relaxed)
+            if (s & SLOT_LOCKED) == 0 {
+                if self.state.compareExchange(s, s | SLOT_LOCKED, Ordering.Acquire, Ordering.Relaxed).isOk() {
+                    return
+                }
+            } else {
+                spins += 1
+                if spins > 32 {
+                    threadYield()
+                    spins = 0
+                }
+            }
+        }
+    }
+
+    func wait(&self, w: &Waker) {
+        self.acquire()
+        let firstRef = unsafe { &mut *self.first.get() }
+        match firstRef {
+            Option.None => {
+                *firstRef = Option.Some(Clone.clone(w))
+            }
+            Option.Some(existing) => {
+                if !existing.willWake(w) {
+                    let extraRef = unsafe { &mut *self.extra.get() }
+                    var dup = false
+                    for held in extraRef.iter() {
+                        if held.willWake(w) {
+                            dup = true
+                            break
+                        }
+                    }
+                    if !dup {
+                        extraRef.push(Clone.clone(w))
+                    }
+                }
+            }
+        }
+        self.state.store(SLOT_NONEMPTY, Ordering.Release)
+    }
+
+    func wakeAll(&self) {
+        if (self.state.load(Ordering.Acquire) & SLOT_NONEMPTY) == 0 {
+            return
+        }
+        self.acquire()
+        let first = unsafe { (*self.first.get()).take() }
+        let extraRef = unsafe { &mut *self.extra.get() }
+        let extra = if extraRef.isEmpty() {
+            Vec.new()
+        } else {
+            replace(extraRef, Vec.new())
+        }
+        self.state.store(0, Ordering.Release)
+
+        match first {
+            Option.Some(w) => w.wake()
+            Option.None => {}
+        }
+        for w in extra {
+            w.wake()
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// IoEntry & Reactor
+// ---------------------------------------------------------------------------
+
 /// One registered descriptor.
 struct IoEntry {
     fd: c_int
     /// `READABLE | WRITABLE` bits plus a tick, bumped on every event.
     state: AtomicUint
-    /// The tasks waiting for each direction; an event wakes them all.
-    readWakers: Mutex<Vec<Waker>>
-    writeWakers: Mutex<Vec<Waker>>
+    /// Set to 1 once `Readiness` begins dropping so stale events are ignored.
+    closed: AtomicUint
+    /// macOS lazy EVFILT_WRITE registration flag (0 = not yet registered, 1 = registered).
+    writeReg: AtomicUint
+    readWakers: WakerSlot
+    writeWakers: WakerSlot
 }
 
 unsafe implement Send for IoEntry {}
@@ -66,6 +172,9 @@ unsafe implement Sync for IoEntry {}
 implement IoEntry {
     // Marks `bits` ready and wakes whoever waits for them.
     func setReady(&self, bits: uint) {
+        if self.closed.load(Ordering.Acquire) != 0 {
+            return
+        }
         loop {
             let s = self.state.load(Ordering.Acquire)
             let next = (s + TICK) | bits
@@ -74,51 +183,33 @@ implement IoEntry {
             }
         }
         if (bits & READABLE) != 0 {
-            wakeAll(&self.readWakers)
+            self.readWakers.wakeAll()
         }
         if (bits & WRITABLE) != 0 {
-            wakeAll(&self.writeWakers)
+            self.writeWakers.wakeAll()
         }
     }
 
-    func wakers(&self, interest: Interest) -> &Mutex<Vec<Waker>> {
-        match interest {
-            Interest.Read => &self.readWakers
-            Interest.Write => &self.writeWakers
-        }
-    }
-
-    // Adds `w` to the waiters for `interest`, once.
     func wait(&self, interest: Interest, w: &Waker) {
-        var list = self.wakers(interest).lock()
-        for held in list.iter() {
-            if held.willWake(w) {
-                return
-            }
+        match interest {
+            Interest.Read => self.readWakers.wait(w)
+            Interest.Write => self.writeWakers.wait(w)
         }
-        list.push(Clone.clone(w))
-    }
-}
-
-// Wakes outside the lock, as a woken task may poll at once.
-func wakeAll(wakers: &Mutex<Vec<Waker>>) {
-    let woken = {
-        var list = wakers.lock()
-        if list.isEmpty() {
-            return
-        }
-        replace(&mut *list, Vec.new())
-    }
-    for w in woken {
-        w.wake()
     }
 }
 
 struct Reactor {
     /// The kqueue or epoll descriptor.
     poller: c_int
-    /// Entries by descriptor number.
-    entries: Mutex<Vec<Option<Arc<IoEntry>>>>
+    /// Linux `eventfd` for waking a sleeping driver; unused (-1) on macOS.
+    wakeFd: c_int
+    /// 1 while a worker thread is blocked in `kevent` / `epoll_wait`.
+    sleeping: AtomicUint
+    /// Fast-path flag indicating `incomingDrops` has deferred `IoEntry` refs.
+    hasDrops: AtomicUint
+    /// Reactor-owned `Arc<IoEntry>` raw pointers dropped safely before the
+    /// next `kevent` / `epoll_wait` call (after `removeFd` has completed).
+    incomingDrops: Mutex<Vec<uint>>
 }
 
 const UNINIT: uint = 0
@@ -127,6 +218,10 @@ const READY: uint = 2
 
 static REACTOR_STATE: AtomicUint = AtomicUint.new(0)
 static REACTOR_PTR: AtomicUint = AtomicUint.new(0)
+
+func reactorStarted() -> bool {
+    REACTOR_STATE.load(Ordering.Acquire) == READY
+}
 
 /// The process-wide reactor, started on first use.
 func reactor() -> &static Reactor {
@@ -139,15 +234,24 @@ func reactor() -> &static Reactor {
 func startReactor() {
     match REACTOR_STATE.compareExchange(UNINIT, STARTING, Ordering.AcqRel, Ordering.Acquire) {
         CoreResult.Ok(_) => {
-            let poller = newPoller()
+            let (poller, wakeFd) = newPoller()
             if poller < 0 {
                 let e = Error.lastOsError()
                 panic("failed to create the I/O reactor: {e}")
             }
-            let r = Box.new(Reactor { poller, entries: Mutex.new(Vec.new()) })
+            let r = Box.new(Reactor {
+                poller,
+                wakeFd,
+                sleeping: AtomicUint.new(0),
+                hasDrops: AtomicUint.new(0),
+                incomingDrops: Mutex.new(Vec.new()),
+            })
             REACTOR_PTR.store(Box.intoRaw(r) as uint, Ordering.Release)
             REACTOR_STATE.store(READY, Ordering.Release)
-            spawnNamed("io-driver", func() { runReactor() })
+            // Ensure executor workers are running so an idle worker picks up
+            // `driverLock` even if the caller only uses `blockOn` without `spawn`.
+            let _ = runtime()
+            notifyDriverReady()
         }
         CoreResult.Err(_) => {
             while REACTOR_STATE.load(Ordering.Acquire) != READY {
@@ -157,45 +261,86 @@ func startReactor() {
     }
 }
 
-// Wakes the entry for `fd`, if it's still registered.
-func dispatch(r: &Reactor, fd: c_int, bits: uint) {
-    let entry = {
-        let table = r.entries.lock()
-        let i = fd as uint
-        if fd >= 0 && i < table.len() {
-            match &table[i] {
-                Option.Some(e) => Option.Some(Clone.clone(e))
-                Option.None => Option.None
-            }
-        } else {
-            Option.None
-        }
+/// Wakes a worker currently blocked inside `kevent` / `epoll_wait`, if any.
+func wakeReactor() {
+    if REACTOR_STATE.load(Ordering.Acquire) != READY {
+        return
     }
-    match entry {
-        Option.Some(e) => e.setReady(bits)
-        Option.None => {}
+    let r = unsafe { &*(REACTOR_PTR.load(Ordering.Acquire) as *const Reactor) }
+    if r.sleeping.load(Ordering.SeqCst) != 0 {
+        if r.sleeping.compareExchange(1, 0, Ordering.AcqRel, Ordering.Relaxed).isOk() {
+            triggerWake(r.poller, r.wakeFd)
+        }
     }
 }
 
-func runReactor() {
-    let r = reactor()
-    var events: [uint8; 4096] = [0; 4096]
-    loop {
-        let n = waitEvents(r.poller, &mut events)
-        if n < 0 {
-            let e = Error.lastOsError()
-            if e.kind() != ErrorKind.Interrupted {
-                panic("the I/O reactor failed: {e}")
-            }
-            continue
+/// Releases deferred reactor-owned `Arc<IoEntry>` references whose fds were
+/// already removed from the poller before the next `kevent` / `epoll_wait`.
+func drainDeferredDrops(r: &Reactor) {
+    if r.hasDrops.load(Ordering.Acquire) == 0 {
+        return
+    }
+    let batch = {
+        var list = r.incomingDrops.lock()
+        r.hasDrops.store(0, Ordering.Release)
+        if list.isEmpty() {
+            return
         }
-        var i: uint = 0
-        while i < n as uint {
-            let (fd, bits) = decodeEvent(&events, i)
-            dispatch(r, fd, bits)
-            i += 1
+        replace(&mut *list, Vec.new())
+    }
+    for raw in batch {
+        let _entry: Arc<IoEntry> = unsafe { Arc.fromRawOpaque(raw as *const ()) }
+    }
+}
+
+/// Drives one batch of reactor events. Must ONLY be called by the worker
+/// holding `Runtime.driverLock`.
+///
+/// When `block` is true, re-checks `hasPendingWork()` after arming `sleeping`
+/// so a concurrent spawn/wake can never be lost.
+func pollReactor(block: bool) -> uint {
+    if REACTOR_STATE.load(Ordering.Acquire) != READY {
+        return 0
+    }
+    let r = unsafe { &*(REACTOR_PTR.load(Ordering.Acquire) as *const Reactor) }
+    drainDeferredDrops(r)
+
+    var shouldBlock = block
+    if shouldBlock {
+        r.sleeping.store(1, Ordering.SeqCst)
+        if hasPendingRuntimeWork() {
+            r.sleeping.store(0, Ordering.Release)
+            shouldBlock = false
         }
     }
+
+    var events: [uint8; 4096] = [0; 4096]
+    let n = waitEvents(r.poller, &mut events, shouldBlock)
+    if shouldBlock {
+        r.sleeping.store(0, Ordering.Release)
+    }
+    if n < 0 {
+        let e = Error.lastOsError()
+        if e.kind() != ErrorKind.Interrupted {
+            panic("the I/O reactor failed: {e}")
+        }
+        return 0
+    }
+
+    var dispatched: uint = 0
+    var i: uint = 0
+    while i < n as uint {
+        let (token, bits) = decodeEvent(&events, i)
+        if token == WAKE_TOKEN {
+            drainWake(r.wakeFd)
+        } else if token != 0 && bits != 0 {
+            let entry = unsafe { &*(token as uint as *const IoEntry) }
+            entry.setReady(bits)
+            dispatched += 1
+        }
+        i += 1
+    }
+    dispatched
 }
 
 // ---------------------------------------------------------------------------
@@ -218,6 +363,8 @@ const EVFILT_READ: int16 = -1
 @cfg(not(any(target_os = "linux", target_os = "android")))
 const EVFILT_WRITE: int16 = -2
 @cfg(not(any(target_os = "linux", target_os = "android")))
+const EVFILT_USER: int16 = -10
+@cfg(not(any(target_os = "linux", target_os = "android")))
 const EV_ADD: uint16 = 0x1
 @cfg(not(any(target_os = "linux", target_os = "android")))
 const EV_DELETE: uint16 = 0x2
@@ -225,63 +372,118 @@ const EV_DELETE: uint16 = 0x2
 const EV_CLEAR: uint16 = 0x20
 @cfg(not(any(target_os = "linux", target_os = "android")))
 const EV_ERROR: uint16 = 0x4000
+@cfg(not(any(target_os = "linux", target_os = "android")))
+const NOTE_TRIGGER: uint32 = 0x01000000
 
 @cfg(not(any(target_os = "linux", target_os = "android")))
-func putKevent(buf: &mut [uint8; 64], at: uint, fd: c_int, filter: int16, flags: uint16) {
+func writeU64Le(buf: &mut [uint8], at: uint, val: uint64) {
+    var k: uint = 0
+    while k < 8 {
+        buf[at + k] = (val >> (8 * k as uint64)) as uint8
+        k += 1
+    }
+}
+
+@cfg(not(any(target_os = "linux", target_os = "android")))
+func readU64Le(buf: &[uint8], at: uint) -> uint64 {
+    var v: uint64 = 0
+    var k: uint = 0
+    while k < 8 {
+        v = v | ((buf[at + k] as uint64) << (8 * k as uint64))
+        k += 1
+    }
+    v
+}
+
+@cfg(not(any(target_os = "linux", target_os = "android")))
+func putKevent(buf: &mut [uint8], at: uint, ident: uint64, filter: int16, flags: uint16, fflags: uint32, udata: uint64) {
     var k: uint = 0
     while k < 32 {
         buf[at + k] = 0
         k += 1
     }
-    let ident = fd as uint64
-    k = 0
-    while k < 8 {
-        buf[at + k] = (ident >> (8 * k as uint64)) as uint8
-        k += 1
-    }
+    writeU64Le(buf, at, ident)
     buf[at + 8] = filter as uint8
     buf[at + 9] = ((filter as uint16) >> 8) as uint8
     buf[at + 10] = flags as uint8
     buf[at + 11] = (flags >> 8) as uint8
+    buf[at + 12] = fflags as uint8
+    buf[at + 13] = (fflags >> 8) as uint8
+    buf[at + 14] = (fflags >> 16) as uint8
+    buf[at + 15] = (fflags >> 24) as uint8
+    writeU64Le(buf, at + 24, udata)
 }
 
 @cfg(not(any(target_os = "linux", target_os = "android")))
-func newPoller() -> c_int {
+func newPoller() -> (c_int, c_int) {
     let kq = unsafe { kqueue() }
     if kq >= 0 {
         unsafe { fcntl(kq, 2, 1) } // F_SETFD, FD_CLOEXEC
+        var ch: [uint8; 32] = [0; 32]
+        putKevent(&mut ch, 0, WAKE_TOKEN, EVFILT_USER, EV_ADD | EV_CLEAR, 0, WAKE_TOKEN)
+        let _ = unsafe { kevent(kq, ch.asPtr(), 1, 0 as *mut uint8, 0, 0 as *const uint8) }
     }
-    kq
+    (kq, -1)
 }
 
-// Both filters, edge-triggered (EV_CLEAR), for the life of the entry.
+// Register EVFILT_READ eagerly; EVFILT_WRITE is added lazily on first WouldBlock.
 @cfg(not(any(target_os = "linux", target_os = "android")))
-func addFd(poller: c_int, fd: c_int) -> c_int {
-    var changes: [uint8; 64] = [0; 64]
-    putKevent(&mut changes, 0, fd, EVFILT_READ, EV_ADD | EV_CLEAR)
-    putKevent(&mut changes, 32, fd, EVFILT_WRITE, EV_ADD | EV_CLEAR)
-    unsafe { kevent(poller, changes.asPtr(), 2, 0 as *mut uint8, 0, 0 as *const uint8) }
-}
-
-@cfg(not(any(target_os = "linux", target_os = "android")))
-func removeFd(poller: c_int, fd: c_int) {
-    var changes: [uint8; 64] = [0; 64]
-    putKevent(&mut changes, 0, fd, EVFILT_READ, EV_DELETE)
-    putKevent(&mut changes, 32, fd, EVFILT_WRITE, EV_DELETE)
-    unsafe { kevent(poller, changes.asPtr(), 2, 0 as *mut uint8, 0, 0 as *const uint8) }
+func addFd(poller: c_int, fd: c_int, token: uint64) -> c_int {
+    var ch: [uint8; 32] = [0; 32]
+    putKevent(&mut ch, 0, fd as uint64, EVFILT_READ, EV_ADD | EV_CLEAR, 0, token)
+    unsafe { kevent(poller, ch.asPtr(), 1, 0 as *mut uint8, 0, 0 as *const uint8) }
 }
 
 @cfg(not(any(target_os = "linux", target_os = "android")))
-func waitEvents(poller: c_int, events: &mut [uint8; 4096]) -> c_int {
-    unsafe { kevent(poller, 0 as *const uint8, 0, events.asMutPtr(), (4096 / KEVENT_SIZE) as c_int, 0 as *const uint8) }
+func addWriteFd(poller: c_int, fd: c_int, token: uint64) {
+    var ch: [uint8; 32] = [0; 32]
+    putKevent(&mut ch, 0, fd as uint64, EVFILT_WRITE, EV_ADD | EV_CLEAR, 0, token)
+    let _ = unsafe { kevent(poller, ch.asPtr(), 1, 0 as *mut uint8, 0, 0 as *const uint8) }
 }
 
 @cfg(not(any(target_os = "linux", target_os = "android")))
-func decodeEvent(events: &[uint8; 4096], i: uint) -> (c_int, uint) {
+func removeFd(poller: c_int, fd: c_int, hasWrite: bool) {
+    if hasWrite {
+        var ch: [uint8; 64] = [0; 64]
+        putKevent(&mut ch, 0, fd as uint64, EVFILT_READ, EV_DELETE, 0, 0)
+        putKevent(&mut ch, 32, fd as uint64, EVFILT_WRITE, EV_DELETE, 0, 0)
+        let _ = unsafe { kevent(poller, ch.asPtr(), 2, 0 as *mut uint8, 0, 0 as *const uint8) }
+    } else {
+        var ch: [uint8; 32] = [0; 32]
+        putKevent(&mut ch, 0, fd as uint64, EVFILT_READ, EV_DELETE, 0, 0)
+        let _ = unsafe { kevent(poller, ch.asPtr(), 1, 0 as *mut uint8, 0, 0 as *const uint8) }
+    }
+}
+
+@cfg(not(any(target_os = "linux", target_os = "android")))
+func triggerWake(poller: c_int, _wakeFd: c_int) {
+    var ch: [uint8; 32] = [0; 32]
+    putKevent(&mut ch, 0, WAKE_TOKEN, EVFILT_USER, 0, NOTE_TRIGGER, WAKE_TOKEN)
+    let _ = unsafe { kevent(poller, ch.asPtr(), 1, 0 as *mut uint8, 0, 0 as *const uint8) }
+}
+
+@cfg(not(any(target_os = "linux", target_os = "android")))
+func drainWake(_wakeFd: c_int) {}
+
+@cfg(not(any(target_os = "linux", target_os = "android")))
+func waitEvents(poller: c_int, events: &mut [uint8; 4096], block: bool) -> c_int {
+    if block {
+        unsafe { kevent(poller, 0 as *const uint8, 0, events.asMutPtr(), (4096 / KEVENT_SIZE) as c_int, 0 as *const uint8) }
+    } else {
+        var zeroTs: [int64; 2] = [0, 0]
+        unsafe { kevent(poller, 0 as *const uint8, 0, events.asMutPtr(), (4096 / KEVENT_SIZE) as c_int, zeroTs.asPtr() as *const uint8) }
+    }
+}
+
+@cfg(not(any(target_os = "linux", target_os = "android")))
+func decodeEvent(events: &[uint8; 4096], i: uint) -> (uint64, uint) {
     let at = i * KEVENT_SIZE
-    let fd = (events[at] as c_int) | ((events[at + 1] as c_int) << 8) | ((events[at + 2] as c_int) << 16) | ((events[at + 3] as c_int) << 24)
     let filter = ((events[at + 8] as uint16) | ((events[at + 9] as uint16) << 8)) as int16
     let flags = (events[at + 10] as uint16) | ((events[at + 11] as uint16) << 8)
+    let token = readU64Le(events, at + 24)
+    if filter == EVFILT_USER {
+        return (WAKE_TOKEN, 0)
+    }
     let bits = if (flags & EV_ERROR) != 0 {
         READABLE | WRITABLE
     } else if filter == EVFILT_READ {
@@ -291,7 +493,7 @@ func decodeEvent(events: &[uint8; 4096], i: uint) -> (c_int, uint) {
     } else {
         0
     }
-    (fd, bits)
+    (token, bits)
 }
 
 // ---------------------------------------------------------------------------
@@ -306,6 +508,9 @@ unsafe extern "C" {
     func epollCtl(epfd: c_int, op: c_int, fd: c_int, event: *mut uint8) -> c_int
     @linkName("epoll_wait")
     func epollWait(epfd: c_int, events: *mut uint8, maxEvents: c_int, timeoutMs: c_int) -> c_int
+    func eventfd(initval: uint32, flags: c_int) -> c_int
+    func read(fd: c_int, buf: *mut uint8, count: uint) -> int
+    func write(fd: c_int, buf: *const uint8, count: uint) -> int
 }
 
 @cfg(any(target_os = "linux", target_os = "android"))
@@ -333,44 +538,93 @@ const EPOLL_EVENT_SIZE: uint = 16
 const EPOLL_DATA: uint = 8
 
 @cfg(any(target_os = "linux", target_os = "android"))
-func newPoller() -> c_int {
-    unsafe { epollCreate1(0x80000) } // EPOLL_CLOEXEC
+func newPoller() -> (c_int, c_int) {
+    let epfd = unsafe { epollCreate1(0x80000) } // EPOLL_CLOEXEC
+    if epfd < 0 {
+        return (epfd, -1)
+    }
+    let wfd = unsafe { eventfd(0, 0x80800) } // EFD_CLOEXEC | EFD_NONBLOCK
+    if wfd >= 0 {
+        var ev: [uint8; 16] = [0; 16]
+        let events = EPOLLIN | EPOLLET
+        var k: uint = 0
+        while k < 4 {
+            ev[k] = (events >> (8 * k as uint32)) as uint8
+            k += 1
+        }
+        k = 0
+        while k < 8 {
+            ev[EPOLL_DATA + k] = (WAKE_TOKEN >> (8 * k as uint64)) as uint8
+            k += 1
+        }
+        let _ = unsafe { epollCtl(epfd, 1, wfd, ev.asMutPtr()) }
+    }
+    (epfd, wfd)
 }
 
 @cfg(any(target_os = "linux", target_os = "android"))
-func addFd(poller: c_int, fd: c_int) -> c_int {
+func addFd(poller: c_int, fd: c_int, token: uint64) -> c_int {
     var ev: [uint8; 16] = [0; 16]
     let events = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET
     var k: uint = 0
     while k < 4 {
         ev[k] = (events >> (8 * k as uint32)) as uint8
-        ev[EPOLL_DATA + k] = ((fd as uint32) >> (8 * k as uint32)) as uint8
+        k += 1
+    }
+    k = 0
+    while k < 8 {
+        ev[EPOLL_DATA + k] = (token >> (8 * k as uint64)) as uint8
         k += 1
     }
     unsafe { epollCtl(poller, 1, fd, ev.asMutPtr()) } // EPOLL_CTL_ADD
 }
 
 @cfg(any(target_os = "linux", target_os = "android"))
-func removeFd(poller: c_int, fd: c_int) {
+func addWriteFd(_poller: c_int, _fd: c_int, _token: uint64) {}
+
+@cfg(any(target_os = "linux", target_os = "android"))
+func removeFd(poller: c_int, fd: c_int, _hasWrite: bool) {
     var ev: [uint8; 16] = [0; 16]
-    unsafe { epollCtl(poller, 2, fd, ev.asMutPtr()) } // EPOLL_CTL_DEL
+    let _ = unsafe { epollCtl(poller, 2, fd, ev.asMutPtr()) } // EPOLL_CTL_DEL
 }
 
 @cfg(any(target_os = "linux", target_os = "android"))
-func waitEvents(poller: c_int, events: &mut [uint8; 4096]) -> c_int {
-    unsafe { epollWait(poller, events.asMutPtr(), (4096 / EPOLL_EVENT_SIZE) as c_int, -1) }
+func triggerWake(_poller: c_int, wakeFd: c_int) {
+    if wakeFd >= 0 {
+        let one: uint64 = 1
+        let _ = unsafe { write(wakeFd, &one as *const uint64 as *const uint8, 8) }
+    }
 }
 
 @cfg(any(target_os = "linux", target_os = "android"))
-func decodeEvent(events: &[uint8; 4096], i: uint) -> (c_int, uint) {
+func drainWake(wakeFd: c_int) {
+    if wakeFd >= 0 {
+        var val: uint64 = 0
+        let _ = unsafe { read(wakeFd, &mut val as *mut uint64 as *mut uint8, 8) }
+    }
+}
+
+@cfg(any(target_os = "linux", target_os = "android"))
+func waitEvents(poller: c_int, events: &mut [uint8; 4096], block: bool) -> c_int {
+    let timeoutMs: c_int = if block { -1 } else { 0 }
+    unsafe { epollWait(poller, events.asMutPtr(), (4096 / EPOLL_EVENT_SIZE) as c_int, timeoutMs) }
+}
+
+@cfg(any(target_os = "linux", target_os = "android"))
+func decodeEvent(events: &[uint8; 4096], i: uint) -> (uint64, uint) {
     let at = i * EPOLL_EVENT_SIZE
     let flags = (events[at] as uint32) | ((events[at + 1] as uint32) << 8) | ((events[at + 2] as uint32) << 16) | ((events[at + 3] as uint32) << 24)
     let d = at + EPOLL_DATA
-    let fd = (events[d] as c_int) | ((events[d + 1] as c_int) << 8) | ((events[d + 2] as c_int) << 16) | ((events[d + 3] as c_int) << 24)
+    var token: uint64 = 0
+    var k: uint = 0
+    while k < 8 {
+        token = token | ((events[d + k] as uint64) << (8 * k as uint64))
+        k += 1
+    }
     var bits: uint = 0
     if (flags & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR)) != 0 { bits = bits | READABLE }
     if (flags & (EPOLLOUT | EPOLLHUP | EPOLLERR)) != 0 { bits = bits | WRITABLE }
-    (fd, bits)
+    (token, bits)
 }
 
 // ---------------------------------------------------------------------------
@@ -387,6 +641,8 @@ func decodeEvent(events: &[uint8; 4096], i: uint) -> (c_int, uint) {
 /// ```
 public struct Readiness {
     entry: Arc<IoEntry>
+    /// Reactor-owned raw `Arc<IoEntry>` pointer placed in `udata` / `epoll.data`.
+    reactorRaw: uint
 }
 
 implement Readiness {
@@ -397,23 +653,18 @@ implement Readiness {
             fd,
             // Assume ready: the first attempt finds out.
             state: AtomicUint.new(READABLE | WRITABLE),
-            readWakers: Mutex.new(Vec.new()),
-            writeWakers: Mutex.new(Vec.new()),
+            closed: AtomicUint.new(0),
+            writeReg: AtomicUint.new(0),
+            readWakers: WakerSlot.new(),
+            writeWakers: WakerSlot.new(),
         })
-        {
-            var table = r.entries.lock()
-            let i = fd as uint
-            while table.len() <= i {
-                table.push(Option.None)
-            }
-            table[i] = Option.Some(Clone.clone(&entry))
-        }
-        if addFd(r.poller, fd) < 0 {
+        let reactorRaw = Arc.intoRawOpaque(Clone.clone(&entry)) as uint
+        if addFd(r.poller, fd, reactorRaw as uint64) < 0 {
             let e = Error.lastOsError()
-            r.entries.lock()[fd as uint] = Option.None
+            let _reclaim: Arc<IoEntry> = unsafe { Arc.fromRawOpaque(reactorRaw as *const ()) }
             return CoreResult.Err(e)
         }
-        CoreResult.Ok(Readiness { entry })
+        CoreResult.Ok(Readiness { entry, reactorRaw })
     }
 
     /// The registered descriptor.
@@ -428,6 +679,11 @@ implement Readiness {
         loop {
             let s = e.state.load(Ordering.Acquire)
             if (s & want) == 0 {
+                if interest == Interest.Write && e.writeReg.load(Ordering.Acquire) == 0 {
+                    if e.writeReg.compareExchange(0, 1, Ordering.AcqRel, Ordering.Acquire).isOk() {
+                        addWriteFd(reactor().poller, e.fd, self.reactorRaw as uint64)
+                    }
+                }
                 e.wait(interest, cx.waker())
                 // An event between the load and storing the waker would
                 // have found no waker: look again.
@@ -456,18 +712,13 @@ implement Readiness {
 implement Drop for Readiness {
     func drop(&mut self) {
         let r = reactor()
-        let fd = self.entry.fd
-        removeFd(r.poller, fd)
-        var table = r.entries.lock()
-        let i = fd as uint
-        if i < table.len() {
-            let mine = match &table[i] {
-                Option.Some(e) => Arc.ptrEq(e, &self.entry)
-                Option.None => false
-            }
-            if mine {
-                table[i] = Option.None
-            }
+        self.entry.closed.store(1, Ordering.Release)
+        let hasWrite = self.entry.writeReg.load(Ordering.Acquire) != 0
+        removeFd(r.poller, self.entry.fd, hasWrite)
+        {
+            var drops = r.incomingDrops.lock()
+            drops.push(self.reactorRaw)
+            r.hasDrops.store(1, Ordering.Release)
         }
     }
 }

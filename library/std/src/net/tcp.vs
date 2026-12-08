@@ -552,12 +552,12 @@ public struct TcpListener {
     socket: Socket
 }
 
-// The listen backlog. Linux takes -1 as "the system maximum"; elsewhere
-// Rust's 128.
+// The listen backlog. Linux takes -1 as "the system maximum"; elsewhere 4096
+// (clamped by the kernel to `kern.ipc.somaxconn` on macOS/BSD).
 @cfg(any(target_os = "linux", target_os = "android"))
 const BACKLOG: c_int = -1
 @cfg(not(any(target_os = "linux", target_os = "android")))
-const BACKLOG: c_int = 128
+const BACKLOG: c_int = 4096
 
 func listenOn(addr: &SocketAddress) -> Result<TcpListener> {
     let socket = Socket.new(addr, SOCK_STREAM)?
