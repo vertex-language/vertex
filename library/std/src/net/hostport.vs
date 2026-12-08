@@ -269,10 +269,38 @@ public func resolveBlocking<A: ToSocketAddresses>(to: A) -> Result<Vec<SocketAdd
     }
 }
 
+/// The addresses `to` stands for, looking a name up on the blocking pool
+/// if it holds one.
+public async func resolve<A: ToSocketAddresses>(to: A) -> Result<Vec<SocketAddress>> {
+    match to.endpoints()? {
+        Endpoints.Ready(v) => CoreResult.Ok(v)
+        Endpoints.Unresolved(hp) => {
+            let name = match &hp.host {
+                Host.Name(name) => name.clone()
+                Host.Ip(ip) => {
+                    var one = Vec.new()
+                    one.push(SocketAddress.new(*ip, hp.port))
+                    return CoreResult.Ok(one)
+                }
+            }
+            var out = Vec.new()
+            for ip in lookup(name.asStr()).await?.iter() {
+                out.push(SocketAddress.new(*ip, hp.port))
+            }
+            CoreResult.Ok(out)
+        }
+    }
+}
+
 /// Runs `f` on each address in turn until one succeeds, returning the
 /// last error if none does (Rust's `each_addr`).
-package func eachAddress<A: ToSocketAddresses, T, F: for<a> FnMut(&a SocketAddress) -> Result<T>>(to: A, var f: F) -> Result<T> {
+package func eachAddress<A: ToSocketAddresses, T, F: for<a> FnMut(&a SocketAddress) -> Result<T>>(to: A, f: F) -> Result<T> {
     let addrs = resolveBlocking(to)?
+    tryEach(&addrs, f)
+}
+
+/// `eachAddress` over addresses already resolved.
+package func tryEach<T, F: for<a> FnMut(&a SocketAddress) -> Result<T>>(addrs: &Vec<SocketAddress>, var f: F) -> Result<T> {
     var last = Error.fromStatic(ErrorKind.InvalidInput, "could not resolve to any addresses")
     for a in addrs.iter() {
         match f(a) {

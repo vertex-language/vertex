@@ -241,7 +241,7 @@ implement<F: Future> Future for SpawnedTask<F> {
 /// Runs a `Send` future on the runtime's worker pool (one thread per CPU)
 /// and returns a handle that `.await`s its output. The task keeps running if
 /// the handle is dropped.
-public func spawn<F: Future + Send>(fut: F) -> TaskHandle<F.Output>
+public func spawn<F: Future + Send + static>(fut: F) -> TaskHandle<F.Output>
 where
     F.Output: Send
 {

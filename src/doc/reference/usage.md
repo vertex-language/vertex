@@ -1220,6 +1220,9 @@ created in takes ownership of what it captures: one that's stored, returned, or 
 a `static` value is wanted (Rust's `'static`), as `thread.spawn` asks for. A literal that
 doesn't escape borrows, as Rust closures do. That includes one passed to `thread.scope`'s
 `spawn`, which can borrow the caller's locals because the scope waits for its threads.
+`async { … }` blocks follow the same rule: one returned or passed to `task.spawn` owns its
+captures (so two can't take the same value), and one awaited in place, or passed to
+`task.join`, `task.select` or `task.timeout`, borrows.
 
 ```rust
 // Rust
@@ -1882,9 +1885,45 @@ and every socket is close-on-exec and never raises `SIGPIPE`.
 Anything that takes an address takes a `SocketAddress`, an `(IpAddress,
 port)` pair, or text: `"example.com:443"`, `"[::1]:8080"`, or `":8080"` for
 every interface. `HostPort` is that text parsed. Errors are `io.Error`, with
-Rust's kinds plus `HostNotFound` and `TemporaryFailure` for lookups. The
-async forms of the socket calls come with the runtime's I/O reactor; until
-then they're blocking only.
+Rust's kinds plus `HostNotFound` and `TemporaryFailure` for lookups.
+
+The same calls without the suffix are async, as in tokio: they wait in the
+runtime's I/O reactor (kqueue on macOS and the BSDs, epoll on Linux and
+Android) instead of blocking a thread.
+
+```vertex
+// Vertex
+async func main() -> io.Result<()> {
+    let listener = TcpListener.bind("127.0.0.1:8080").await?
+    loop {
+        let (stream, _) = listener.accept().await?
+        task.spawn(async {
+            var buf: [uint8; 1024] = [0; 1024]
+            loop {
+                let n = stream.read(&mut buf).await.unwrap()
+                if n == 0 { break }
+                stream.writeAll(&buf[..n]).await.unwrap()
+            }
+        })
+    }
+}
+```
+
+| Blocking | Async |
+| --- | --- |
+| `TcpListener.bindBlocking`, `acceptBlocking` | `TcpListener.bind`, `accept` |
+| `TcpStream.connectBlocking` | `TcpStream.connect` |
+| `readBlocking`, `writeBlocking`, `peekBlocking` | `read`, `readExact`, `write`, `writeAll`, `peek` |
+| `UdpSocket.bindBlocking`, `connectBlocking` | `UdpSocket.bind`, `connect` |
+| `sendBlocking`, `recvBlocking`, `sendToBlocking`, `recvFromBlocking` | `send`, `recv`, `sendTo`, `recvFrom`, `peekFrom` |
+| `net.resolveBlocking` | `net.resolve` |
+
+`TcpStream.connect` races the addresses a name resolves to (RFC 8305): IPv6 and IPv4 take turns, a new attempt starts every 250 ms or as
+soon as one fails, and the first to connect wins. For a deadline, wrap any
+call in `task.timeout`. The async calls take `&self`, so tasks can share a
+stream through an `Arc`, one reading while another writes. `Readiness` in
+`task` is the reactor's public face (tokio's `AsyncFd`) for other
+non-blocking descriptors.
 
 ---
 

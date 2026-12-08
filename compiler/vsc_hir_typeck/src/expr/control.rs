@@ -273,7 +273,26 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                 abi: None,
             };
             self.results.borrow_mut().closure_sigs.insert(c.def_id, Binder::dummy(sig));
-            let upvars = self.coroutine_upvar_tys(body);
+            // An `async` block borrows what it captures unless it escapes
+            // (returned, or passed where a `static` value is wanted, as to
+            // `task.spawn`) or moves the variable itself: the rule function
+            // literals follow (exception 14). An `async func`'s body owns
+            // its parameters.
+            let by_value_all = c.kind == hir::ClosureKind::AsyncFn || self.literal_escapes(expected);
+            let (_, mutated, moved) = self.closure_kind(body);
+            if c.kind == hir::ClosureKind::AsyncBlock {
+                if by_value_all {
+                    self.results.borrow_mut().closure_capture_all_by_value.insert(c.def_id);
+                } else {
+                    self.closure_mutations.borrow_mut().insert(c.def_id, mutated.clone());
+                    self.closure_decl_spans.borrow_mut().insert(c.def_id, c.fn_decl_span);
+                }
+                if !moved.is_empty() {
+                    self.results.borrow_mut().closure_by_value.insert(c.def_id, moved.clone());
+                }
+            }
+            let mutated: vsc_data_structures::FxHashSet<_> = mutated.iter().map(|m| m.0).collect();
+            let upvars = self.coroutine_upvar_tys(body, by_value_all, &moved, &mutated);
             self.infcx.coroutine_upvars.borrow_mut().insert(c.def_id.to_def_id(), upvars);
             let parent_args = tcx.identity_args(tcx.parent(c.def_id.to_def_id()));
             let mut coro_args = parent_args.to_vec();
@@ -295,21 +314,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         // `static` value is wanted (`thread.spawn`, `task.spawnBlocking`), as
         // Rust's `move` closures are. `thread.scope`'s `spawn` has no `static`
         // bound, so a literal passed there borrows.
-        let escapes = expected.only_has_type().is_some_and(|exp| {
-            let exp = self.infcx.shallow_resolve(exp);
-            let returned = self
-                .pending_opaques
-                .borrow()
-                .iter()
-                .any(|&(_, hidden, _)| self.infcx.shallow_resolve(hidden) == exp);
-            returned
-                || self
-                    .static_bounds
-                    .borrow()
-                    .iter()
-                    .any(|&t| self.infcx.shallow_resolve(t) == exp)
-        });
-        if escapes {
+        if self.literal_escapes(expected) {
             self.results.borrow_mut().closure_capture_all_by_value.insert(c.def_id);
         }
         // The expected type fills in what isn't written: `func(x) { … }`
@@ -361,5 +366,27 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         let mut closure_args = parent_args.to_vec();
         closure_args.push(GenericArg::Type(sig_ty));
         tcx.mk_ty(TyKind::Closure(c.def_id.to_def_id(), tcx.mk_args(&closure_args)))
+    }
+}
+
+impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
+    /// Whether a function literal or `async` block expected as `expected`
+    /// escapes: it's returned as an `impl Trait`, or passed where a
+    /// `static` value is wanted.
+    fn literal_escapes(&self, expected: Expectation<'tcx>) -> bool {
+        expected.only_has_type().is_some_and(|exp| {
+            let exp = self.infcx.shallow_resolve(exp);
+            let returned = self
+                .pending_opaques
+                .borrow()
+                .iter()
+                .any(|&(_, hidden, _)| self.infcx.shallow_resolve(hidden) == exp);
+            returned
+                || self
+                    .static_bounds
+                    .borrow()
+                    .iter()
+                    .any(|&t| self.infcx.shallow_resolve(t) == exp)
+        })
     }
 }

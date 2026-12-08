@@ -7,6 +7,7 @@ import { Result as CoreResult } from "core/result"
 import { Debug, Formatter, Result as FmtResult } from "core/fmt"
 import { Duration } from "core/time"
 import { Error, ErrorKind, Result } from "std/io"
+import { Interest } from "std/task"
 
 /// A UDP socket.
 ///
@@ -41,21 +42,78 @@ func mreqV6(group: &Ipv6Address, interface: uint32) -> [uint8; 20] {
     m
 }
 
+func bindUdp(addr: &SocketAddress) -> Result<UdpSocket> {
+    let socket = Socket.new(addr, SOCK_DGRAM)?
+    socket.bind(addr)?
+    CoreResult.Ok(UdpSocket { socket })
+}
+
+func noAddresses() -> Error {
+    Error.fromStatic(ErrorKind.InvalidInput, "no addresses to send data to")
+}
+
 implement UdpSocket {
     /// Binds the first address `to` stands for that can be bound. Port 0
     /// picks a free port, which `localAddress` reports.
     public func bindBlocking<A: ToSocketAddresses>(to: A) -> Result<UdpSocket> {
-        eachAddress(to, func(addr: &SocketAddress) -> Result<UdpSocket> {
-            let socket = Socket.new(addr, SOCK_DGRAM)?
-            socket.bind(addr)?
-            CoreResult.Ok(UdpSocket { socket })
-        })
+        eachAddress(to, bindUdp)
+    }
+
+    /// `bindBlocking`, with a name looked up on the blocking pool.
+    public async func bind<A: ToSocketAddresses>(to: A) -> Result<UdpSocket> {
+        tryEach(&resolve(to).await?, bindUdp)
     }
 
     /// Sets the one peer `sendBlocking` sends to and `recvBlocking` accepts
     /// datagrams from.
     public func connectBlocking<A: ToSocketAddresses>(&self, to: A) -> Result<()> {
         eachAddress(to, func(addr: &SocketAddress) -> Result<()> { self.socket.connect(addr) })
+    }
+
+    /// `connectBlocking`, with a name looked up on the blocking pool.
+    public async func connect<A: ToSocketAddresses>(&self, to: A) -> Result<()> {
+        tryEach(&resolve(to).await?, func(addr: &SocketAddress) -> Result<()> { self.socket.connect(addr) })
+    }
+
+    /// Sends `buf` to the connected peer.
+    public async func send(&self, buf: &[uint8]) -> Result<uint> {
+        let s = &self.socket
+        s.readiness()?.io(Interest.Write, func() -> Result<uint> { s.trySend(buf) }).await
+    }
+
+    /// Receives one datagram from the connected peer.
+    public async func recv(&self, buf: &mut [uint8]) -> Result<uint> {
+        let s = &self.socket
+        s.readiness()?.io(Interest.Read, func() -> Result<uint> { s.tryRecv(buf, 0) }).await
+    }
+
+    /// Receives one datagram from the connected peer, leaving it queued.
+    public async func peek(&self, buf: &mut [uint8]) -> Result<uint> {
+        let s = &self.socket
+        s.readiness()?.io(Interest.Read, func() -> Result<uint> { s.tryRecv(buf, MSG_PEEK) }).await
+    }
+
+    /// Sends `buf` to the first address `to` stands for.
+    public async func sendTo<A: ToSocketAddresses>(&self, buf: &[uint8], to: A) -> Result<uint> {
+        let addrs = resolve(to).await?
+        let addr = match addrs.first() {
+            Option.Some(a) => *a
+            Option.None => return CoreResult.Err(noAddresses())
+        }
+        let s = &self.socket
+        s.readiness()?.io(Interest.Write, func() -> Result<uint> { s.trySendTo(buf, &addr) }).await
+    }
+
+    /// Receives one datagram and the address it came from.
+    public async func recvFrom(&self, buf: &mut [uint8]) -> Result<(uint, SocketAddress)> {
+        let s = &self.socket
+        s.readiness()?.io(Interest.Read, func() -> Result<(uint, SocketAddress)> { s.tryRecvFrom(buf, 0) }).await
+    }
+
+    /// Receives one datagram and its sender, leaving it queued.
+    public async func peekFrom(&self, buf: &mut [uint8]) -> Result<(uint, SocketAddress)> {
+        let s = &self.socket
+        s.readiness()?.io(Interest.Read, func() -> Result<(uint, SocketAddress)> { s.tryRecvFrom(buf, MSG_PEEK) }).await
     }
 
     /// Sends `buf` to the connected peer.
@@ -73,7 +131,7 @@ implement UdpSocket {
         let addrs = resolveBlocking(to)?
         match addrs.first() {
             Option.Some(a) => self.socket.sendTo(buf, a)
-            Option.None => CoreResult.Err(Error.fromStatic(ErrorKind.InvalidInput, "no addresses to send data to"))
+            Option.None => CoreResult.Err(noAddresses())
         }
     }
 
@@ -130,10 +188,10 @@ implement UdpSocket {
 
     /// How long a receive waits before failing with `WouldBlock`; `None`
     /// waits forever. A zero duration is an `InvalidInput` error.
-    public func setReadTimeout(&self, timeout: Option<Duration>) -> Result<()> { self.socket.setTimeout(timeout, SO_RCVTIMEO) }
-    public func readTimeout(&self) -> Result<Option<Duration>> { self.socket.timeout(SO_RCVTIMEO) }
-    public func setWriteTimeout(&self, timeout: Option<Duration>) -> Result<()> { self.socket.setTimeout(timeout, SO_SNDTIMEO) }
-    public func writeTimeout(&self) -> Result<Option<Duration>> { self.socket.timeout(SO_SNDTIMEO) }
+    public func setReadTimeout(&self, timeout: Option<Duration>) -> Result<()> { self.socket.setReadTimeout(timeout) }
+    public func readTimeout(&self) -> Result<Option<Duration>> { CoreResult.Ok(self.socket.readTimeout()) }
+    public func setWriteTimeout(&self, timeout: Option<Duration>) -> Result<()> { self.socket.setWriteTimeout(timeout) }
+    public func writeTimeout(&self) -> Result<Option<Duration>> { CoreResult.Ok(self.socket.writeTimeout()) }
 
     public func setNonBlocking(&self, on: bool) -> Result<()> { self.socket.setNonBlocking(on) }
     public func takeError(&self) -> Result<Option<Error>> { self.socket.takeError() }

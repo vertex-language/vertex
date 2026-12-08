@@ -141,9 +141,9 @@ borrow, cancelling the rest when one fails. Timers (`time.sleep`,
 > `core`'s packages (`"option"`, `"cmp"`, `"mem"`, `"iter"`, `"ops"`, `"fmt"`,
 > `"sync/atomic"`, `"future"`, …) all work natively, as do `collections`,
 > `fs`, `thread`, `sync`, `channel`, `time`, the `task` runtime and `net`'s
-> addresses, lookups and blocking TCP and UDP sockets (POSIX systems for now:
-> macOS, Linux and Android). Async sockets come with the runtime's I/O
-> reactor; `-Z run-mir` also runs examples in the interpreter.
+> addresses, lookups and TCP and UDP sockets, blocking or async on the
+> runtime's I/O reactor (kqueue or epoll; POSIX systems for now: macOS, Linux
+> and Android); `-Z run-mir` also runs examples in the interpreter.
 
 Import packages by path. `import "fs"` binds `fs`, and
 `import { HashMap } from "collections"` brings in single names. `Option`,

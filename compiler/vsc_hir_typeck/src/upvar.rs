@@ -264,11 +264,23 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
 
     /// Collects the types of all outer local variables captured by a coroutine body
     /// without invoking `tcx.closure_upvars` (avoiding a recursive `typeck` query cycle).
-    pub fn coroutine_upvar_tys(&self, body: &hir::Body) -> Vec<Ty<'tcx>> {
+    ///
+    /// A variable captured by reference contributes `&T` (or `&mut T` if
+    /// the body mutates it), as the coroutine's field holds.
+    pub fn coroutine_upvar_tys(
+        &self,
+        body: &hir::Body,
+        by_value_all: bool,
+        moved: &FxHashSet<HirId>,
+        mutated: &FxHashSet<HirId>,
+    ) -> Vec<Ty<'tcx>> {
         let mut own = Bindings(FxHashSet::default());
         own.visit_body(body);
         struct UpvarCollector<'a, 'b, 'tcx> {
             fcx: &'a FnCtxt<'b, 'tcx>,
+            by_value_all: bool,
+            moved: &'a FxHashSet<HirId>,
+            mutated: &'a FxHashSet<HirId>,
             own: FxHashSet<HirId>,
             seen: FxHashSet<HirId>,
             tys: Vec<Ty<'tcx>>,
@@ -281,7 +293,15 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                     && self.seen.insert(id)
                 {
                     if let Some(&ty) = self.fcx.locals.borrow().get(&id) {
-                        self.tys.push(self.fcx.infcx.resolve_vars_if_possible(ty));
+                        let ty = self.fcx.infcx.resolve_vars_if_possible(ty);
+                        let ty = if self.by_value_all || self.moved.contains(&id) {
+                            ty
+                        } else {
+                            let tcx = self.fcx.tcx;
+                            let m = if self.mutated.contains(&id) { Mutability::Mut } else { Mutability::Not };
+                            tcx.mk_ref(tcx.regions.re_erased, ty, m)
+                        };
+                        self.tys.push(ty);
                     }
                 }
                 intravisit::walk_expr(self, e);
@@ -289,6 +309,9 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         }
         let mut c = UpvarCollector {
             fcx: self,
+            by_value_all,
+            moved,
+            mutated,
             own: own.0,
             seen: FxHashSet::default(),
             tys: Vec::new(),

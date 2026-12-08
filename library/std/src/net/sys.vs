@@ -10,6 +10,11 @@ import { sizeOf } from "core/mem"
 import { Duration } from "core/time"
 import { Error, ErrorKind, Result } from "std/io"
 import { Instant } from "std/time"
+import { AtomicUint, Ordering } from "core/sync/atomic"
+import { FnMut } from "core/ops"
+import { Box } from "alloc/boxed"
+import { Readiness } from "std/task"
+import { yieldNow } from "std/thread"
 
 unsafe extern "C" {
     func socket(domain: c_int, ty: c_int, protocol: c_int) -> c_int
@@ -216,6 +221,15 @@ package const POLLHUP: int16 = 16
 @cfg(any(target_os = "linux", target_os = "android"))
 package const POLLHUP: int16 = 16
 
+@cfg(not(any(target_os = "linux", target_os = "android")))
+package const SOCK_NONBLOCK: c_int = 0
+@cfg(any(target_os = "linux", target_os = "android"))
+package const SOCK_NONBLOCK: c_int = 0x800
+@cfg(not(any(target_os = "linux", target_os = "android")))
+package const EAGAIN: int32 = 35
+@cfg(any(target_os = "linux", target_os = "android"))
+package const EAGAIN: int32 = 11
+
 /// One `struct pollfd`.
 package struct PollFd {
     fd: c_int
@@ -341,13 +355,68 @@ func checkSize(rc: int) -> Result<uint> {
     if rc < 0 { CoreResult.Err(Error.lastOsError()) } else { CoreResult.Ok(rc as uint) }
 }
 
-/// An open socket, closed on drop.
+func isWouldBlock(r: &Result<uint>) -> bool {
+    match r {
+        CoreResult.Err(e) => e.kind() == ErrorKind.WouldBlock
+        CoreResult.Ok(_) => false
+    }
+}
+
+/// Waits until `fd` has one of `events`, or `timeout` passes (`false`).
+package func waitFd(fd: c_int, events: int16, timeout: Option<Duration>) -> Result<bool> {
+    let start = Instant.now()
+    var pfd = PollFd { fd, events, revents: 0 }
+    loop {
+        let ms: c_int = match timeout {
+            Option.None => -1
+            Option.Some(t) => {
+                let elapsed = start.elapsed()
+                if elapsed >= t {
+                    return CoreResult.Ok(false)
+                }
+                var left = t.saturatingSub(elapsed).asMillis()
+                // Round up, so a sub-millisecond wait isn't a busy loop.
+                if left * 1000000 < t.saturatingSub(elapsed).asNanos() { left += 1 }
+                if left > 0x7FFFFFFF { 0x7FFFFFFF } else { left as c_int }
+            }
+        }
+        let n = unsafe { poll(&mut pfd, 1, ms) }
+        if n > 0 {
+            return CoreResult.Ok(true)
+        }
+        if n < 0 {
+            let e = Error.lastOsError()
+            if e.kind() != ErrorKind.Interrupted {
+                return CoreResult.Err(e)
+            }
+        }
+    }
+}
+
+/// An open socket, closed on drop. The descriptor is always non-blocking:
+/// the `…Blocking` calls wait in `poll(2)` and the async ones in the
+/// reactor, which it joins on its first async call.
 package struct Socket {
     fd: c_int
+    /// `setNonBlocking(true)`: blocking calls fail with `WouldBlock`
+    /// instead of waiting.
+    userNonBlocking: AtomicUint
+    /// Read and write timeouts in nanoseconds; 0 for none.
+    readTimeout: AtomicUint
+    writeTimeout: AtomicUint
+    /// 0, REGISTERING, or a `Box<Readiness>` pointer.
+    readiness: AtomicUint
 }
+
+const REGISTERING: uint = 1
 
 implement Drop for Socket {
     func drop(&mut self) {
+        let p = self.readiness.load(Ordering.Acquire)
+        if p > REGISTERING {
+            // Leave the reactor before the descriptor number can be reused.
+            let _r = unsafe { Box.fromRaw(p as *mut Readiness) }
+        }
         if self.fd >= 0 {
             let _ = unsafe { close(self.fd) }
             self.fd = -1
@@ -355,16 +424,19 @@ implement Drop for Socket {
     }
 }
 
-// Close-on-exec, and on Darwin no SIGPIPE from writes to a closed peer
-// (Linux passes MSG_NOSIGNAL to each send instead).
+// Close-on-exec and non-blocking, and on Darwin no SIGPIPE from writes to
+// a closed peer (Linux passes MSG_NOSIGNAL to each send instead).
 @cfg(not(any(target_os = "linux", target_os = "android")))
 func prepare(fd: c_int) -> Result<()> {
     check(unsafe { fcntl(fd, F_SETFD, FD_CLOEXEC) })?;
+    let flags = check(unsafe { fcntl(fd, F_GETFL) })?
+    check(unsafe { fcntl(fd, F_SETFL, flags | O_NONBLOCK) })?;
     let one: c_int = 1
     check(unsafe { setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one as *const c_int as *const uint8, 4) })?;
     CoreResult.Ok(())
 }
 
+// `socket` and `accept4` already set both flags.
 @cfg(any(target_os = "linux", target_os = "android"))
 func prepare(fd: c_int) -> Result<()> { CoreResult.Ok(()) }
 
@@ -380,7 +452,7 @@ unsafe extern "C" {
 
 @cfg(any(target_os = "linux", target_os = "android"))
 func acceptRaw(fd: c_int, raw: &mut RawAddress) -> c_int {
-    unsafe { accept4(fd, raw.bytes.asMutPtr(), &mut raw.len, SOCK_CLOEXEC) }
+    unsafe { accept4(fd, raw.bytes.asMutPtr(), &mut raw.len, SOCK_CLOEXEC | SOCK_NONBLOCK) }
 }
 
 /// Timeouts must be positive, as in Rust.
@@ -388,22 +460,81 @@ package func zeroTimeout() -> Error {
     Error.fromStatic(ErrorKind.InvalidInput, "cannot set a 0 duration timeout")
 }
 
+func durationNanos(d: Duration) -> uint {
+    let n = d.asNanos()
+    if n > 0xFFFFFFFFFFFFFFFF { 0xFFFFFFFFFFFFFFFF } else { n as uint }
+}
+
+func nanosDuration(n: uint) -> Option<Duration> {
+    if n == 0 { Option.None } else { Option.Some(Duration.fromNanos(n as uint64)) }
+}
+
 implement Socket {
+    func wrap(fd: c_int) -> Socket {
+        Socket {
+            fd,
+            userNonBlocking: AtomicUint.new(0),
+            readTimeout: AtomicUint.new(0),
+            writeTimeout: AtomicUint.new(0),
+            readiness: AtomicUint.new(0),
+        }
+    }
+
     /// A new socket of `ty` (`SOCK_STREAM` or `SOCK_DGRAM`) for `addr`'s family.
     package func new(addr: &SocketAddress, ty: c_int) -> Result<Socket> {
-        let fd = check(unsafe { socket(family(addr), ty | SOCK_CLOEXEC, 0) })?
-        let s = Socket { fd }
-        prepare(fd)?
+        let fd = check(unsafe { socket(family(addr), ty | SOCK_CLOEXEC | SOCK_NONBLOCK, 0) })?
+        let s = Socket.wrap(fd)
+        prepare(fd)?;
         CoreResult.Ok(s)
     }
 
     package func fd(&self) -> c_int { self.fd }
 
-    package func intoFd(self) -> c_int {
-        let fd = self.fd
-        var me = self
-        me.fd = -1
-        fd
+    /// This socket's reactor registration, made on first use.
+    package func readiness(&self) -> Result<&Readiness> {
+        loop {
+            let p = self.readiness.load(Ordering.Acquire)
+            if p > REGISTERING {
+                return CoreResult.Ok(unsafe { &*(p as *const Readiness) })
+            }
+            if p == REGISTERING {
+                yieldNow()
+                continue
+            }
+            if self.readiness.compareExchange(0, REGISTERING, Ordering.AcqRel, Ordering.Acquire).isOk() {
+                match Readiness.register(self.fd) {
+                    CoreResult.Ok(r) => {
+                        let raw = Box.intoRaw(Box.new(r)) as uint
+                        self.readiness.store(raw, Ordering.Release)
+                    }
+                    CoreResult.Err(e) => {
+                        self.readiness.store(0, Ordering.Release)
+                        return CoreResult.Err(e)
+                    }
+                }
+            }
+        }
+    }
+
+    // Runs `op` until it doesn't fail with `WouldBlock`, waiting in
+    // `poll(2)` for `events` up to `timeout` between tries. Rust's blocking
+    // semantics: a timeout fails with `WouldBlock` (EAGAIN), and in
+    // non-blocking mode the first `WouldBlock` is returned as it is.
+    func blocking<T, F: FnMut() -> Result<T>>(&self, events: int16, timeoutNanos: uint, var op: F) -> Result<T> {
+        let timeout = nanosDuration(timeoutNanos)
+        loop {
+            match op() {
+                CoreResult.Err(e) if e.kind() == ErrorKind.WouldBlock => {
+                    if self.userNonBlocking.load(Ordering.Relaxed) != 0 {
+                        return CoreResult.Err(e)
+                    }
+                    if !waitFd(self.fd, events, timeout)? {
+                        return CoreResult.Err(Error.fromRawOsError(EAGAIN))
+                    }
+                }
+                result => return result
+            }
+        }
     }
 
     package func bind(&self, addr: &SocketAddress) -> Result<()> {
@@ -417,87 +548,101 @@ implement Socket {
         CoreResult.Ok(())
     }
 
-    /// `connect`, retried on `EINTR`; a retry that finds the socket already
-    /// connected succeeds.
-    package func connect(&self, addr: &SocketAddress) -> Result<()> {
+    /// Starts a connect: `Ok(true)` if it finished at once, `Ok(false)` if
+    /// it's in progress, retrying on `EINTR`.
+    package func startConnect(&self, addr: &SocketAddress) -> Result<bool> {
         let raw = encodeAddress(addr)
         loop {
             if unsafe { connect(self.fd, raw.bytes.asPtr(), raw.len) } == 0 {
-                return CoreResult.Ok(())
+                return CoreResult.Ok(true)
             }
             let e = Error.lastOsError()
             match e.rawOsError() {
                 Option.Some(c) if c == EINTR => continue
-                Option.Some(c) if c == EISCONN => return CoreResult.Ok(())
+                Option.Some(c) if c == EINPROGRESS => return CoreResult.Ok(false)
+                Option.Some(c) if c == EISCONN => return CoreResult.Ok(true)
                 _ => return CoreResult.Err(e)
             }
         }
     }
 
-    /// A non-blocking `connect`, then `poll` until it finishes or `timeout`
-    /// passes (Rust's `connect_timeout`).
+    /// Whether an in-progress connect has finished: `Ok(())` once it has,
+    /// `WouldBlock` while it hasn't, or the error it failed with.
+    package func connectResult(&self) -> Result<()> {
+        match self.takeError()? {
+            Option.Some(e) => return CoreResult.Err(e)
+            Option.None => {}
+        }
+        var raw = RawAddress.empty()
+        if unsafe { getpeername(self.fd, raw.bytes.asMutPtr(), &mut raw.len) } == 0 {
+            return CoreResult.Ok(())
+        }
+        let e = Error.lastOsError()
+        // The connect may have failed since `SO_ERROR` was read: Darwin
+        // then fails `getpeername` with `EINVAL`, so look again.
+        match self.takeError()? {
+            Option.Some(failed) => return CoreResult.Err(failed)
+            Option.None => {}
+        }
+        if e.kind() == ErrorKind.NotConnected {
+            CoreResult.Err(Error.fromRawOsError(EAGAIN))
+        } else {
+            CoreResult.Err(e)
+        }
+    }
+
+    /// `connect`, waiting for it to finish (Rust's blocking `connect`).
+    package func connect(&self, addr: &SocketAddress) -> Result<()> {
+        if self.startConnect(addr)? {
+            return CoreResult.Ok(())
+        }
+        self.finishConnect(Option.None)
+    }
+
+    /// `connect`, failing with `TimedOut` after `timeout` (Rust's
+    /// `connect_timeout`). A zero timeout is an `InvalidInput` error.
     package func connectTimeout(&self, addr: &SocketAddress, timeout: Duration) -> Result<()> {
         if timeout.isZero() {
             return CoreResult.Err(zeroTimeout())
         }
-        self.setNonBlocking(true)?
-        let raw = encodeAddress(addr)
-        let rc = unsafe { connect(self.fd, raw.bytes.asPtr(), raw.len) }
-        let result = if rc == 0 {
-            CoreResult.Ok(())
-        } else {
-            let e = Error.lastOsError()
-            if e.rawOsError() == Option.Some(EINPROGRESS) {
-                self.waitConnected(timeout)
-            } else {
-                CoreResult.Err(e)
-            }
+        if self.startConnect(addr)? {
+            return CoreResult.Ok(())
         }
-        self.setNonBlocking(false)?
-        result
+        self.finishConnect(Option.Some(timeout))
     }
 
-    func waitConnected(&self, timeout: Duration) -> Result<()> {
+    func finishConnect(&self, timeout: Option<Duration>) -> Result<()> {
         let start = Instant.now()
-        var pfd = PollFd { fd: self.fd, events: POLLOUT, revents: 0 }
         loop {
-            let elapsed = start.elapsed()
-            if elapsed >= timeout {
-                return CoreResult.Err(Error.fromStatic(ErrorKind.TimedOut, "connection timed out"))
+            let left = match timeout {
+                Option.Some(t) => {
+                    let elapsed = start.elapsed()
+                    if elapsed >= t {
+                        return CoreResult.Err(Error.fromStatic(ErrorKind.TimedOut, "connection timed out"))
+                    }
+                    Option.Some(t.saturatingSub(elapsed))
+                }
+                Option.None => Option.None
             }
-            let left = timeout.saturatingSub(elapsed)
-            var ms = left.asMillis()
-            if ms == 0 { ms = 1 }
-            if ms > 0x7FFFFFFF { ms = 0x7FFFFFFF }
-            let n = unsafe { poll(&mut pfd, 1, ms as c_int) }
-            if n < 0 {
-                let e = Error.lastOsError()
-                if e.kind() != ErrorKind.Interrupted {
-                    return CoreResult.Err(e)
+            // Linux reports a failed connect as POLLERR or POLLHUP, macOS
+            // as POLLOUT; SO_ERROR says which it was on both.
+            if waitFd(self.fd, POLLOUT, left)? {
+                match self.connectResult() {
+                    CoreResult.Err(e) if e.kind() == ErrorKind.WouldBlock => {}
+                    result => return result
                 }
-            } else if n > 0 {
-                // Linux reports a failed connect as POLLERR or POLLHUP, macOS
-                // as POLLOUT; SO_ERROR says which it was on both.
-                match self.takeError()? {
-                    Option.Some(e) => return CoreResult.Err(e)
-                    Option.None => {}
-                }
-                if (pfd.revents & (POLLHUP | POLLERR)) != 0 {
-                    return CoreResult.Err(Error.fromStatic(ErrorKind.Uncategorized, "no error set after POLLHUP"))
-                }
-                return CoreResult.Ok(())
             }
         }
     }
 
-    /// `accept`, retried on `EINTR`.
-    package func accept(&self) -> Result<(Socket, SocketAddress)> {
+    /// One `accept` attempt, retried on `EINTR`; `WouldBlock` if nothing waits.
+    package func tryAccept(&self) -> Result<(Socket, SocketAddress)> {
         loop {
             var raw = RawAddress.empty()
             let fd = acceptRaw(self.fd, &mut raw)
             if fd >= 0 {
-                let s = Socket { fd }
-                prepare(fd)?
+                let s = Socket.wrap(fd)
+                prepare(fd)?;
                 let addr = decodeAddress(&raw)?
                 return CoreResult.Ok((s, addr))
             }
@@ -508,23 +653,47 @@ implement Socket {
         }
     }
 
-    package func recv(&self, buf: &mut [uint8], flags: c_int) -> Result<uint> {
+    package func accept(&self) -> Result<(Socket, SocketAddress)> {
+        self.blocking(POLLIN, 0, func() -> Result<(Socket, SocketAddress)> { self.tryAccept() })
+    }
+
+    package func tryRecv(&self, buf: &mut [uint8], flags: c_int) -> Result<uint> {
         checkSize(unsafe { recv(self.fd, buf.asMutPtr(), buf.len(), flags) })
     }
 
-    package func recvFrom(&self, buf: &mut [uint8], flags: c_int) -> Result<(uint, SocketAddress)> {
+    package func tryRecvFrom(&self, buf: &mut [uint8], flags: c_int) -> Result<(uint, SocketAddress)> {
         var raw = RawAddress.empty()
         let n = checkSize(unsafe { recvfrom(self.fd, buf.asMutPtr(), buf.len(), flags, raw.bytes.asMutPtr(), &mut raw.len) })?
         CoreResult.Ok((n, decodeAddress(&raw)?))
     }
 
-    package func send(&self, buf: &[uint8]) -> Result<uint> {
+    package func trySend(&self, buf: &[uint8]) -> Result<uint> {
         checkSize(unsafe { send(self.fd, buf.asPtr(), buf.len(), MSG_NOSIGNAL) })
     }
 
-    package func sendTo(&self, buf: &[uint8], addr: &SocketAddress) -> Result<uint> {
+    package func trySendTo(&self, buf: &[uint8], addr: &SocketAddress) -> Result<uint> {
         let raw = encodeAddress(addr)
         checkSize(unsafe { sendto(self.fd, buf.asPtr(), buf.len(), MSG_NOSIGNAL, raw.bytes.asPtr(), raw.len) })
+    }
+
+    package func recv(&self, buf: &mut [uint8], flags: c_int) -> Result<uint> {
+        let t = self.readTimeout.load(Ordering.Relaxed)
+        self.blocking(POLLIN, t, func() -> Result<uint> { self.tryRecv(buf, flags) })
+    }
+
+    package func recvFrom(&self, buf: &mut [uint8], flags: c_int) -> Result<(uint, SocketAddress)> {
+        let t = self.readTimeout.load(Ordering.Relaxed)
+        self.blocking(POLLIN, t, func() -> Result<(uint, SocketAddress)> { self.tryRecvFrom(buf, flags) })
+    }
+
+    package func send(&self, buf: &[uint8]) -> Result<uint> {
+        let t = self.writeTimeout.load(Ordering.Relaxed)
+        self.blocking(POLLOUT, t, func() -> Result<uint> { self.trySend(buf) })
+    }
+
+    package func sendTo(&self, buf: &[uint8], addr: &SocketAddress) -> Result<uint> {
+        let t = self.writeTimeout.load(Ordering.Relaxed)
+        self.blocking(POLLOUT, t, func() -> Result<uint> { self.trySendTo(buf, addr) })
     }
 
     package func shutdown(&self, how: c_int) -> Result<()> {
@@ -566,42 +735,24 @@ implement Socket {
         CoreResult.Ok(self.option(level, name, 0 as c_int)? != 0)
     }
 
-    /// `SO_RCVTIMEO` or `SO_SNDTIMEO`; `None` waits forever.
-    package func setTimeout(&self, timeout: Option<Duration>, name: c_int) -> Result<()> {
-        let tv = match timeout {
-            Option.Some(d) => {
-                if d.isZero() {
-                    return CoreResult.Err(zeroTimeout())
-                }
-                var secs = d.asSecs() as int64
-                var micros = d.subsecMicros() as int64
-                // Round up so a tiny timeout isn't zero, which means forever.
-                if secs == 0 && micros == 0 { micros = 1 }
-                if secs < 0 { secs = 0x7FFFFFFFFFFFFFFF }
-                TimeVal { secs, micros }
-            }
-            Option.None => TimeVal { secs: 0, micros: 0 }
-        }
-        self.setOption(SOL_SOCKET, name, tv)
+    /// How long blocking reads wait; `None` waits forever.
+    package func setReadTimeout(&self, timeout: Option<Duration>) -> Result<()> {
+        self.readTimeout.store(timeoutNanos(timeout)?, Ordering.Relaxed)
+        CoreResult.Ok(())
     }
 
-    package func timeout(&self, name: c_int) -> Result<Option<Duration>> {
-        let tv = self.option(SOL_SOCKET, name, TimeVal { secs: 0, micros: 0 })?
-        if tv.secs == 0 && tv.micros == 0 {
-            CoreResult.Ok(Option.None)
-        } else {
-            // Darwin's `tv_usec` is 32 bits followed by padding.
-            let micros = (tv.micros & 0xFFFFFFFF) as uint32
-            CoreResult.Ok(Option.Some(Duration.new(tv.secs as uint64, micros * 1000)))
-        }
+    package func setWriteTimeout(&self, timeout: Option<Duration>) -> Result<()> {
+        self.writeTimeout.store(timeoutNanos(timeout)?, Ordering.Relaxed)
+        CoreResult.Ok(())
     }
 
+    package func readTimeout(&self) -> Option<Duration> { nanosDuration(self.readTimeout.load(Ordering.Relaxed)) }
+    package func writeTimeout(&self) -> Option<Duration> { nanosDuration(self.writeTimeout.load(Ordering.Relaxed)) }
+
+    /// Rust's `set_nonblocking` for the blocking calls; async calls never
+    /// block either way.
     package func setNonBlocking(&self, on: bool) -> Result<()> {
-        let flags = check(unsafe { fcntl(self.fd, F_GETFL) })?
-        let next = if on { flags | O_NONBLOCK } else { flags & !O_NONBLOCK }
-        if next != flags {
-            check(unsafe { fcntl(self.fd, F_SETFL, next) })?;
-        }
+        self.userNonBlocking.store(if on { 1 } else { 0 }, Ordering.Relaxed)
         CoreResult.Ok(())
     }
 
@@ -615,18 +766,28 @@ implement Socket {
         }
     }
 
-    /// A second handle to the same socket, close-on-exec.
+    /// A second handle to the same socket, close-on-exec, with the same
+    /// timeouts and mode.
     package func tryClone(&self) -> Result<Socket> {
         let fd = check(unsafe { fcntl(self.fd, F_DUPFD_CLOEXEC, 0) })?
-        CoreResult.Ok(Socket { fd })
+        let s = Socket.wrap(fd)
+        s.userNonBlocking.store(self.userNonBlocking.load(Ordering.Relaxed), Ordering.Relaxed)
+        s.readTimeout.store(self.readTimeout.load(Ordering.Relaxed), Ordering.Relaxed)
+        s.writeTimeout.store(self.writeTimeout.load(Ordering.Relaxed), Ordering.Relaxed)
+        CoreResult.Ok(s)
     }
 }
 
-/// A `struct timeval`. Darwin's `tv_usec` is an `int32` followed by four
-/// bytes of padding, so on little-endian targets one `int64` covers both.
-package struct TimeVal {
-    secs: int64
-    micros: int64
+func timeoutNanos(timeout: Option<Duration>) -> Result<uint> {
+    match timeout {
+        Option.Some(d) => {
+            if d.isZero() {
+                return CoreResult.Err(zeroTimeout())
+            }
+            CoreResult.Ok(durationNanos(d))
+        }
+        Option.None => CoreResult.Ok(0)
+    }
 }
 
 /// A `struct linger`.

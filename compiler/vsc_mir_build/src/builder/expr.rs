@@ -506,6 +506,8 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             ExprKind::UpvarRef { var_hir_id, .. } => {
                 if let Some(&l) = self.var_indices.get(var_hir_id) {
                     (block, Place::from_local(l))
+                } else if let Some(&l) = self.coroutine_ref_upvars.get(var_hir_id) {
+                    (block, Place::from_local(l).deref())
                 } else if let Some((field, field_ty, by_ref)) = self.upvars.get(var_hir_id).copied() {
                     let base = Place::from_local(Local::from_usize(1));
                     let env = if self.env_by_value {
@@ -825,6 +827,9 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
     fn var_place(&mut self, var: vsc_hir::HirId, _ty: Ty<'tcx>, _span: Span) -> Place<'tcx> {
         if let Some(&l) = self.var_indices.get(&var) {
             return Place::from_local(l);
+        }
+        if let Some(&l) = self.coroutine_ref_upvars.get(&var) {
+            return Place::from_local(l).deref();
         }
         if let Some(&(field, field_ty, by_ref)) = self.upvars.get(&var) {
             let base = Place::from_local(Local::from_usize(1));

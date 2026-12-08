@@ -18,7 +18,7 @@ pub use matches::discriminant_value;
 use vsc_data_structures::FxHashMap;
 use vsc_hir::HirId;
 use vsc_hir::def::DefKind;
-use vsc_index::{Idx, IndexVec};
+use vsc_index::IndexVec;
 use vsc_middle::mir::*;
 use vsc_middle::thir::{self, Thir};
 use vsc_middle::ty::{self, Mutability, Ty, TyCtxt, TyKind};
@@ -41,6 +41,7 @@ pub fn mir_built<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
         breakables: Vec::new(),
         upvars: FxHashMap::default(),
         env_by_value: false,
+        coroutine_ref_upvars: FxHashMap::default(),
     };
     let value = thir.value.expect("a body has a value");
     let ret_ty = thir.exprs[value].ty;
@@ -117,7 +118,7 @@ pub fn mir_built<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
                 .field(i, c.field_ty);
             b.push_assign(block, Place::from_local(local), Rvalue::Use(Operand::Move(src)), span);
             if c.by_ref {
-                b.upvars.insert(c.var, (local.index(), c.field_ty, true));
+                b.coroutine_ref_upvars.insert(c.var, local);
             } else {
                 b.var_indices.insert(c.var, local);
             }
@@ -248,10 +249,10 @@ pub fn captures<'tcx>(tcx: TyCtxt<'tcx>, closure: DefId) -> Vec<Capture<'tcx>> {
     f.found
         .into_iter()
         .map(|(var, ty, mutable)| {
-            // For `async func` inner coroutines, `async { ... }` blocks, escaping
-            // (`Send`) closures, or variables moved inside the closure body, capture by value.
+            // `async func` bodies own their captures. `async { ... }` blocks and
+            // function literals do when they escape (typeck decides), and any
+            // variable the body moves is captured by value.
             let by_value = is_async_fn
-                || is_coroutine
                 || capture_all_by_value
                 || moved_vars.is_some_and(|s| s.contains(&var));
             if by_value {
@@ -324,6 +325,9 @@ pub(crate) struct Builder<'a, 'tcx> {
     upvars: FxHashMap<HirId, (usize, Ty<'tcx>, bool)>,
     /// True for `FnOnce` closures whose `_1` environment argument is passed by value.
     env_by_value: bool,
+    /// In an `async` block: the locals holding references to the
+    /// variables it borrows.
+    coroutine_ref_upvars: FxHashMap<HirId, Local>,
 }
 
 impl<'a, 'tcx> Builder<'a, 'tcx> {

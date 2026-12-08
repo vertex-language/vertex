@@ -11,6 +11,13 @@ import { Iterator } from "core/iter"
 import { Debug, Formatter, Result as FmtResult } from "core/fmt"
 import { Duration } from "core/time"
 import { Error, ErrorKind, Result, BlockingReader, BlockingWriter } from "std/io"
+import { Pin } from "core/pin"
+import { Future } from "core/future"
+import { Poll, Context } from "core/task"
+import { Unpin } from "core/marker"
+import { Vec } from "alloc/vec"
+import { Interest } from "std/task"
+import { Sleep, sleep } from "std/time"
 
 /// Which halves of a connection `shutdown` closes.
 @derive(Clone, Copy, PartialEq, Eq, Debug)
@@ -103,6 +110,65 @@ implement TcpStream {
         CoreResult.Ok(TcpStream { socket })
     }
 
+    /// Connects to an address `to` stands for, looking a name up on the
+    /// blocking pool first. Several addresses are raced (RFC 8305): IPv6
+    /// and IPv4 take turns, a new attempt starts every 250 ms or as soon as
+    /// one fails, and the first to connect wins.
+    ///
+    /// ```
+    /// let stream = TcpStream.connect("example.com:80").await?
+    /// ```
+    public async func connect<A: ToSocketAddresses>(to: A) -> Result<TcpStream> {
+        let addrs = resolve(to).await?
+        ConnectRace.new(addrs).await
+    }
+
+    /// Reads some bytes, waiting until there are some; 0 means the peer
+    /// closed its side.
+    public async func read(&self, buf: &mut [uint8]) -> Result<uint> {
+        let s = &self.socket
+        s.readiness()?.io(Interest.Read, func() -> Result<uint> { s.tryRecv(buf, 0) }).await
+    }
+
+    /// Reads exactly `buf.len()` bytes; end-of-file first is an
+    /// `UnexpectedEof` error.
+    public async func readExact(&self, buf: &mut [uint8]) -> Result<()> {
+        var done: uint = 0
+        while done < buf.len() {
+            let n = self.read(&mut buf[done..]).await?
+            if n == 0 {
+                return CoreResult.Err(Error.fromStatic(ErrorKind.UnexpectedEof, "failed to fill whole buffer"))
+            }
+            done += n
+        }
+        CoreResult.Ok(())
+    }
+
+    /// Reads without taking the bytes out of the receive queue.
+    public async func peek(&self, buf: &mut [uint8]) -> Result<uint> {
+        let s = &self.socket
+        s.readiness()?.io(Interest.Read, func() -> Result<uint> { s.tryRecv(buf, MSG_PEEK) }).await
+    }
+
+    /// Writes some of `buf`, waiting until the send buffer has room.
+    public async func write(&self, buf: &[uint8]) -> Result<uint> {
+        let s = &self.socket
+        s.readiness()?.io(Interest.Write, func() -> Result<uint> { s.trySend(buf) }).await
+    }
+
+    /// Writes all of `buf`.
+    public async func writeAll(&self, buf: &[uint8]) -> Result<()> {
+        var done: uint = 0
+        while done < buf.len() {
+            let n = self.write(&buf[done..]).await?
+            if n == 0 {
+                return CoreResult.Err(Error.fromStatic(ErrorKind.WriteZero, "failed to write whole buffer"))
+            }
+            done += n
+        }
+        CoreResult.Ok(())
+    }
+
     /// Reads without taking the bytes out of the receive queue.
     public func peekBlocking(&self, buf: &mut [uint8]) -> Result<uint> {
         self.socket.recv(buf, MSG_PEEK)
@@ -174,13 +240,13 @@ implement TcpStream {
 
     /// How long a read waits before failing with `WouldBlock`; `None` waits
     /// forever. A zero duration is an `InvalidInput` error.
-    public func setReadTimeout(&self, timeout: Option<Duration>) -> Result<()> { self.socket.setTimeout(timeout, SO_RCVTIMEO) }
-    public func readTimeout(&self) -> Result<Option<Duration>> { self.socket.timeout(SO_RCVTIMEO) }
+    public func setReadTimeout(&self, timeout: Option<Duration>) -> Result<()> { self.socket.setReadTimeout(timeout) }
+    public func readTimeout(&self) -> Result<Option<Duration>> { CoreResult.Ok(self.socket.readTimeout()) }
 
     /// How long a write waits before failing with `WouldBlock`; `None` waits
     /// forever. A zero duration is an `InvalidInput` error.
-    public func setWriteTimeout(&self, timeout: Option<Duration>) -> Result<()> { self.socket.setTimeout(timeout, SO_SNDTIMEO) }
-    public func writeTimeout(&self) -> Result<Option<Duration>> { self.socket.timeout(SO_SNDTIMEO) }
+    public func setWriteTimeout(&self, timeout: Option<Duration>) -> Result<()> { self.socket.setWriteTimeout(timeout) }
+    public func writeTimeout(&self) -> Result<Option<Duration>> { CoreResult.Ok(self.socket.writeTimeout()) }
 
     /// In non-blocking mode, a read or write that would wait fails with
     /// `WouldBlock` instead.
@@ -244,25 +310,47 @@ const BACKLOG: c_int = -1
 @cfg(not(any(target_os = "linux", target_os = "android")))
 const BACKLOG: c_int = 128
 
+func listenOn(addr: &SocketAddress) -> Result<TcpListener> {
+    let socket = Socket.new(addr, SOCK_STREAM)?
+    // So a restarted server can bind while old connections linger in
+    // TIME_WAIT.
+    socket.setFlag(SOL_SOCKET, SO_REUSEADDR, true)?
+    socket.bind(addr)?
+    socket.listen(BACKLOG)?
+    CoreResult.Ok(TcpListener { socket })
+}
+
 implement TcpListener {
     /// Listens on the first address `to` stands for that can be bound.
     /// `":port"` binds every interface; port 0 picks a free port, which
     /// `localAddress` reports.
     public func bindBlocking<A: ToSocketAddresses>(to: A) -> Result<TcpListener> {
-        eachAddress(to, func(addr: &SocketAddress) -> Result<TcpListener> {
-            let socket = Socket.new(addr, SOCK_STREAM)?
-            // So a restarted server can bind while old connections linger
-            // in TIME_WAIT.
-            socket.setFlag(SOL_SOCKET, SO_REUSEADDR, true)?
-            socket.bind(addr)?
-            socket.listen(BACKLOG)?
-            CoreResult.Ok(TcpListener { socket })
-        })
+        eachAddress(to, listenOn)
+    }
+
+    /// `bindBlocking`, with a name looked up on the blocking pool.
+    ///
+    /// ```
+    /// let listener = TcpListener.bind("127.0.0.1:8080").await?
+    /// loop {
+    ///     let (stream, peer) = listener.accept().await?
+    ///     task.spawn(serve(stream))
+    /// }
+    /// ```
+    public async func bind<A: ToSocketAddresses>(to: A) -> Result<TcpListener> {
+        tryEach(&resolve(to).await?, listenOn)
     }
 
     /// Waits for a connection; returns it and the peer's address.
     public func acceptBlocking(&self) -> Result<(TcpStream, SocketAddress)> {
         let (socket, addr) = self.socket.accept()?
+        CoreResult.Ok((TcpStream { socket }, addr))
+    }
+
+    /// Waits for a connection without blocking the thread.
+    public async func accept(&self) -> Result<(TcpStream, SocketAddress)> {
+        let s = &self.socket
+        let (socket, addr) = s.readiness()?.io(Interest.Read, func() -> Result<(Socket, SocketAddress)> { s.tryAccept() }).await?
         CoreResult.Ok((TcpStream { socket }, addr))
     }
 
@@ -300,4 +388,133 @@ implement<a> Iterator for IncomingBlocking<a> {
             CoreResult.Err(e) => CoreResult.Err(e)
         })
     }
+}
+
+// RFC 8305's connection attempt delay.
+const ATTEMPT_DELAY_MS: uint64 = 250
+
+/// The connect race behind `TcpStream.connect`.
+struct ConnectRace {
+    /// Addresses not yet tried, in the order to try them.
+    addrs: Vec<SocketAddress>
+    next: uint
+    /// Connects in flight.
+    attempts: Vec<Socket>
+    /// When the next attempt starts if none has finished.
+    delay: Option<Sleep>
+    last: Option<Error>
+}
+
+implement Unpin for ConnectRace {}
+
+implement ConnectRace {
+    func new(addrs: Vec<SocketAddress>) -> ConnectRace {
+        ConnectRace { addrs: interleave(addrs), next: 0, attempts: Vec.new(), delay: Option.None, last: Option.None }
+    }
+
+    // Starts the next address; `Some` if it connected at once.
+    func start(&mut self) -> Option<Socket> {
+        while self.next < self.addrs.len() {
+            let addr = self.addrs[self.next]
+            self.next += 1
+            match Socket.new(&addr, SOCK_STREAM) {
+                CoreResult.Ok(socket) => match socket.startConnect(&addr) {
+                    CoreResult.Ok(true) => return Option.Some(socket)
+                    CoreResult.Ok(false) => {
+                        self.attempts.push(socket)
+                        self.delay = Option.Some(sleep(Duration.fromMillis(ATTEMPT_DELAY_MS)))
+                        return Option.None
+                    }
+                    CoreResult.Err(e) => self.last = Option.Some(e)
+                }
+                CoreResult.Err(e) => self.last = Option.Some(e)
+            }
+        }
+        Option.None
+    }
+}
+
+implement Future for ConnectRace {
+    type Output = Result<TcpStream>
+
+    func poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Result<TcpStream>> {
+        let this = unsafe { self.getUncheckedMut() }
+        loop {
+            if this.attempts.isEmpty() {
+                if this.next >= this.addrs.len() {
+                    return Poll.Ready(CoreResult.Err(match this.last.take() {
+                        Option.Some(e) => e
+                        Option.None => Error.fromStatic(ErrorKind.InvalidInput, "could not resolve to any addresses")
+                    }))
+                }
+                match this.start() {
+                    Option.Some(socket) => return Poll.Ready(CoreResult.Ok(TcpStream { socket }))
+                    Option.None => continue
+                }
+            }
+            // Poll every attempt in flight; the first to finish wins.
+            var i: uint = 0
+            while i < this.attempts.len() {
+                let s = &this.attempts[i]
+                let polled = match s.readiness() {
+                    CoreResult.Ok(r) => r.pollIo(Interest.Write, cx, func() -> Result<()> { s.connectResult() })
+                    CoreResult.Err(e) => Poll.Ready(CoreResult.Err(e))
+                }
+                match polled {
+                    Poll.Ready(CoreResult.Ok(())) => {
+                        let socket = this.attempts.swapRemove(i)
+                        return Poll.Ready(CoreResult.Ok(TcpStream { socket }))
+                    }
+                    Poll.Ready(CoreResult.Err(e)) => {
+                        let _failed = this.attempts.swapRemove(i)
+                        this.last = Option.Some(e)
+                    }
+                    Poll.Pending => i += 1
+                }
+            }
+            if this.next >= this.addrs.len() {
+                if this.attempts.isEmpty() {
+                    continue
+                }
+                return Poll.Pending
+            }
+            if this.attempts.isEmpty() {
+                // A failure starts the next address at once.
+                continue
+            }
+            let fired = match &mut this.delay {
+                Option.Some(d) => Pin.new(d).poll(cx).isReady()
+                Option.None => true
+            }
+            if !fired {
+                return Poll.Pending
+            }
+            match this.start() {
+                Option.Some(socket) => return Poll.Ready(CoreResult.Ok(TcpStream { socket }))
+                Option.None => {}
+            }
+        }
+    }
+}
+
+// Alternates address families, starting with the first address's
+// (RFC 8305 section 4).
+func interleave(addrs: Vec<SocketAddress>) -> Vec<SocketAddress> {
+    if addrs.len() < 3 {
+        return addrs
+    }
+    let firstV6 = addrs[0].isV6()
+    var same = Vec.new()
+    var other = Vec.new()
+    for a in addrs.iter() {
+        if a.isV6() == firstV6 { same.push(*a) } else { other.push(*a) }
+    }
+    var out = Vec.withCapacity(addrs.len())
+    var i: uint = 0
+    while i < same.len() || i < other.len() {
+        if i < same.len() { out.push(same[i]) }
+        if i < other.len() { out.push(other[i]) }
+        i += 1
+    }
+    out
 }

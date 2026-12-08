@@ -27,7 +27,8 @@ fn mir_borrowck<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) {
 /// Runs `mir_borrowck` on every body in the current crate.
 pub fn check_crate(tcx: TyCtxt<'_>) {
     for (local, info) in tcx.defs.iter_enumerated() {
-        let has_body = tcx.body_owned_by(local).is_some() || info.kind == DefKind::Closure;
+        let has_body = tcx.body_owned_by(local).is_some()
+            || matches!(info.kind, DefKind::Closure | DefKind::Coroutine);
         if has_body && info.kind != DefKind::InlineConst {
             tcx.mir_borrowck(local.to_def_id());
         }

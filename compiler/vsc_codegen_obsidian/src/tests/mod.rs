@@ -2460,6 +2460,107 @@ func main() -> Result<(), IoError> {
 }
 
 #[test]
+fn std_net_async_sockets_on_the_reactor() {
+    let src = r#"package main
+
+import { TcpListener, TcpStream, UdpSocket, SocketAddress, Shutdown } from "net"
+import { ErrorKind, BlockingReader, Error as IoError } from "io"
+import { fromUtf8Unchecked } from "str"
+import { Duration } from "time"
+import { Arc } from "sync"
+import "task"
+import "time"
+
+async func echo(s: TcpStream) -> Result<uint, IoError> {
+    var buf: [uint8; 64] = [0; 64]
+    var total: uint = 0
+    loop {
+        let n = s.read(&mut buf).await?
+        if n == 0 { return Ok(total) }
+        s.writeAll(&buf[..n]).await?
+        total += n
+    }
+}
+
+async func main() -> Result<(), IoError> {
+    let listener = TcpListener.bind("127.0.0.1:0").await?
+    let addr = listener.localAddress()?
+    let server = task.spawn(async {
+        let (s, _) = listener.accept().await.unwrap()
+        echo(s).await.unwrap()
+    })
+    let client = TcpStream.connect(addr).await?
+    client.writeAll("hello reactor".asBytes()).await?
+    var buf: [uint8; 13] = [0; 13]
+    client.readExact(&mut buf).await?
+    println("echo: {}", unsafe { fromUtf8Unchecked(&buf) })
+    client.shutdown(Shutdown.Write)?
+    println("server saw {} bytes", server.await)
+
+    let dead = TcpListener.bind("127.0.0.1:0").await?
+    let deadAddr = dead.localAddress()?
+    drop(dead)
+    println("refused: {:?}", TcpStream.connect(deadAddr).await.unwrapErr().kind())
+
+    // A connect race: a dead address first, then a live one.
+    let live = TcpListener.bind("127.0.0.1:0").await?
+    let liveAddr = live.localAddress()?
+    let both = [deadAddr, liveAddr]
+    let c = TcpStream.connect(&both[..]).await?
+    println("raced to the live one: {}", c.remoteAddress()? == liveAddr)
+    let (s, _) = live.accept().await?
+
+    // A read that never finishes, under a timeout.
+    var one: [uint8; 1] = [0; 1]
+    println("timeout: {}", task.timeout(Duration.fromMillis(50), s.read(&mut one)).await.isErr())
+
+    // Two waiters on one socket, borrowed by joined futures, both wake.
+    var x: [uint8; 4] = [0; 4]
+    var y: [uint8; 4] = [0; 4]
+    let writer = async {
+        time.sleep(Duration.fromMillis(20)).await
+        c.writeAll("abcd".asBytes()).await
+    }
+    let (p1, (p2, w)) = task.join(s.peek(&mut x), task.join(s.peek(&mut y), writer)).await
+    println("peeks: {} {} {}", p1?, p2?, w.isOk())
+
+    // Spawned tasks share the stream through an Arc.
+    let shared = Arc.new(s)
+    let s1 = shared.clone()
+    let s2 = shared.clone()
+    let t1 = task.spawn(async { var b: [uint8; 2] = [0; 2]; s1.readExact(&mut b).await.unwrap(); b[0] })
+    let t2 = task.spawn(async { var b: [uint8; 2] = [0; 2]; s2.readExact(&mut b).await.unwrap(); b[0] })
+    let (r1, r2) = (t1.await, t2.await)
+    println("split: {}", r1 + r2 == 97 + 99)
+
+    // The blocking forms still block, and setNonBlocking makes them fail fast.
+    var blocking = TcpStream.connect(liveAddr).await?
+    blocking.setNonBlocking(true)?
+    println("nonblocking: {:?}", blocking.readBlocking(&mut one).unwrapErr().kind())
+
+    let a = UdpSocket.bind("127.0.0.1:0").await?
+    let b = UdpSocket.bind("127.0.0.1:0").await?
+    let bAddr = b.localAddress()?
+    let pong = task.spawn(async {
+        var ub: [uint8; 16] = [0; 16]
+        let (n, from) = b.recvFrom(&mut ub).await.unwrap()
+        b.sendTo(&ub[..n], from).await.unwrap()
+    })
+    a.sendTo("ping".asBytes(), bAddr).await?
+    var ub: [uint8; 16] = [0; 16]
+    let (n, from) = a.recvFrom(&mut ub).await?
+    pong.await
+    a.connect(bAddr).await?
+    println("udp: {n} from b={}", from == bAddr)
+    Ok(())
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_net_async_sockets_on_the_reactor");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(stdout, "echo: hello reactor\nserver saw 13 bytes\nrefused: ConnectionRefused\nraced to the live one: true\ntimeout: true\npeeks: 4 4 true\nsplit: true\nnonblocking: WouldBlock\nudp: 4 from b=true\n");
+}
+
+#[test]
 fn closures_through_fnmut_variant_methods_and_duration_debug() {
     let src = r#"package main
 

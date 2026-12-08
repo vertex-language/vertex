@@ -1,0 +1,10 @@
+error[E0382]: use of moved value: `u`
+  --> $DIR/async-captures.vs:22:29
+   |
+22 |     let second = task.spawn(async { u.id }) //~ ERROR use of moved value: `u`
+   |                             ^^^^^^^^^^^^^^
+   |
+   = note: value used here after move
+
+error: aborting due to 1 previous error
+

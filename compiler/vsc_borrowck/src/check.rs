@@ -358,6 +358,16 @@ impl<'mir, 'tcx> BorrowckCtxt<'mir, 'tcx> {
     }
 
     fn check_place_move(&mut self, loc: Location, place: &Place<'tcx>, span: Span) {
+        // A coroutine's prologue moves its captures out of its own state
+        // (`(*_1 as Unresumed).i`), which it owns despite the `&mut`.
+        if place.local.index() == 1
+            && matches!(place.projection.as_slice(), [PlaceElem::Deref, PlaceElem::Downcast(0), ..])
+            && self.body.local_decls.get(place.local).is_some_and(|d| {
+                matches!(d.ty.kind(), TyKind::Ref(_, t, Mutability::Mut) if matches!(t.kind(), TyKind::Coroutine(..)))
+            })
+        {
+            return;
+        }
         if has_deref(place) {
             if let Some(deref_pos) = place.projection.iter().position(|e| matches!(e, PlaceElem::Deref)) {
                 let base = Place {
