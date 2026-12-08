@@ -8,12 +8,12 @@ import { Result as CoreResult } from "core/result"
 import { Drop } from "core/ops"
 import { sizeOf } from "core/mem"
 import { Duration } from "core/time"
-import { Error, ErrorKind, Result } from "std/io"
+import { Error, ErrorKind, Result, Slice } from "std/io"
 import { Instant } from "std/time"
 import { AtomicUint, Ordering } from "core/sync/atomic"
 import { FnMut } from "core/ops"
 import { Box } from "alloc/boxed"
-import { Readiness } from "std/task"
+import { Readiness, Interest } from "std/task"
 import { yieldNow } from "std/thread"
 
 unsafe extern "C" {
@@ -34,6 +34,7 @@ unsafe extern "C" {
     func close(fd: c_int) -> c_int
     func fcntl(fd: c_int, cmd: c_int, ...) -> c_int
     func poll(fds: *mut PollFd, count: uint, timeoutMs: c_int) -> c_int
+    func writev(fd: c_int, iov: *const Slice, count: c_int) -> int
 }
 
 @cfg(not(any(target_os = "linux", target_os = "android")))
@@ -674,6 +675,27 @@ implement Socket {
     package func trySendTo(&self, buf: &[uint8], addr: &SocketAddress) -> Result<uint> {
         let raw = encodeAddress(addr)
         checkSize(unsafe { sendto(self.fd, buf.asPtr(), buf.len(), MSG_NOSIGNAL, raw.bytes.asPtr(), raw.len) })
+    }
+
+    /// Up to `IOV_MAX` buffers in one `writev`. `io.Slice` has `iovec`'s
+    /// layout; the process ignores `SIGPIPE`, so a closed peer is `EPIPE`.
+    package func tryWritev(&self, bufs: &[Slice]) -> Result<uint> {
+        let count = if bufs.len() > 1024 { 1024 } else { bufs.len() }
+        checkSize(unsafe { writev(self.fd, bufs.asPtr(), count as c_int) })
+    }
+
+    // The async forms, waiting in the reactor.
+
+    package async func recvAsync(&self, buf: &mut [uint8], flags: c_int) -> Result<uint> {
+        self.readiness()?.io(Interest.Read, func() -> Result<uint> { self.tryRecv(buf, flags) }).await
+    }
+
+    package async func sendAsync(&self, buf: &[uint8]) -> Result<uint> {
+        self.readiness()?.io(Interest.Write, func() -> Result<uint> { self.trySend(buf) }).await
+    }
+
+    package async func writevAsync(&self, bufs: &[Slice]) -> Result<uint> {
+        self.readiness()?.io(Interest.Write, func() -> Result<uint> { self.tryWritev(bufs) }).await
     }
 
     package func recv(&self, buf: &mut [uint8], flags: c_int) -> Result<uint> {

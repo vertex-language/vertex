@@ -10,7 +10,7 @@ import { PartialEq, Eq } from "core/cmp"
 import { Iterator } from "core/iter"
 import { Debug, Formatter, Result as FmtResult } from "core/fmt"
 import { Duration } from "core/time"
-import { Error, ErrorKind, Result, BlockingReader, BlockingWriter } from "std/io"
+import { Error, ErrorKind, Result, BlockingReader, BlockingWriter, Reader, Writer, Slice } from "std/io"
 import { Pin } from "core/pin"
 import { Future } from "core/future"
 import { Poll, Context } from "core/task"
@@ -126,8 +126,7 @@ implement TcpStream {
     /// Reads some bytes, waiting until there are some; 0 means the peer
     /// closed its side.
     public async func read(&self, buf: &mut [uint8]) -> Result<uint> {
-        let s = &self.socket
-        s.readiness()?.io(Interest.Read, func() -> Result<uint> { s.tryRecv(buf, 0) }).await
+        self.socket.recvAsync(buf, 0).await
     }
 
     /// Reads exactly `buf.len()` bytes; end-of-file first is an
@@ -146,14 +145,17 @@ implement TcpStream {
 
     /// Reads without taking the bytes out of the receive queue.
     public async func peek(&self, buf: &mut [uint8]) -> Result<uint> {
-        let s = &self.socket
-        s.readiness()?.io(Interest.Read, func() -> Result<uint> { s.tryRecv(buf, MSG_PEEK) }).await
+        self.socket.recvAsync(buf, MSG_PEEK).await
     }
 
     /// Writes some of `buf`, waiting until the send buffer has room.
     public async func write(&self, buf: &[uint8]) -> Result<uint> {
-        let s = &self.socket
-        s.readiness()?.io(Interest.Write, func() -> Result<uint> { s.trySend(buf) }).await
+        self.socket.sendAsync(buf).await
+    }
+
+    /// Writes from several buffers in one `writev`.
+    public async func writeVectored(&self, bufs: &[Slice]) -> Result<uint> {
+        self.socket.writevAsync(bufs).await
     }
 
     /// Writes all of `buf`.
@@ -260,6 +262,31 @@ implement TcpStream {
 
     /// The file descriptor, still owned by the stream.
     public func asRawFd(&self) -> c_int { self.socket.fd() }
+}
+
+// The async traits, for `TcpStream` and (as Rust does for `Read`) for
+// `&TcpStream`, so tasks sharing a stream can each read or write it.
+
+implement Reader for TcpStream {
+    async func read(&mut self, buf: &mut [uint8]) -> Result<uint> { self.socket.recvAsync(buf, 0).await }
+}
+
+implement Writer for TcpStream {
+    async func write(&mut self, buf: &[uint8]) -> Result<uint> { self.socket.sendAsync(buf).await }
+    async func writeVectored(&mut self, bufs: &[Slice]) -> Result<uint> { self.socket.writevAsync(bufs).await }
+    async func flush(&mut self) -> Result<()> { CoreResult.Ok(()) }
+    async func close(&mut self) -> Result<()> { self.socket.shutdown(shutdownHow(Shutdown.Write)) }
+}
+
+implement<a> Reader for &a TcpStream {
+    async func read(&mut self, buf: &mut [uint8]) -> Result<uint> { self.socket.recvAsync(buf, 0).await }
+}
+
+implement<a> Writer for &a TcpStream {
+    async func write(&mut self, buf: &[uint8]) -> Result<uint> { self.socket.sendAsync(buf).await }
+    async func writeVectored(&mut self, bufs: &[Slice]) -> Result<uint> { self.socket.writevAsync(bufs).await }
+    async func flush(&mut self) -> Result<()> { CoreResult.Ok(()) }
+    async func close(&mut self) -> Result<()> { self.socket.shutdown(shutdownHow(Shutdown.Write)) }
 }
 
 implement BlockingReader for TcpStream {

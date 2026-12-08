@@ -1805,6 +1805,51 @@ what they mean in Rust.
 
 ---
 
+## Byte streams
+
+`io.Reader` and `io.Writer` are the async stream traits (tokio's `AsyncRead`
+and `AsyncWrite`, with Go's names). `io.BlockingReader` and
+`io.BlockingWriter` are the blocking forms (Rust's `Read` and `Write`).
+
+```rust
+// Rust (tokio)
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+async fn relay<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(r: &mut R, w: &mut W) -> std::io::Result<u64> {
+    let n = tokio::io::copy(r, w).await?;
+    w.shutdown().await?;
+    Ok(n)
+}
+```
+
+```vertex
+// Vertex
+import { Reader, Writer } from "io"
+import "io"
+
+async func relay<R: Reader, W: Writer>(r: &mut R, w: &mut W) -> io.Result<uint64> {
+    let n = io.copy(r, w).await?
+    w.close().await?
+    Ok(n)
+}
+```
+
+| Trait | Required | Provided |
+| --- | --- | --- |
+| `Reader` | `read` | `readExact`, `readToEnd`, `readText`, `take`, `chain` |
+| `Writer` | `write`, `flush`, `close` | `writeVectored`, `writeAll`, `writeText` |
+
+`close` flushes and ends the stream: a TCP stream sends FIN, and TLS sends
+`close_notify`. It's on the trait because `drop` can't wait. `writeVectored`
+takes `io.Slice` buffers and is one `writev` on a socket.
+
+They're implemented for `TcpStream` and `&TcpStream`, a byte slice (reading
+takes bytes off its front), `Vec<uint8>` (writing appends), and `io.stdin()`,
+`io.stdout()` and `io.stderr()`, which run on the blocking pool. No `Unpin`
+bound is needed.
+
+---
+
 ## Networking
 
 ```rust

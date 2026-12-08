@@ -2561,6 +2561,76 @@ async func main() -> Result<(), IoError> {
 }
 
 #[test]
+fn std_io_reader_and_writer_traits() {
+    let src = r#"package main
+
+import { TcpListener, TcpStream } from "net"
+import { Reader, Writer, Slice, ErrorKind, Error as IoError } from "io"
+import "io"
+import "task"
+
+// Generic over the traits, so it takes a slice, a socket or stdin alike.
+async func pipe<R: Reader, W: Writer>(r: &mut R, w: &mut W) -> Result<uint64, IoError> {
+    let n = io.copy(r, w).await?
+    w.close().await?
+    Ok(n)
+}
+
+async func main() -> Result<(), IoError> {
+    // In memory: a byte slice reads, a Vec writes.
+    var src: &[uint8] = "hello world".asBytes()
+    var out: Vec<uint8> = Vec.new()
+    println("copied {}", pipe(&mut src, &mut out).await?)
+    println("left in src: {}", src.len())
+
+    var r = "abcdef".asBytes().take(4).chain("XY".asBytes())
+    var text = String.new()
+    println("read {} {text:?}", r.readText(&mut text).await?)
+    var short: &[uint8] = "ab".asBytes()
+    var three: [uint8; 3] = [0; 3]
+    println("readExact: {:?}", short.readExact(&mut three).await.unwrapErr().kind())
+    let invalid: [uint8; 2] = [0xff, 0xfe]
+    var bad: &[uint8] = &invalid
+    println("readText: {:?}", bad.readText(&mut text).await.unwrapErr().kind())
+
+    var w: Vec<uint8> = Vec.new()
+    let parts = [Slice.new("ab".asBytes()), Slice.new("".asBytes()), Slice.new("cd".asBytes())]
+    println("vectored {}", w.writeVectored(&parts).await?)
+    w.writeText("!").await?
+    println("{:?}", w)
+
+    // Over TCP: writeVectored is one writev, and close sends FIN.
+    let listener = TcpListener.bind("127.0.0.1:0").await?
+    let addr = listener.localAddress()?
+    let server = task.spawn(async {
+        var (s, _) = listener.accept().await.unwrap()
+        var got = String.new()
+        s.readText(&mut got).await.unwrap()
+        let reply = [Slice.new("got: ".asBytes()), Slice.new(got.asBytes())]
+        s.writeVectored(&reply).await.unwrap()
+        s.close().await.unwrap()
+    })
+    var client = TcpStream.connect(addr).await?
+    var msg: &[uint8] = "over tcp".asBytes()
+    println("sent {}", pipe(&mut msg, &mut client).await?)
+    // `&TcpStream` is a Reader too.
+    var shared = &client
+    var reply = String.new()
+    shared.readText(&mut reply).await?
+    println("{reply}")
+    server.await
+
+    var stdout = io.stdout()
+    stdout.writeAll("to stdout\n".asBytes()).await?
+    Ok(())
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_io_reader_and_writer_traits");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(stdout, "copied 11\nleft in src: 0\nread 6 \"abcdXY\"\nreadExact: UnexpectedEof\nreadText: InvalidData\nvectored 4\n[97, 98, 99, 100, 33]\nsent 8\ngot: over tcp\nto stdout\n");
+}
+
+#[test]
 fn closures_through_fnmut_variant_methods_and_duration_debug() {
     let src = r#"package main
 

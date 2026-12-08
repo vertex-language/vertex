@@ -200,6 +200,20 @@ implement<T> Vec<T> {
         }
     }
 
+    /// Resizes the vector to `newLen` elements: truncates, or appends clones
+    /// of `value`.
+    public func resize(&mut self, newLen: uint, value: T) where T: Clone {
+        if newLen <= self.len {
+            self.truncate(newLen)
+            return
+        }
+        self.reserve(newLen - self.len)
+        while self.len + 1 < newLen {
+            self.push(value.clone())
+        }
+        self.push(value)
+    }
+
     /// Returns an iterator over the elements of the vector.
     public func iter<a>(&a self) -> SliceIter<a, T> {
         self.asSlice().iter()
