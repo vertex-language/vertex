@@ -1848,6 +1848,25 @@ takes bytes off its front), `Vec<uint8>` (writing appends), and `io.stdin()`,
 `io.stdout()` and `io.stderr()`, which run on the blocking pool. No `Unpin`
 bound is needed.
 
+Both traits also work as `dyn Reader` and `dyn Writer`, which Rust can't do
+with `async fn` in a trait. Calling an `async func` through `dyn` returns
+its future boxed, as `Pin<Box<dyn Future<Output = T>>>` (what the
+`async-trait` crate does by hand). On `dyn Trait + Send` that box is
+`dyn Future + Send`, so the call can sit in a spawned task. `&mut R` and
+`Box<R>` are readers and writers too, and `io.copy` takes unsized ones:
+
+```vertex
+var streams: Vec<Box<dyn Reader>> = Vec.new()
+streams.push(Box.new("abc".asBytes()))
+streams.push(Box.new(socket.take(512)))
+for r in streams.iterMut() {
+    io.copy(&mut **r, &mut out).await?
+}
+```
+
+This holds for any trait: an `async func` without type parameters doesn't
+stop a trait being `dyn`.
+
 ---
 
 ## Networking

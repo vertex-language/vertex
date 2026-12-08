@@ -158,6 +158,17 @@ fn collect_instance<'tcx>(
                 );
             }
         }
+        InstanceKind::AsyncBoxShim(method) => {
+            // The method itself, and `boxFuture` for its future.
+            if let Some(target) = Instance::try_resolve(tcx, method, instance.args) {
+                enqueue(tcx, MonoItem::Fn(target), visited, worklist);
+            }
+            if let Some(box_future) = tcx.lang_items().get(LangItem::BoxFuture) {
+                let fut = instance.async_shim_future(tcx);
+                let inst = Instance::new_raw(box_future, tcx.mk_args(&[vsc_middle::ty::GenericArg::Type(fut)]));
+                enqueue(tcx, MonoItem::Fn(inst), visited, worklist);
+            }
+        }
         InstanceKind::Item(def_id)
         | InstanceKind::FnPtrShim(def_id, _)
         | InstanceKind::ReifyShim(def_id)
@@ -422,16 +433,13 @@ fn visit_rvalue<'tcx>(
                             principal_args,
                             concrete_ty,
                         ) {
+                            let entry = Instance::vtable_entry(tcx, method_def, method_trait_args);
+                            if !matches!(entry.def, InstanceKind::Item(_)) {
+                                enqueue(tcx, MonoItem::Fn(entry), visited, worklist);
+                            }
                             if let Some(resolved) =
                                 Instance::try_resolve(tcx, method_def, method_trait_args)
                             {
-                                if resolved.def.requires_caller_location(tcx) {
-                                    let shim = Instance {
-                                        def: InstanceKind::ReifyShim(resolved.def_id()),
-                                        args: resolved.args,
-                                    };
-                                    enqueue(tcx, MonoItem::Fn(shim), visited, worklist);
-                                }
                                 enqueue(tcx, MonoItem::Fn(resolved), visited, worklist);
                             }
                         }

@@ -9,6 +9,7 @@ import { Result as CoreResult } from "core/result"
 import { Sized } from "core/marker"
 import { fromUtf8 } from "core/str"
 import { Vec } from "alloc/vec"
+import { Box } from "alloc/boxed"
 import { String } from "alloc/string"
 import { spawnBlocking } from "std/task"
 
@@ -150,7 +151,7 @@ public trait Writer {
 
 /// Copies `reader` to `writer` until the reader ends, and returns how many
 /// bytes it copied. It doesn't flush or close `writer`.
-public async func copy<R: Reader, W: Writer>(reader: &mut R, writer: &mut W) -> Result<uint64> {
+public async func copy<R: Reader + ?Sized, W: Writer + ?Sized>(reader: &mut R, writer: &mut W) -> Result<uint64> {
     var buf: [uint8; 8192] = [0; 8192]
     var total: uint64 = 0
     loop {
@@ -216,6 +217,31 @@ implement<A: Reader, B: Reader> Reader for Chain<A, B> {
         }
         self.second.read(buf).await
     }
+}
+
+// A reference or box to a reader or writer is one too, so
+// `Box<dyn Reader>` goes wherever a `Reader` does.
+
+implement<a, R: Reader + ?Sized> Reader for &a mut R {
+    async func read(&mut self, buf: &mut [uint8]) -> Result<uint> { (**self).read(buf).await }
+}
+
+implement<R: Reader + ?Sized> Reader for Box<R> {
+    async func read(&mut self, buf: &mut [uint8]) -> Result<uint> { (**self).read(buf).await }
+}
+
+implement<a, W: Writer + ?Sized> Writer for &a mut W {
+    async func write(&mut self, buf: &[uint8]) -> Result<uint> { (**self).write(buf).await }
+    async func writeVectored(&mut self, bufs: &[Slice]) -> Result<uint> { (**self).writeVectored(bufs).await }
+    async func flush(&mut self) -> Result<()> { (**self).flush().await }
+    async func close(&mut self) -> Result<()> { (**self).close().await }
+}
+
+implement<W: Writer + ?Sized> Writer for Box<W> {
+    async func write(&mut self, buf: &[uint8]) -> Result<uint> { (**self).write(buf).await }
+    async func writeVectored(&mut self, bufs: &[Slice]) -> Result<uint> { (**self).writeVectored(bufs).await }
+    async func flush(&mut self) -> Result<()> { (**self).flush().await }
+    async func close(&mut self) -> Result<()> { (**self).close().await }
 }
 
 /// Reading a byte slice takes bytes off its front (Rust's `Read for &[u8]`).

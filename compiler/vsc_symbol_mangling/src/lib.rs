@@ -60,6 +60,11 @@ fn symbol_name<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> SymbolName<
             append_def_path(tcx, def_id, &mut out, &mut hash);
             out.push_str("$reify");
         }
+        InstanceKind::AsyncBoxShim(def_id) => {
+            hash.write_u8(b'A');
+            append_def_path(tcx, def_id, &mut out, &mut hash);
+            out.push_str("$boxed");
+        }
         InstanceKind::VTableShim(def_id) => {
             hash.write_u8(b'V');
             append_def_path(tcx, def_id, &mut out, &mut hash);

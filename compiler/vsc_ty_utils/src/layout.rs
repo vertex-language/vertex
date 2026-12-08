@@ -9,7 +9,7 @@ use vsc_middle::ty::layout::{
     LayoutCalculatorError, LayoutCx, LayoutError, LayoutOf, Primitive, ReprOptions, Scalar,
     TyAndLayout, VariantIdx, WrappingRange, float_to_abi,
 };
-use vsc_middle::ty::{AdtKind, ConstKind, Ty, TyCtxt, TyKind};
+use vsc_middle::ty::{AdtKind, AliasTy, ConstKind, Ty, TyCtxt, TyKind};
 use vsc_span::def_id::DefId;
 
 fn map_error<'tcx>(
@@ -126,25 +126,10 @@ pub(crate) fn layout_of<'tcx>(
     match *ty.kind() {
         TyKind::Error => Err(LayoutError::ReferencesError),
         TyKind::Param(_) | TyKind::Infer(_) => Err(LayoutError::TooGeneric(ty)),
-        TyKind::Alias(alias) => {
-            let infcx = vsc_infer::InferCtxt::new(tcx);
-            let param_env = vsc_trait_selection::ParamEnv::default();
-            let selcx = vsc_trait_selection::SelectionCtxt::new(&infcx, &param_env);
-            if let Some((norm, nested)) = selcx.normalize_projection(alias, vsc_span::DUMMY_SP) {
-                let fulfill = vsc_trait_selection::FulfillCtxt::default();
-                for o in nested {
-                    fulfill.register(o);
-                }
-                let _ = fulfill.select_where_possible(&selcx);
-                let norm = vsc_trait_selection::normalize(&selcx, &fulfill, norm, vsc_span::DUMMY_SP);
-                let _ = fulfill.select_where_possible(&selcx);
-                let norm = tcx.reveal_opaque(tcx.erase_regions(infcx.resolve_vars_if_possible(norm)));
-                if norm != ty && norm != tcx.types.error {
-                    return cx.layout_of(norm);
-                }
-            }
-            Err(LayoutError::TooGeneric(ty))
-        }
+        TyKind::Alias(alias) => match normalize_alias(tcx, alias) {
+            Some(norm) if norm != ty => cx.layout_of(norm),
+            _ => Err(LayoutError::TooGeneric(ty)),
+        },
 
         TyKind::Never => alloc(vsc_abi::LayoutData::never_type(&cx)),
 
@@ -251,6 +236,19 @@ pub(crate) fn layout_of<'tcx>(
         }
 
         TyKind::RawPtr(pointee, _) | TyKind::Ref(_, pointee, _) => {
+            // Whether the pointer is fat depends on what the pointee
+            // normalizes to (`&mut <Box<dyn F> as Deref>.Target` is `&mut dyn F`).
+            if let TyKind::Alias(alias) = *pointee.kind()
+                && let Some(norm) = normalize_alias(tcx, alias)
+                && norm != pointee
+            {
+                let normalized = match *ty.kind() {
+                    TyKind::Ref(r, _, m) => tcx.mk_ref(r, norm, m),
+                    TyKind::RawPtr(_, m) => tcx.mk_ty(TyKind::RawPtr(norm, m)),
+                    _ => unreachable!(),
+                };
+                return cx.layout_of(normalized);
+            }
             let non_null = matches!(ty.kind(), TyKind::Ref(..));
             let ptr_scalar = Scalar::Initialized {
                 value: Primitive::Pointer(AddressSpace::DATA),
@@ -451,4 +449,22 @@ pub(crate) fn layout_of<'tcx>(
             alloc(data)
         }
     }
+}
+
+/// A projection normalized for codegen, with opaque types revealed, or
+/// `None` if it can't be.
+fn normalize_alias<'tcx>(tcx: TyCtxt<'tcx>, alias: AliasTy<'tcx>) -> Option<Ty<'tcx>> {
+    let infcx = vsc_infer::InferCtxt::new(tcx);
+    let param_env = vsc_trait_selection::ParamEnv::default();
+    let selcx = vsc_trait_selection::SelectionCtxt::new(&infcx, &param_env);
+    let (norm, nested) = selcx.normalize_projection(alias, vsc_span::DUMMY_SP)?;
+    let fulfill = vsc_trait_selection::FulfillCtxt::default();
+    for o in nested {
+        fulfill.register(o);
+    }
+    let _ = fulfill.select_where_possible(&selcx);
+    let norm = vsc_trait_selection::normalize(&selcx, &fulfill, norm, vsc_span::DUMMY_SP);
+    let _ = fulfill.select_where_possible(&selcx);
+    let norm = tcx.reveal_opaque(tcx.erase_regions(infcx.resolve_vars_if_possible(norm)));
+    if norm == tcx.types.error { None } else { Some(norm) }
 }

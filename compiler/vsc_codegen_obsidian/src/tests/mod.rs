@@ -2631,6 +2631,72 @@ async func main() -> Result<(), IoError> {
 }
 
 #[test]
+fn std_io_dyn_reader_and_writer() {
+    let src = r#"package main
+
+import { TcpListener, TcpStream } from "net"
+import { Reader, Writer, Error as IoError } from "io"
+import { fromUtf8 } from "str"
+import "io"
+import "task"
+
+// Through `dyn`, an async method's future is boxed for the caller.
+async func pump(r: &mut dyn Reader, w: &mut dyn Writer) -> Result<uint64, IoError> {
+    let n = io.copy(r, w).await?
+    w.flush().await?
+    Ok(n)
+}
+
+async func main() -> Result<(), IoError> {
+    var readers: Vec<Box<dyn Reader>> = Vec.new()
+    readers.push(Box.new("abc".asBytes()))
+    readers.push(Box.new("hello".asBytes().take(2)))
+    var out: Vec<uint8> = Vec.new()
+    for r in readers.iterMut() {
+        println("pumped {}", pump(&mut **r, &mut out).await?)
+    }
+    println("{}", fromUtf8(out.asSlice()).unwrap())
+
+    // Provided methods run their default bodies behind the vtable.
+    var boxed: Box<dyn Reader> = Box.new("0123456789".asBytes())
+    var four: [uint8; 4] = [0; 4]
+    boxed.readExact(&mut four).await?
+    println("{:?}", four)
+    var rest = String.new()
+    boxed.readText(&mut rest).await?
+    println("{rest}")
+
+    // `Box<dyn Reader>` is a Reader, so the adapters take it.
+    var limited = Box.new("abcdef".asBytes()).take(3)
+    var dynLimited: Box<dyn Reader> = Box.new(limited)
+    var chained = dynLimited.chain("!".asBytes())
+    var t = String.new()
+    chained.readText(&mut t).await?
+    println("{t}")
+
+    // `dyn Writer + Send` crosses into a spawned task.
+    let listener = TcpListener.bind("127.0.0.1:0").await?
+    let addr = listener.localAddress()?
+    let client = TcpStream.connect(addr).await?
+    var (server, _) = listener.accept().await?
+    var w: Box<dyn Writer + Send> = Box.new(client)
+    let sender = task.spawn(async {
+        w.writeAll("over dyn".asBytes()).await.unwrap()
+        w.close().await.unwrap()
+    })
+    var got = String.new()
+    server.readText(&mut got).await?
+    sender.await
+    println("{got}")
+    Ok(())
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_io_dyn_reader_and_writer");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(stdout, "pumped 3\npumped 2\nabche\n[48, 49, 50, 51]\n456789\nabc!\nover dyn\n");
+}
+
+#[test]
 fn closures_through_fnmut_variant_methods_and_duration_debug() {
     let src = r#"package main
 

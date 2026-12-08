@@ -40,6 +40,23 @@ fn fn_sig_for_instance<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> ty:
         };
     }
 
+    // The method's own parameters, and its future boxed.
+    if let InstanceKind::AsyncBoxShim(def_id) = instance.def {
+        let poly = tcx.fn_sig(def_id);
+        let n = poly.value.inputs_and_output.len();
+        let mut io: Vec<Ty<'tcx>> = poly.value.inputs_and_output[..n - 1]
+            .iter()
+            .map(|&t| tcx.reveal_opaque(instance.instantiate_ty(tcx, t)))
+            .collect();
+        io.push(instance.async_box_shim_output(tcx));
+        return ty::FnSig {
+            inputs_and_output: tcx.mk_type_list(&io),
+            c_variadic: poly.value.c_variadic,
+            safety: poly.value.safety,
+            abi: poly.value.abi,
+        };
+    }
+
     if let InstanceKind::Item(def_id) = instance.def
         && matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn)
     {

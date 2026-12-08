@@ -21,6 +21,10 @@ pub enum InstanceKind<'tcx> {
     Virtual(DefId, usize),
     ClosureOnceShim { call_once: DefId, closure: DefId, track_caller: bool },
     DropGlue(DefId, Option<Ty<'tcx>>),
+    /// The vtable entry of an `async func` trait method: calls the method
+    /// for the concrete `Self` in `args` and returns its future boxed, as
+    /// `Pin<Box<dyn Future<Output = T>>>`.
+    AsyncBoxShim(DefId),
 }
 
 impl<'tcx> InstanceKind<'tcx> {
@@ -33,6 +37,7 @@ impl<'tcx> InstanceKind<'tcx> {
             | InstanceKind::ReifyShim(def_id)
             | InstanceKind::FnPtrShim(def_id, _)
             | InstanceKind::Virtual(def_id, _)
+            | InstanceKind::AsyncBoxShim(def_id)
             | InstanceKind::DropGlue(def_id, _) => def_id,
             InstanceKind::ClosureOnceShim { call_once, .. } => call_once,
         }
@@ -61,6 +66,7 @@ impl<'tcx> InstanceKind<'tcx> {
             | InstanceKind::DropGlue(..)
             | InstanceKind::FnPtrShim(..)
             | InstanceKind::ReifyShim(..)
+            | InstanceKind::AsyncBoxShim(..)
             | InstanceKind::VTableShim(..) => true,
             InstanceKind::Intrinsic(_) | InstanceKind::Virtual(..) => false,
         }
@@ -99,6 +105,40 @@ impl<'tcx> Instance<'tcx> {
     #[inline]
     pub fn def_id(&self) -> DefId {
         self.def.def_id()
+    }
+
+    /// What a vtable slot for the trait method `method` (with the concrete
+    /// `Self` in `args`) points to: the method itself, a shim that passes
+    /// its location to a `@trackCaller` one, or for an `async func` a shim
+    /// that boxes the future.
+    pub fn vtable_entry(tcx: TyCtxt<'tcx>, method: DefId, args: GenericArgsRef<'tcx>) -> Self {
+        if let TyKind::Opaque(opaque, _) = *tcx.fn_sig(method).skip_binder().output().kind()
+            && tcx.async_trait_future(opaque) == Some(method)
+        {
+            return Instance { def: InstanceKind::AsyncBoxShim(method), args };
+        }
+        let inst = Instance::try_resolve(tcx, method, args).unwrap_or_else(|| Instance::new_raw(method, args));
+        if inst.def.requires_caller_location(tcx) {
+            return Instance { def: InstanceKind::ReifyShim(inst.def_id()), args: inst.args };
+        }
+        inst
+    }
+
+    /// The concrete future the method behind an `AsyncBoxShim` returns.
+    pub fn async_shim_future(&self, tcx: TyCtxt<'tcx>) -> Ty<'tcx> {
+        let target = Instance::try_resolve(tcx, self.def_id(), self.args)
+            .unwrap_or_else(|| Instance::new_raw(self.def_id(), self.args));
+        target.instantiate_ty(tcx, tcx.fn_sig(target.def_id()).skip_binder().output())
+    }
+
+    /// The future type `Pin<Box<dyn Future<Output = T>>>` an
+    /// `AsyncBoxShim` returns.
+    pub fn async_box_shim_output(&self, tcx: TyCtxt<'tcx>) -> Ty<'tcx> {
+        let output = tcx.fn_sig(self.def_id()).skip_binder().output();
+        let TyKind::Opaque(opaque, oargs) = *tcx.erase_regions(tcx.instantiate(output, self.args)).kind() else {
+            panic!("async shim for a method without an opaque return type");
+        };
+        tcx.boxed_future_ty(opaque, oargs, false).expect("`boxFuture` needs the `Future` and `Pin` lang items")
     }
 
     #[inline]
@@ -147,6 +187,7 @@ impl<'tcx> Instance<'tcx> {
             | InstanceKind::Intrinsic(def_id)
             | InstanceKind::VTableShim(def_id)
             | InstanceKind::ReifyShim(def_id)
+            | InstanceKind::AsyncBoxShim(def_id)
             | InstanceKind::FnPtrShim(def_id, _)
             | InstanceKind::Virtual(def_id, _) => {
                 let base = tcx.type_of(def_id);

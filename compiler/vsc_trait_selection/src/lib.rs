@@ -639,6 +639,20 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
                 }
             },
             TyKind::Opaque(opaque_def, oargs) => {
+                // An `async func` called through `dyn`: its future is boxed
+                // as `dyn Future`, `+ Send` (and so `Send`) if the object is.
+                if let Some(GenericArg::Type(recv)) = oargs.first()
+                    && let TyKind::Dynamic(preds, _) = *self.infcx.shallow_resolve(*recv).kind()
+                    && tcx.async_trait_future(opaque_def).is_some()
+                {
+                    return Some(match kind {
+                        AutoTraitKind::Unpin => Selection::Selected(Candidate::Builtin, Vec::new()),
+                        _ if preds.iter().any(|p| matches!(p, ExistentialPredicate::Trait { def_id, .. } if *def_id == tr.def_id)) => {
+                            Selection::Selected(Candidate::Builtin, Vec::new())
+                        }
+                        _ => Selection::NoSolution,
+                    });
+                }
                 // Auto-trait leakage for `impl Trait` / `async func`: check the concrete hidden type.
                 if let Some(hidden) = tcx.opaque_hidden_ty(opaque_def) {
                     let concrete = tcx.erase_regions(tcx.instantiate(hidden, oargs));
@@ -709,6 +723,19 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
         }
         let tcx = self.tcx();
         let infcx = self.infcx;
+        // A projection on a projection (`<<P as Deref>.Target as Future>.Output`):
+        // normalize the inner one first, so selection sees a real type.
+        let mut alias = alias;
+        if let TyKind::Alias(inner) = *infcx.shallow_resolve(alias.self_ty()).kind()
+            && inner != alias
+            && let Some((self_ty, _)) = self.normalize_projection_at_depth(inner, span, depth + 1)
+            && !matches!(self_ty.kind(), TyKind::Alias(a) if *a == inner)
+            && self_ty != tcx.types.error
+        {
+            let mut args = alias.args.to_vec();
+            args[0] = GenericArg::Type(self_ty);
+            alias = AliasTy { def_id: alias.def_id, args: tcx.mk_args(&args) };
+        }
         let trait_def = tcx.parent(alias.def_id);
         let n = tcx.generics_of(trait_def).count();
         let tr = TraitRef { def_id: trait_def, args: tcx.mk_args(&alias.args[..n.min(alias.args.len())]) };

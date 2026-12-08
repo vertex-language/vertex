@@ -607,14 +607,7 @@ impl<'tcx> CodegenCx<'tcx> {
 
         // Slots 3..: object-safe trait methods.
         for (i, (method_def, method_trait_args)) in methods.into_iter().enumerate() {
-            let mut inst = Instance::try_resolve(self.tcx, method_def, method_trait_args)
-                .unwrap_or_else(|| Instance::new_raw(method_def, method_trait_args));
-            if inst.def.requires_caller_location(self.tcx) {
-                inst = Instance {
-                    def: vsc_middle::ty::InstanceKind::ReifyShim(inst.def_id()),
-                    args: inst.args,
-                };
-            }
+            let inst = Instance::vtable_entry(self.tcx, method_def, method_trait_args);
             let llfn = self.get_fn(inst);
             let (fn_sym, _, _) = llfn.as_sym().expect("vtable method must be a function symbol");
             relocs.push(ir::DataReloc {

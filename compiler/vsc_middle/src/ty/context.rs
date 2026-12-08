@@ -689,6 +689,21 @@ impl<'tcx> TyCtxt<'tcx> {
                     return ty;
                 }
                 if let TyKind::Opaque(def, args) = *ty.kind() {
+                    // An `async func` called through `dyn Trait` returns
+                    // its future boxed (see `async_trait_future`).
+                    if let Some(GenericArg::Type(self_ty)) = args.first()
+                        && let TyKind::Dynamic(preds, _) = *self_ty.kind()
+                        && self.tcx.async_trait_future(def).is_some()
+                    {
+                        let send = self.tcx.lang_items().get(LangItem::Send);
+                        let send = preds.iter().any(|p| matches!(p, ExistentialPredicate::Trait { def_id, .. } if Some(*def_id) == send));
+                        if let Some(boxed) = self.tcx.boxed_future_ty(def, args, send) {
+                            self.depth += 1;
+                            let out = self.fold_ty(boxed);
+                            self.depth -= 1;
+                            return out;
+                        }
+                    }
                     if let Some(parent_fn) = self.tcx.opt_parent(def)
                         && self.tcx.opt_parent(parent_fn).is_some_and(|p| self.tcx.def_kind(p) == DefKind::Trait)
                         && let Some(inst) = super::Instance::try_resolve(self.tcx, parent_fn, args)
@@ -719,6 +734,49 @@ impl<'tcx> TyCtxt<'tcx> {
         }
         use super::fold::TypeFolder;
         Reveal { tcx: self, depth: 0 }.fold_ty(ty)
+    }
+
+    /// For the return type of an `async func` declared in a trait, the
+    /// trait method; `None` for any other opaque type. Such methods can be
+    /// called through `dyn`.
+    pub fn async_trait_future(self, opaque: DefId) -> Option<DefId> {
+        let method = self.opt_parent(opaque)?;
+        if !self.opt_parent(method).is_some_and(|p| self.def_kind(p) == DefKind::Trait) {
+            return None;
+        }
+        if !matches!(*self.fn_sig(method).skip_binder().output().kind(), TyKind::Opaque(d, _) if d == opaque) {
+            return None;
+        }
+        let output = self.lang_items().get(LangItem::FutureOutput)?;
+        self.item_bounds(opaque)
+            .predicates
+            .iter()
+            .any(|(c, _)| matches!(c, Clause::Projection(a, _) if a.def_id == output))
+            .then_some(method)
+    }
+
+    /// `Pin<Box<dyn Future<Output = T>>>` (with `+ Send` if `send`), the
+    /// future an async trait method returns through `dyn`, where `T` is the
+    /// output the opaque `opaque` (instantiated with `args`) declares.
+    pub fn boxed_future_ty(self, opaque: DefId, args: GenericArgsRef<'tcx>, send: bool) -> Option<Ty<'tcx>> {
+        let li = self.lang_items();
+        let (future, output) = (li.get(LangItem::Future)?, li.get(LangItem::FutureOutput)?);
+        let (pin, owned_box) = (li.get(LangItem::Pin)?, li.get(LangItem::OwnedBox)?);
+        let out = self.item_bounds(opaque).predicates.iter().find_map(|(c, _)| match c {
+            Clause::Projection(a, t) if a.def_id == output => Some(*t),
+            _ => None,
+        })?;
+        let out = self.erase_regions(self.instantiate(out, args));
+        let mut preds = vec![
+            ExistentialPredicate::Trait { def_id: future, args: self.mk_args(&[]) },
+            ExistentialPredicate::Projection { def_id: output, args: self.mk_args(&[]), term: out },
+        ];
+        if send {
+            preds.push(ExistentialPredicate::Trait { def_id: li.get(LangItem::Send)?, args: self.mk_args(&[]) });
+        }
+        let dyn_future = self.mk_ty(TyKind::Dynamic(self.mk_existentials(&preds), self.regions.re_erased));
+        let boxed = self.mk_adt(self.adt_def(owned_box), self.mk_args(&[GenericArg::Type(dyn_future)]));
+        Some(self.mk_adt(self.adt_def(pin), self.mk_args(&[GenericArg::Type(boxed)])))
     }
 
     pub fn repr_options(self, def: DefId) -> vsc_abi::ReprOptions {

@@ -42,18 +42,18 @@ pub fn dyn_compatibility_violation(tcx: TyCtxt<'_>, trait_def: DefId) -> Option<
                         return Some(format!("method `{name}` has generic type parameters"));
                     }
                     let sig = tcx.fn_sig(item.def_id).skip_binder();
-                    if matches!(sig.output().kind(), TyKind::Opaque(..)) {
-                        return Some(if is_async(tcx, item.def_id) {
-                            format!("method `{name}` is `async`")
-                        } else {
-                            format!("method `{name}` references an `impl Trait` type in its return type")
-                        });
+                    // An `async func` is called through `dyn` with its
+                    // future boxed (`InstanceKind::AsyncBoxShim`).
+                    if let TyKind::Opaque(opaque, _) = *sig.output().kind()
+                        && tcx.async_trait_future(opaque) != Some(item.def_id)
+                    {
+                        return Some(format!("method `{name}` references an `impl Trait` type in its return type"));
                     }
                     let inputs = sig.inputs();
                     if inputs.iter().skip(1).any(|t| mentions_self(tcx, *t)) {
                         return Some(format!("method `{name}` references the `Self` type in this parameter"));
                     }
-                    if mentions_self(tcx, sig.output()) {
+                    if !matches!(sig.output().kind(), TyKind::Opaque(..)) && mentions_self(tcx, sig.output()) {
                         return Some(format!("method `{name}` references the `Self` type in its return type"));
                     }
                 }
@@ -70,24 +70,6 @@ fn requires_self_sized(tcx: TyCtxt<'_>, method: DefId) -> bool {
         .predicates
         .iter()
         .any(|(c, _)| matches!(c, Clause::Trait(t) if t.def_id == sized && t.self_ty() == tcx.types.self_param))
-}
-
-fn is_async(tcx: TyCtxt<'_>, def: DefId) -> bool {
-    def.as_local().is_some_and(|local| {
-        matches!(
-            tcx.hir_node(local),
-            Some(vsc_middle::hir::map::Node::AssocItem(vsc_hir::AssocItem { kind: vsc_hir::AssocItemKind::Fn(sig, _), .. }))
-                if sig.header.is_async
-        )
-    }) || tcx.fn_sig(def).skip_binder().output().kind() != &TyKind::Error && is_async_extern(tcx, def)
-}
-
-/// For a trait from another crate the HIR isn't here: an opaque return
-/// type whose bounds name `Future` came from `async func`.
-fn is_async_extern(tcx: TyCtxt<'_>, def: DefId) -> bool {
-    let TyKind::Opaque(opaque, _) = *tcx.fn_sig(def).skip_binder().output().kind() else { return false };
-    let Some(future) = tcx.lang_items().get(LangItem::Future) else { return false };
-    def.as_local().is_none() && tcx.item_bounds(opaque).predicates.iter().any(|(c, _)| matches!(c, Clause::Trait(t) if t.def_id == future))
 }
 
 /// Does `ty` mention `Self`, other than through `Self`'s own associated

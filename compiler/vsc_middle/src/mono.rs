@@ -57,6 +57,7 @@ impl<'tcx> MonoItem<'tcx> {
                 | InstanceKind::ClosureOnceShim { .. }
                 | InstanceKind::FnPtrShim(..)
                 | InstanceKind::ReifyShim(..)
+                | InstanceKind::AsyncBoxShim(..)
                 | InstanceKind::VTableShim(..) => {
                     let is_generic = !instance.args.is_empty();
                     InstantiationMode::GloballyShared { may_conflict: is_generic }

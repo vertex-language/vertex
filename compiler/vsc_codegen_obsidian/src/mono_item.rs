@@ -35,6 +35,9 @@ pub fn codegen_mono_item<'tcx>(
             InstanceKind::ReifyShim(def_id) => {
                 codegen_reify_shim(cx, instance, def_id, data);
             }
+            InstanceKind::AsyncBoxShim(method) => {
+                codegen_async_box_shim(cx, instance, method, data);
+            }
             InstanceKind::Intrinsic(_)
             | InstanceKind::VTableShim(_)
             | InstanceKind::FnPtrShim(..)
@@ -127,6 +130,48 @@ fn codegen_reify_shim<'tcx>(
     forward.extend(crate::callee::caller_location_arg(&bx, target_inst));
     let ret_place = bx.alloca_layout(fn_abi.ret.layout, "reify_ret");
     emit_abi_call(&mut bx, target_abi, target_fn, &forward, ret_place);
+    codegen_return(&mut bx, ret_place, fn_abi);
+}
+
+/// Calls the method, then `boxFuture` on the future it returns.
+fn codegen_async_box_shim<'tcx>(
+    cx: &CodegenCx<'tcx>,
+    instance: Instance<'tcx>,
+    method: vsc_span::def_id::DefId,
+    data: &MonoItemData,
+) {
+    let tcx = cx.tcx;
+    let llfn = cx.get_fn(instance);
+    cx.set_linkage_and_visibility(llfn, data.linkage, data.visibility);
+    let fn_abi = cx.fn_abi_of_instance(instance);
+    let bb = Builder::append_block(cx, llfn, "entry");
+    let mut bx = Builder::build(cx, llfn, bb);
+
+    let mut arg_places = Vec::with_capacity(fn_abi.args.len());
+    for (i, a) in fn_abi.args.iter().enumerate() {
+        arg_places.push(bx.alloca_layout(a.layout, &format!("async_arg_{i}")));
+    }
+    unpack_abi_args_into_places(&mut bx, fn_abi, &arg_places);
+
+    let target_inst = Instance::try_resolve(tcx, method, instance.args)
+        .unwrap_or_else(|| Instance::new_raw(method, instance.args));
+    let target_fn = cx.get_fn(target_inst);
+    let target_abi = cx.fn_abi_of_instance(target_inst);
+    let args: Vec<_> = arg_places.iter().map(|&p| bx.load_operand(p)).collect();
+    let fut_place = bx.alloca_layout(target_abi.ret.layout, "async_future");
+    emit_abi_call(&mut bx, target_abi, target_fn, &args, fut_place);
+
+    let box_future = tcx
+        .lang_items()
+        .get(vsc_hir::LangItem::BoxFuture)
+        .expect("calling an `async func` through `dyn` needs `boxFuture`");
+    let fut_ty = instance.async_shim_future(tcx);
+    let box_inst = Instance::new_raw(box_future, tcx.mk_args(&[vsc_middle::ty::GenericArg::Type(fut_ty)]));
+    let box_fn = cx.get_fn(box_inst);
+    let box_abi = cx.fn_abi_of_instance(box_inst);
+    let fut = bx.load_operand(fut_place);
+    let ret_place = bx.alloca_layout(fn_abi.ret.layout, "async_boxed");
+    emit_abi_call(&mut bx, box_abi, box_fn, &[fut], ret_place);
     codegen_return(&mut bx, ret_place, fn_abi);
 }
 

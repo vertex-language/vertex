@@ -1,0 +1,17 @@
+error[E0277]: the trait bound `impl Source.next.{opaque}: core.marker.Send` is not satisfied
+  --> $DIR/dyn-async.vs:37:5
+   |
+37 |     needsSend(s.next()).await //~ ERROR is not satisfied
+   |     ^^^^^^^^^ the trait `core.marker.Send` is not implemented for `impl Source.next.{opaque}`
+
+error[E0038]: the trait `Generic` is not dyn compatible
+  --> $DIR/dyn-async.vs:44:27
+   |
+44 |     let g: &dyn Generic = &c //~ ERROR the trait `Generic` is not dyn compatible
+   |                           ^^ `Generic` is not dyn compatible
+   |
+   = note: for a trait to be dyn compatible it needs to allow building a vtable; `Generic` can't be `dyn` because method `get` has generic type parameters
+   = help: a method with `where Self: Sized` is left off the vtable, which can make the trait dyn compatible
+
+error: aborting due to 2 previous errors
+

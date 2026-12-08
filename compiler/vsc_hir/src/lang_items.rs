@@ -118,6 +118,7 @@ lang_items! {
     AsyncFnMut: "asyncFnMut", "trait";
     AsyncFn: "asyncFn", "trait";
     BlockOn: "blockOn", "fn";
+    BoxFuture: "boxFuture", "fn";
 
     // Exception 2, 3 and 14 types.
     Sized: "sized", "trait";
