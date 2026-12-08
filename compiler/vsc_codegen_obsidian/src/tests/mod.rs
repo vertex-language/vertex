@@ -2697,6 +2697,146 @@ async func main() -> Result<(), IoError> {
 }
 
 #[test]
+fn std_bytes_slices_and_read_buf() {
+    let src = r#"package main
+
+import { Bytes, ByteBuffer } from "bytes"
+import { Reader, Writer, Error as IoError } from "io"
+import { TcpListener, TcpStream } from "net"
+import "task"
+
+async func main() -> Result<(), IoError> {
+    let msg = Bytes.from("GET /index.html HTTP/1.1\r\n")
+    let method = msg.slice(..3)
+    let path = msg.slice(4..15)
+    println("{method:?} {path:?} {}", msg.len())
+    var rest = msg.clone()
+    let head = rest.splitTo(4)
+    let tail = rest.splitOff(11)
+    println("{head:?} {rest:?} {tail:?}")
+    println("{}", method == "GET")
+    let bin = Bytes.copyFromSlice(&[0u8, 0x7f, 0xff, 0x22, 0x5c])
+    println("{bin:?}")
+
+    var buf = ByteBuffer.withCapacity(8)
+    buf.extendFromSlice("hello ".asBytes())
+    buf.extendFromSlice("world".asBytes())
+    buf.push(0x21)
+    println("{buf:?} len {} cap>={}", buf.len(), buf.capacity() >= 12)
+    let hello = buf.splitTo(5).freeze()
+    buf.advance(1)
+    println("{hello:?} {buf:?}")
+    let frozen = buf.split().freeze()
+    println("{frozen:?} left {} spare {}", buf.len(), buf.spareCapacity())
+    var back = frozen.intoBuffer()
+    back.extendFromSlice("??".asBytes())
+    println("{back:?}")
+
+    // `readBuf` from a socket and from a slice; `ByteBuffer` as a Writer.
+    let listener = TcpListener.bind("127.0.0.1:0").await?
+    let addr = listener.localAddress()?
+    let server = task.spawn(async {
+        var (s, _) = listener.accept().await.unwrap()
+        s.writeAll("line one\nline two\n".asBytes()).await.unwrap()
+        s.close().await.unwrap()
+    })
+    var client = TcpStream.connect(addr).await?
+    var inbox = ByteBuffer.new()
+    while client.readBuf(&mut inbox).await? > 0 {}
+    server.await
+    var lines: Vec<Bytes> = Vec.new()
+    var frozenIn = inbox.freeze()
+    loop {
+        var i: uint = 0
+        while i < frozenIn.len() && frozenIn[i] != 0x0a { i += 1 }
+        if i == frozenIn.len() { break }
+        lines.push(frozenIn.splitTo(i))
+        frozenIn.advance(1)
+    }
+    println("{lines:?}")
+
+    var src: &[uint8] = "from a slice".asBytes()
+    var small = ByteBuffer.new()
+    let n = src.readBuf(&mut small).await?
+    println("{n} {small:?}")
+    var w = ByteBuffer.new()
+    w.writeAll("written".asBytes()).await?
+    var b = Bytes.from("readable")
+    var out: [uint8; 4] = [0; 4]
+    b.readExact(&mut out).await?
+    println("{w:?} {b:?} {:?}", out)
+    Ok(())
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_bytes_slices_and_read_buf");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(stdout, "b\"GET\" b\"/index.html\" 26\nb\"GET \" b\"/index.html\" b\" HTTP/1.1\\r\\n\"\ntrue\nb\"\\x00\\x7f\\xff\\\"\\\\\"\nb\"hello world!\" len 12 cap>=true\nb\"hello\" b\"world!\"\nb\"world!\" left 0 spare 52\nb\"world!??\"\n[b\"line one\", b\"line two\"]\n12 b\"from a slice\"\nb\"written\" b\"able\" [114, 101, 97, 100]\n");
+}
+
+#[test]
+fn std_byte_buffer_sharing_and_growth() {
+    let src = r#"package main
+
+import { Bytes, ByteBuffer } from "bytes"
+import "task"
+
+func main() {
+    // The only handle: the buffer takes the allocation over.
+    var v: Vec<uint8> = Vec.withCapacity(100)
+    v.extendFromSlice("abc".asBytes())
+    var b = Bytes.from(v)
+    b.advance(1)
+    let owned = b.intoBuffer()
+    println("{owned:?} cap {}", owned.capacity())
+    // Shared: a copy.
+    let x = Bytes.from("static")
+    let y = x.clone()
+    let copied = x.intoBuffer()
+    println("{copied:?} cap {} {y:?}", copied.capacity())
+
+    // Reclaiming the front once it's consumed.
+    var buf = ByteBuffer.withCapacity(64)
+    buf.extendFromSlice(&[1u8; 40])
+    buf.advance(38)
+    let before = buf.capacity()
+    buf.reserve(50)
+    println("cap {before} -> {} len {} {buf:?}", buf.capacity(), buf.len())
+
+    // splitOff hands over spare capacity.
+    var whole = ByteBuffer.withCapacity(16)
+    whole.extendFromSlice("0123456789".asBytes())
+    var tail = whole.splitOff(4)
+    tail.extendFromSlice("ab".asBytes())
+    println("{whole:?} {} | {tail:?} {}", whole.capacity(), tail.capacity())
+    whole.extendFromSlice("XYZ".asBytes())
+    println("{whole:?} {tail:?}")
+
+    var e = ByteBuffer.new()
+    println("{e:?} {} {:?}", e.isEmpty(), e.split().freeze())
+    e.resize(3, 0x41)
+    let s = Bytes.new()
+    println("{e:?} {s:?} {}", s.slice(..).len())
+
+    // Across threads: clones share and drop concurrently.
+    let shared = Bytes.from("shared across tasks")
+    var hs = Vec.new()
+    var i: uint = 0
+    while i < 8 {
+        let c = shared.slice(i..)
+        hs.push(task.spawn(async { c.len() }))
+        i += 1
+    }
+    var total: uint = 0
+    for h in hs { total += task.blockOn(h) }
+    println("{total}")
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_byte_buffer_sharing_and_growth");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(stdout, "b\"bc\" cap 99\nb\"static\" cap 6 b\"static\"\ncap 26 -> 64 len 2 b\"\\x01\\x01\"\nb\"0123\" 4 | b\"456789ab\" 12\nb\"0123XYZ\" b\"456789ab\"\nb\"\" true b\"\"\nb\"AAA\" b\"\" 0\n124\n");
+}
+
+#[test]
 fn closures_through_fnmut_variant_methods_and_duration_debug() {
     let src = r#"package main
 

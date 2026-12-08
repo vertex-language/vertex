@@ -10,6 +10,8 @@ import { Sized } from "core/marker"
 import { fromUtf8 } from "core/str"
 import { Vec } from "alloc/vec"
 import { Box } from "alloc/boxed"
+import { Bytes, ByteBuffer } from "std/bytes"
+import { writeBytes } from "core/ptr"
 import { String } from "alloc/string"
 import { spawnBlocking } from "std/task"
 
@@ -73,6 +75,25 @@ public trait Reader {
         }
     }
 
+    /// Reads some bytes onto the end of `buf` and returns how many (tokio's
+    /// `read_buf`). A full `buf` grows first. 0 means the end of the stream.
+    async func readBuf(&mut self, buf: &mut ByteBuffer) -> Result<uint> {
+        if buf.spareCapacity() == 0 {
+            buf.reserve(READ_CHUNK)
+        }
+        // `read` gets initialized bytes: zero (at most) one chunk of the
+        // spare capacity. Sockets read straight into it instead.
+        var n = buf.spareCapacity()
+        if n > MAX_ZEROED {
+            n = MAX_ZEROED
+        }
+        let spare = unsafe { buf.spareCapacityMut() }
+        unsafe { writeBytes(spare.asMutPtr(), 0, n) }
+        let got = self.read(&mut spare[..n]).await?
+        unsafe { buf.advanceMut(got) }
+        CoreResult.Ok(got)
+    }
+
     /// A reader that stops after `limit` bytes.
     func take(self, limit: uint64) -> Take<Self> where Self: Sized {
         Take { inner: self, limit }
@@ -83,6 +104,12 @@ public trait Reader {
         Chain { first: self, second: next, firstDone: false }
     }
 }
+
+/// What `readBuf` reserves when the buffer is full.
+package const READ_CHUNK: uint = 8192
+
+/// The most spare capacity the default `readBuf` zeroes per call.
+const MAX_ZEROED: uint = 65536
 
 /// One buffer of a vectored write (Rust's `IoSlice`). It has the layout of
 /// the OS's `iovec`, so a slice of them goes straight to `writev`.
@@ -256,6 +283,36 @@ implement<a> Reader for &a [uint8] {
 
 /// Writing to a `Vec` appends to it.
 implement Writer for Vec<uint8> {
+    async func write(&mut self, buf: &[uint8]) -> Result<uint> {
+        self.extendFromSlice(buf)
+        CoreResult.Ok(buf.len())
+    }
+
+    async func writeVectored(&mut self, bufs: &[Slice]) -> Result<uint> {
+        var n: uint = 0
+        for b in bufs.iter() {
+            self.extendFromSlice(b.asBytes())
+            n += b.len()
+        }
+        CoreResult.Ok(n)
+    }
+
+    async func flush(&mut self) -> Result<()> { CoreResult.Ok(()) }
+    async func close(&mut self) -> Result<()> { CoreResult.Ok(()) }
+}
+
+/// Reading `Bytes` takes bytes off its front.
+implement Reader for Bytes {
+    async func read(&mut self, buf: &mut [uint8]) -> Result<uint> {
+        let n = if buf.len() < self.len() { buf.len() } else { self.len() }
+        buf[..n].copyFromSlice(&self.asSlice()[..n])
+        self.advance(n)
+        CoreResult.Ok(n)
+    }
+}
+
+/// Writing to a `ByteBuffer` appends to it.
+implement Writer for ByteBuffer {
     async func write(&mut self, buf: &[uint8]) -> Result<uint> {
         self.extendFromSlice(buf)
         CoreResult.Ok(buf.len())

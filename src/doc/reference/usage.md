@@ -1836,7 +1836,7 @@ async func relay<R: Reader, W: Writer>(r: &mut R, w: &mut W) -> io.Result<uint64
 
 | Trait | Required | Provided |
 | --- | --- | --- |
-| `Reader` | `read` | `readExact`, `readToEnd`, `readText`, `take`, `chain` |
+| `Reader` | `read` | `readExact`, `readToEnd`, `readText`, `readBuf`, `take`, `chain` |
 | `Writer` | `write`, `flush`, `close` | `writeVectored`, `writeAll`, `writeText` |
 
 `close` flushes and ends the stream: a TCP stream sends FIN, and TLS sends
@@ -1866,6 +1866,48 @@ for r in streams.iterMut() {
 
 This holds for any trait: an `async func` without type parameters doesn't
 stop a trait being `dyn`.
+
+### Bytes and ByteBuffer
+
+The `bytes` package has the `bytes` crate's two buffers. `Bytes` is an
+immutable run of bytes whose clones and slices share one reference-counted
+allocation, so cutting a request into method, path and body copies nothing.
+`ByteBuffer` (the crate's `BytesMut`) is a growable buffer whose filled part
+splits off, or `freeze`s into `Bytes`, without copying. Both are `Send` and
+`Sync`, and read as `&[uint8]`.
+
+```rust
+// Rust (bytes)
+use bytes::{Bytes, BytesMut, BufMut};
+use tokio::io::AsyncReadExt;
+
+let mut buf = BytesMut::with_capacity(4096);
+stream.read_buf(&mut buf).await?;
+let line: Bytes = buf.split_to(n).freeze();
+let method = line.slice(..3);
+```
+
+```vertex
+// Vertex
+import { Bytes, ByteBuffer } from "bytes"
+
+var buf = ByteBuffer.withCapacity(4096)
+stream.readBuf(&mut buf).await?
+let line: Bytes = buf.splitTo(n).freeze()
+let method = line.slice(..3)
+```
+
+| `Bytes` | `ByteBuffer` |
+| --- | --- |
+| `new`, `fromStatic`, `copyFromSlice`, `from(Vec / String / literal)` | `new`, `withCapacity`, `fromVec`, `copyFromSlice` |
+| `slice(range)`, `splitTo`, `splitOff`, `advance`, `truncate` | `extendFromSlice`, `push`, `resize`, `reserve`, `advance` |
+| `toVec`, `intoBuffer` (no copy when it's the only handle) | `splitTo`, `splitOff`, `split`, `freeze` |
+
+`Reader.readBuf` reads onto the end of a `ByteBuffer`, growing it when it's
+full. A socket reads straight into the spare capacity. `Bytes` is a
+`Reader`, and `ByteBuffer` a `Writer`. `Debug` prints a byte string,
+`b"GET / HTTP/1.1\r\n"`. `slice` takes any range, through `ops.RangeBounds`
+as in Rust.
 
 ---
 

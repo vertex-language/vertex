@@ -104,3 +104,63 @@ implement<Idx: PartialOrd<Idx>> RangeToInclusive<Idx> {
         *item <= self.end
     }
 }
+
+/// What every range type has in common: where it starts and ends (Rust's
+/// `RangeBounds`). A function that takes any range bounds its parameter
+/// with it, as `Bytes.slice` does.
+public trait RangeBounds<T> {
+    /// The start bound.
+    func startBound(&self) -> Bound<&T>
+
+    /// The end bound.
+    func endBound(&self) -> Bound<&T>
+}
+
+implement<T> RangeBounds<T> for RangeFull {
+    func startBound(&self) -> Bound<&T> { Bound.Unbounded }
+    func endBound(&self) -> Bound<&T> { Bound.Unbounded }
+}
+
+implement<T> RangeBounds<T> for Range<T> {
+    func startBound(&self) -> Bound<&T> { Bound.Included(&self.start) }
+    func endBound(&self) -> Bound<&T> { Bound.Excluded(&self.end) }
+}
+
+implement<T> RangeBounds<T> for RangeFrom<T> {
+    func startBound(&self) -> Bound<&T> { Bound.Included(&self.start) }
+    func endBound(&self) -> Bound<&T> { Bound.Unbounded }
+}
+
+implement<T> RangeBounds<T> for RangeTo<T> {
+    func startBound(&self) -> Bound<&T> { Bound.Unbounded }
+    func endBound(&self) -> Bound<&T> { Bound.Excluded(&self.end) }
+}
+
+implement<T> RangeBounds<T> for RangeInclusive<T> {
+    func startBound(&self) -> Bound<&T> { Bound.Included(&self.start) }
+    func endBound(&self) -> Bound<&T> {
+        // An exhausted `a..=b` iterator is empty (as Rust's is).
+        if self.exhausted { Bound.Excluded(&self.end) } else { Bound.Included(&self.end) }
+    }
+}
+
+implement<T> RangeBounds<T> for RangeToInclusive<T> {
+    func startBound(&self) -> Bound<&T> { Bound.Unbounded }
+    func endBound(&self) -> Bound<&T> { Bound.Included(&self.end) }
+}
+
+implement<T> RangeBounds<T> for (Bound<T>, Bound<T>) {
+    func startBound(&self) -> Bound<&T> { self.0.asRef() }
+    func endBound(&self) -> Bound<&T> { self.1.asRef() }
+}
+
+implement<T> Bound<T> {
+    /// A bound on a reference to the value (Rust's `Bound::as_ref`).
+    public func asRef(&self) -> Bound<&T> {
+        match self {
+            Bound.Included(x) => Bound.Included(x)
+            Bound.Excluded(x) => Bound.Excluded(x)
+            Bound.Unbounded => Bound.Unbounded
+        }
+    }
+}

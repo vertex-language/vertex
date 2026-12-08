@@ -10,7 +10,8 @@ import { PartialEq, Eq } from "core/cmp"
 import { Iterator } from "core/iter"
 import { Debug, Formatter, Result as FmtResult } from "core/fmt"
 import { Duration } from "core/time"
-import { Error, ErrorKind, Result, BlockingReader, BlockingWriter, Reader, Writer, Slice } from "std/io"
+import { Error, ErrorKind, Result, BlockingReader, BlockingWriter, Reader, Writer, Slice, READ_CHUNK } from "std/io"
+import { ByteBuffer } from "std/bytes"
 import { Pin } from "core/pin"
 import { Future } from "core/future"
 import { Poll, Context } from "core/task"
@@ -269,6 +270,16 @@ implement TcpStream {
 
 implement Reader for TcpStream {
     async func read(&mut self, buf: &mut [uint8]) -> Result<uint> { self.socket.recvAsync(buf, 0).await }
+
+    // `recv` only writes, so it fills the spare capacity without zeroing.
+    async func readBuf(&mut self, buf: &mut ByteBuffer) -> Result<uint> {
+        if buf.spareCapacity() == 0 {
+            buf.reserve(READ_CHUNK)
+        }
+        let n = self.socket.recvAsync(unsafe { buf.spareCapacityMut() }, 0).await?
+        unsafe { buf.advanceMut(n) }
+        CoreResult.Ok(n)
+    }
 }
 
 implement Writer for TcpStream {
@@ -280,6 +291,15 @@ implement Writer for TcpStream {
 
 implement<a> Reader for &a TcpStream {
     async func read(&mut self, buf: &mut [uint8]) -> Result<uint> { self.socket.recvAsync(buf, 0).await }
+
+    async func readBuf(&mut self, buf: &mut ByteBuffer) -> Result<uint> {
+        if buf.spareCapacity() == 0 {
+            buf.reserve(READ_CHUNK)
+        }
+        let n = self.socket.recvAsync(unsafe { buf.spareCapacityMut() }, 0).await?
+        unsafe { buf.advanceMut(n) }
+        CoreResult.Ok(n)
+    }
 }
 
 implement<a> Writer for &a TcpStream {
