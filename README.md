@@ -70,34 +70,34 @@ lives in vertex-language.
 receiver, which says whether it reads it (`&Point`) or changes it
 (`&mut Point`).
 
-<img src="docs/assets/snippets/values.png" alt="A Point struct with a length method on &Point and a scale method on &mut Point, printing 10" width="100%">
+<img src="docs/assets/snippets/methods.png" alt="A Point struct with a new function, a distance method on &Point and a scale method on &mut Point, printing 14" width="100%">
 
 ### Transform collections
 
 `Vec`, `HashMap` and iterators come with the usual transformations, and
 `vec[…]` builds a vector.
 
-<img src="docs/assets/snippets/collections.png" alt="Counting words in a HashMap, then keeping the ones seen more than once and printing them sorted" width="100%">
+<img src="docs/assets/snippets/collections.png" alt="Counting words in a HashMap, then keeping the ones seen more than once, sorted" width="100%">
 
 ### Model data with enums
 
 Enum variants carry data, and `match` checks that you handle every case.
 
-<img src="docs/assets/snippets/enums.png" alt="A Shape enum with Circle and Rect variants, matched to compute an area of 12" width="100%">
+<img src="docs/assets/snippets/enums.png" alt="A Shape enum with Circle and Rect variants, matched to compute each area" width="100%">
 
 ### Share behavior with traits
 
-A trait describes behavior, `implement` gives it to a type, and generics work
-over any type that has it.
+A trait describes behavior, `implement … for` gives it to a type, and generics
+work over any type that has it. `dyn` picks the implementation at run time.
 
-<img src="docs/assets/snippets/generics.png" alt="A Measure trait implemented for Folder, and a generic largest function, printing 50" width="100%">
+<img src="docs/assets/snippets/traits.png" alt="A Shape trait implemented for Square and Circle, a generic biggest function, and a total over boxed shapes, printing 12.14" width="100%">
 
 ### Handle errors
 
 Failures are values. A function returns a `Result`, `?` passes an error up, and
 the caller decides what to do with it.
 
-<img src="docs/assets/snippets/errors.png" alt="A parsePort function returning Result, matched on Ok and Err, with unwrapOr for a fallback of 8080" width="100%">
+<img src="docs/assets/snippets/errors.png" alt="A parsePort function returning Result, matched on Ok and Err, with unwrapOr for a fallback of 80" width="100%">
 
 ### Own and borrow memory
 
@@ -105,14 +105,14 @@ Every value has one owner. You can lend it to any number of readers (`&T`) or
 to one writer (`&mut T`), and the compiler checks every borrow. A lifetime like
 `a` ties a returned reference to its inputs.
 
-<img src="docs/assets/snippets/ownership.png" alt="A string borrowed mutably, then moved, with a longest function whose lifetime a links its inputs to its result" width="100%">
+<img src="docs/assets/snippets/ownership.png" alt="A string lent mutably to shout, compared with longest, whose lifetime a links its inputs to its result, then moved into consume" width="100%">
 
 ### Pass functions as values
 
 A function literal is a `func` without a name. It borrows what it uses while it
 stays local, and owns what it captures when it's stored, returned or spawned.
 
-<img src="docs/assets/snippets/closures.png" alt="A triple literal passed to a generic applyTwice, a counter that borrows count, and a map over a vector" width="100%">
+<img src="docs/assets/snippets/closures.png" alt="A triple literal passed to a generic applyTwice, a counter literal that borrows count, and a makeAdder that returns a literal" width="100%">
 
 ### Share objects with classes
 
@@ -138,7 +138,7 @@ tasks on a worker thread per CPU, and `task.scope` runs child tasks that
 borrow, cancelling the rest when one fails. Timers (`time.sleep`,
 `task.timeout`), async channels and `task.spawnBlocking` come with it.
 
-<img src="docs/assets/snippets/async.png" alt="An async fetchLen function, with two calls run together by task.join" width="100%">
+<img src="docs/assets/snippets/async.png" alt="An async brew function that sleeps, with two calls run together by task.join, finishing in 300ms rather than 500" width="100%">
 
 ## Use the standard library
 
@@ -163,11 +163,37 @@ Import packages by path. `import "fs"` binds `fs`, and
 | Data | `collections` · `rc` |
 | System | `fs` · `io` · `ffi` |
 | Concurrency | `thread` · `sync` · `channel` · `task` |
-| Networking | `net` · `http` (official package) |
+| Networking | `net` |
 
 ### Read and write files
 
-<img src="docs/assets/snippets/files.png" alt="Writing notes.txt with fs.write, reading it back, and printing each numbered line" width="100%">
+<img src="docs/assets/snippets/files.png" alt="Writing notes.txt with fs.writeTextBlocking, reading it back, and printing each numbered line" width="100%">
+
+## Use the official packages
+
+Packages the Vertex project publishes have bare names, like std's, and are
+added with `vertex add`. They're written in Vertex, with no C underneath.
+
+| | |
+| :--- | :--- |
+| [`http`](https://github.com/vertex-language/http) | HTTP/1.1 clients and servers on std's async runtime |
+| [`crypto`](https://github.com/vertex-language/crypto) | SHA-2, HMAC, HKDF and ChaCha20-Poly1305, constant-time where it matters |
+
+### Serve HTTP
+
+```bash
+vertex add http --git https://github.com/vertex-language/http
+```
+
+<img src="docs/assets/snippets/http.png" alt="An async handle function routing / and /hello/name with Response.fromText, and a main that runs http.serve on port 8080" width="100%">
+
+### Hash, sign and encrypt
+
+```bash
+vertex add crypto --git https://github.com/vertex-language/crypto
+```
+
+<img src="docs/assets/snippets/crypto.png" alt="Hashing with Sha256, signing and verifying with Hmac, deriving a key with Hkdf, then sealing and opening a message with ChaCha20Poly1305" width="100%">
 
 ## Organize code into packages
 
@@ -176,25 +202,30 @@ of files to keep. A program starts at `func main()` in package `main`.
 
 ```
 geo/
-├── main.vs
-└── shape/
-    └── shape.vs
+├── vs.mod
+└── src/
+    ├── main.vs
+    └── geometry/
+        └── geometry.vs
 ```
 
-<img src="docs/assets/snippets/package-shape.png" alt="shape/shape.vs: package shape, with a public hypot function" width="100%">
+<img src="docs/assets/snippets/package-geometry.png" alt="geometry/geometry.vs: package geometry, with a public Rect struct and a public area function" width="100%">
 
-<img src="docs/assets/snippets/package-main.png" alt="main.vs: imports ./shape and prints shape.hypot(3.0, 4.0), which is 5" width="100%">
+<img src="docs/assets/snippets/package-main.png" alt="main.vs: imports ./geometry as geo along with Rect, and prints the area of a 3 by 4 Rect, 12" width="100%">
 
 ```bash
 vertex run
 ```
+
+No file name is special: the `package` line decides what a folder builds.
+`package main` is a program, and any other name is a library.
 
 Names are private to their package unless you mark them `package` (visible to
 the whole library) or `public` (visible to everyone).
 
 An import path says who owns what it names: a bare name (`"fs"`, `"http"`) is
 the Vertex project's, `"@acme/web"` is a community package under its owner's
-scope, and `"./shape"` or `"../shared"` is one of your own folders.
+scope, and `"./geometry"` or `"../shared"` is one of your own folders.
 
 ### Manage dependencies
 
@@ -220,7 +251,7 @@ scope. Raw pointers and calls the compiler can't check go inside
 Mark a function with `@test` to make it a test (sync or `async`). `vertex test`
 builds every test into a runner and runs them all (or filter by name):
 
-<img src="docs/assets/snippets/tests.png" alt="A double function and a doublesNegatives test using assertEq" width="100%">
+<img src="docs/assets/snippets/tests.png" alt="math.vs: package math, with a public double function and a doublesNegatives test using assertEq" width="100%">
 
 ```bash
 vertex test
@@ -281,6 +312,10 @@ Share bug reports and feature requests through
 is a ladder of small programs, each a translation of a Rust program in
 `tests/rust/`, and each must print what the Rust program prints.
 
+The code pictures in this README and in vertex-language are real programs in
+[`docs/snippets`](docs/snippets). `docs/snippets/check.sh` builds and runs
+them all, and `node docs/snippets/render.js` draws the cards.
+
 ## Docs
 
 - [**Language tour**](https://github.com/vertex-language/vertex-language): the language, feature by feature
@@ -295,6 +330,8 @@ is a ladder of small programs, each a translation of a Rust program in
 | [`vertex-language`](https://github.com/vertex-language/vertex-language) | The language: tour, examples and home page |
 | [`vertex`](https://github.com/vertex-language/vertex) | The compiler, `vsc`, and the core library |
 | [`obsidian`](https://github.com/vertex-language/obsidian) | The native backend: code generation and linking |
+| [`http`](https://github.com/vertex-language/http) | The official HTTP package |
+| [`crypto`](https://github.com/vertex-language/crypto) | The official cryptography package |
 | [`vscode-vertex`](https://github.com/vertex-language/vscode-vertex) | Editor support |
 | [`website`](https://github.com/vertex-language/website) | The website |
 
