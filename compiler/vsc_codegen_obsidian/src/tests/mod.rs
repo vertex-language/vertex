@@ -2837,6 +2837,91 @@ func main() {
 }
 
 #[test]
+fn std_bytes_buf_and_buf_mut() {
+    let src = r#"package main
+
+import { Bytes, ByteBuffer, Buf, BufMut } from "bytes"
+
+func encodeHeader<B: BufMut>(dst: &mut B, kind: uint8, length: uint16, streamId: uint32) {
+    dst.putUint8(kind)
+    dst.putUint16Be(length)
+    dst.putUint32Be(streamId)
+}
+
+func decodeHeader<B: Buf>(src: &mut B) -> (uint8, uint16, uint32) {
+    (src.getUint8(), src.getUint16(), src.getUint32())
+}
+
+func main() {
+    // Inherent methods on ByteBuffer and Bytes (big-endian default, Be, Le, signed, floats).
+    var buf = ByteBuffer.new()
+    buf.putUint8(0x01)
+    buf.putInt8(-7)
+    buf.putUint16(0x1234)
+    buf.putUint16Le(0x1234)
+    buf.putInt16(-300)
+    buf.putUint32Be(0x01020304)
+    buf.putUint32Le(0x01020304)
+    buf.putInt32(-123456)
+    buf.putUint64(0x0102030405060708)
+    buf.putUint64Le(0x0102030405060708)
+    buf.putInt64(-9000000000)
+    buf.putFloat32(1.5)
+    buf.putFloat32Le(-2.25)
+    buf.putFloat64(3.5)
+    buf.putFloat64Le(-0.125)
+    buf.putBytes(0xAA, 3)
+    buf.put("hi".asBytes())
+
+    var b: Bytes = buf.freeze()
+    println("u8={} i8={} u16={:x} u16le={:x} i16={}",
+        b.getUint8(), b.getInt8(), b.getUint16(), b.getUint16Le(), b.getInt16())
+    println("u32={:x} u32le={:x} i32={}",
+        b.getUint32Be(), b.getUint32Le(), b.getInt32())
+    println("u64={:x} u64le={:x} i64={}",
+        b.getUint64(), b.getUint64Le(), b.getInt64())
+    println("f32={} {} f64={} {}",
+        b.getFloat32(), b.getFloat32Le(), b.getFloat64(), b.getFloat64Le())
+    var pad: [uint8; 3] = [0; 3]
+    b.copyToSlice(&mut pad)
+    let tail = b.copyToBytes(2)
+    println("pad={:?} tail={tail:?} rem={}", pad, b.remaining())
+
+    // Generic Buf / BufMut over Vec<uint8>, &[uint8], &mut [uint8], and dyn.
+    var vecOut: Vec<uint8> = Vec.new()
+    encodeHeader(&mut vecOut, 4, 258, 99)
+    var sliceIn: &[uint8] = vecOut.asSlice()
+    println("vec header={:?} rem={}", decodeHeader(&mut sliceIn), sliceIn.remaining())
+
+    var raw: [uint8; 7] = [0; 7]
+    var cursor: &mut [uint8] = &mut raw
+    encodeHeader(&mut cursor, 9, 513, 7)
+    println("fixed rem={} bytes={:?}", cursor.remainingMut(), raw)
+
+    var dynBuf = ByteBuffer.new()
+    let w: &mut dyn BufMut = &mut dynBuf
+    w.putUint16Be(0xCAFE)
+    w.putSlice("ok".asBytes())
+    let r: &mut dyn Buf = &mut dynBuf
+    println("dyn {:x} {:?}", r.getUint16(), r.copyToBytes(2))
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_bytes_buf_and_buf_mut");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(
+        stdout,
+        "u8=1 i8=-7 u16=1234 u16le=1234 i16=-300\n\
+         u32=1020304 u32le=1020304 i32=-123456\n\
+         u64=102030405060708 u64le=102030405060708 i64=-9000000000\n\
+         f32=1.5 -2.25 f64=3.5 -0.125\n\
+         pad=[170, 170, 170] tail=b\"hi\" rem=0\n\
+         vec header=(4, 258, 99) rem=0\n\
+         fixed rem=0 bytes=[9, 2, 1, 0, 0, 0, 7]\n\
+         dyn cafe b\"ok\"\n"
+    );
+}
+
+#[test]
 fn std_io_pipe_duplex_and_copy_bidirectional() {
     let src = r#"package main
 

@@ -1932,10 +1932,15 @@ let method = line.slice(..3)
 | `new`, `fromStatic`, `copyFromSlice`, `from(Vec / String / literal)` | `new`, `withCapacity`, `fromVec`, `copyFromSlice` |
 | `slice(range)`, `splitTo`, `splitOff`, `advance`, `truncate` | `extendFromSlice`, `push`, `resize`, `reserve`, `advance` |
 | `toVec`, `intoBuffer` (no copy when it's the only handle) | `splitTo`, `splitOff`, `split`, `freeze` |
+| `getUint8`…`getFloat64` (`Be`/`Le`), `copyToSlice`, `copyToBytes` | `putUint8`…`putFloat64` (`Be`/`Le`), `putSlice`, `putBytes`, `put` |
 
 `Reader.readBuf` reads onto the end of a `ByteBuffer`, growing it when it's
 full. A socket reads straight into the spare capacity. `Bytes` is a
-`Reader`, and `ByteBuffer` a `Writer`. `Debug` prints a byte string,
+`Reader`, and `ByteBuffer` a `Writer`. `Buf` (for `Bytes`, `ByteBuffer` and
+`&[uint8]`) and `BufMut` (for `ByteBuffer`, `Vec<uint8>` and `&mut [uint8]`)
+provide typed sequential reads and writes — network byte order (big-endian) by
+default, with explicit `…Be` and `…Le` forms — and the same methods are
+inherent on `Bytes` and `ByteBuffer`. `Debug` prints a byte string,
 `b"GET / HTTP/1.1\r\n"`. `slice` takes any range, through `ops.RangeBounds`
 as in Rust.
 
