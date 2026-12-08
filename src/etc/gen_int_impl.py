@@ -32,6 +32,8 @@ import {
 } from "core/intrinsics"
 import { sizeOf } from "core/mem"
 import { Option } from "core/option"
+import { Result } from "core/result"
+import { FromStr } from "core/str"
 '''
 
 
@@ -214,6 +216,64 @@ def common(ty):
 '''
 
 
+def from_str(ty, is_signed):
+    # Rust's `from_str_radix`: an optional `+`, or `-` for signed types,
+    # then at least one digit. A `-` on an unsigned type is an invalid digit.
+    sign = "bytes[0] == 43 || bytes[0] == 45" if is_signed else "bytes[0] == 43"
+    return f'''
+    /// Parses an integer in base `radix` (2 to 36): an optional sign, then
+    /// digits (`0`–`9`, then `a`–`z` or `A`–`Z`).
+    @trackCaller
+    public func fromStrRadix(src: &string, radix: uint32) -> Result<{ty}, ParseIntError> {{
+        checkRadix(radix)
+        let bytes = src.asBytes()
+        if bytes.len() == 0 {{
+            return Result.Err(parseError(IntErrorKind.Empty))
+        }}
+        var i: uint = 0
+        var negative = false
+        if {sign} {{
+            if bytes.len() == 1 {{
+                return Result.Err(parseError(IntErrorKind.InvalidDigit))
+            }}
+            negative = bytes[0] == 45
+            i = 1
+        }}
+        let r = radix as {ty}
+        var acc: {ty} = 0
+        while i < bytes.len() {{
+            let d = digitValue(bytes[i])
+            if d >= radix {{
+                return Result.Err(parseError(IntErrorKind.InvalidDigit))
+            }}
+            let overflow = if negative {{ IntErrorKind.NegOverflow }} else {{ IntErrorKind.PosOverflow }}
+            match acc.checkedMul(r) {{
+                Option.Some(v) => {{ acc = v }}
+                Option.None => {{ return Result.Err(parseError(overflow)) }}
+            }}
+            let next = if negative {{ acc.checkedSub(d as {ty}) }} else {{ acc.checkedAdd(d as {ty}) }}
+            match next {{
+                Option.Some(v) => {{ acc = v }}
+                Option.None => {{ return Result.Err(parseError(overflow)) }}
+            }}
+            i += 1
+        }}
+        Result.Ok(acc)
+    }}
+'''
+
+
+def from_str_impl(ty):
+    return f'''
+implement FromStr for {ty} {{
+    type Err = ParseIntError
+    func fromStr(src: &string) -> Result<{ty}, ParseIntError> {{
+        {ty}.fromStrRadix(src, 10)
+    }}
+}}
+'''
+
+
 def signed(ty, uty, bits):
     if bits:
         mn, mx = f"-{2 ** (bits - 1) - 1} - 1", str(2 ** (bits - 1) - 1)
@@ -229,7 +289,7 @@ implement {ty} {{
 
     /// The size of this type in bits.
     public const BITS: uint32 = {bits_expr(ty, bits)}
-{bit_methods(ty, uty, bits)}{common(ty)}
+{bit_methods(ty, uty, bits)}{common(ty)}{from_str(ty, True)}
     /// The absolute value. `MIN.abs()` overflows and panics.
     public func abs(self) -> {ty} {{
         if self < 0 {{ -self }} else {{ self }}
@@ -379,7 +439,7 @@ implement {ty} {{
 
     /// The size of this type in bits.
     public const BITS: uint32 = {bits_expr(ty, bits)}
-{bit_methods(ty, ty, bits)}{common(ty)}
+{bit_methods(ty, ty, bits)}{common(ty)}{from_str(ty, False)}
     /// Returns `true` if `self` is a power of two.
     public func isPowerOfTwo(self) -> bool {{
         self != 0 && (self & (self - 1)) == 0
@@ -656,8 +716,10 @@ def main():
     out = [HEADER]
     for ty, uty, bits in SIGNED:
         out.append(signed(ty, uty, bits))
+        out.append(from_str_impl(ty))
     for ty, bits in UNSIGNED:
         out.append(unsigned(ty, bits))
+        out.append(from_str_impl(ty))
     write("library/core/src/num/int_impl.vs", "".join(out))
 
     out = [FMT_HEADER]

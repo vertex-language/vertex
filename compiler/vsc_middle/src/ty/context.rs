@@ -814,6 +814,38 @@ impl<'tcx> TyCtxt<'tcx> {
         self.caches.entry_fn.get((), || (self.providers.entry_fn)(self, ()), || None)
     }
 
+    /// Whether the entry function is an `async func main`.
+    pub fn entry_is_async(self) -> bool {
+        let Some((entry, _)) = self.entry_fn(()) else { return false };
+        entry.as_local().is_some_and(|local| {
+            matches!(
+                self.hir_node(local),
+                Some(crate::hir::map::Node::Item(vsc_hir::Item { kind: vsc_hir::ItemKind::Fn { sig, .. }, .. })) if sig.header.is_async
+            )
+        })
+    }
+
+    /// The std function `main` runs under (Rust's `lang_start`):
+    /// `langStart<T>` with `T` the type `main` returns, or
+    /// `langStartAsync<F>` with `F` the future of an `async func main`.
+    /// `None` without std, or for a `main` that takes arguments.
+    pub fn entry_start_instance(self) -> Option<crate::ty::Instance<'tcx>> {
+        use crate::ty::{EntryFnType, GenericArg, Instance};
+        let (entry, kind) = self.entry_fn(())?;
+        if !matches!(kind, EntryFnType::Main { .. }) || !self.fn_sig(entry).skip_binder().inputs().is_empty() {
+            return None;
+        }
+        let item = if self.entry_is_async() { vsc_hir::LangItem::StartAsync } else { vsc_hir::LangItem::Start };
+        let start = self.lang_items().get(item)?;
+        if self.generics_of(start).count() != 1 {
+            return None;
+        }
+        let ret = self.erase_regions(self.fn_sig(entry).skip_binder().output());
+        let ret = if self.entry_is_async() { self.reveal_opaque(ret) } else { ret };
+        let args = self.mk_args(&[GenericArg::Type(ret)]);
+        Some(Instance::try_resolve(self, start, args).unwrap_or_else(|| Instance::new_raw(start, args)))
+    }
+
     pub fn collect_and_partition_mono_items(
         self,
         _: (),

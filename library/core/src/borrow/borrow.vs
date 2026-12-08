@@ -12,11 +12,11 @@ public trait BorrowMut<Borrowed>: Borrow<Borrowed> {
     func borrowMut(&mut self) -> &mut Borrowed
 }
 
-implement<T> Borrow<T> for T {
+implement<T: ?Sized> Borrow<T> for T {
     func borrow(&self) -> &T { self }
 }
 
-implement<T> BorrowMut<T> for T {
+implement<T: ?Sized> BorrowMut<T> for T {
     func borrowMut(&mut self) -> &mut T { self }
 }
 

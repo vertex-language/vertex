@@ -10,8 +10,48 @@ import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
 import { Hash, Hasher } from "core/hash"
 import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
 import { Iterator } from "core/iter"
+import { Index, Range, RangeFrom, RangeTo, RangeFull, RangeInclusive, RangeToInclusive } from "core/ops"
 import { fromRawParts } from "core/slice"
 import { transmute } from "core/intrinsics"
+
+/// Parsing a value from a string, as `"42".parse<int32>()` does (Rust's
+/// `FromStr`).
+public trait FromStr {
+    /// The error when the string doesn't hold a valid value.
+    type Err
+    /// Parses `s` into a value of this type.
+    func fromStr(s: &string) -> Result<Self, Self.Err>
+}
+
+/// The error from parsing a `bool` that isn't `"true"` or `"false"`.
+public struct ParseBoolError
+
+implement Clone for ParseBoolError {
+    func clone(&self) -> ParseBoolError { ParseBoolError }
+}
+implement PartialEq for ParseBoolError {
+    func eq(&self, other: &ParseBoolError) -> bool { true }
+}
+implement Eq for ParseBoolError {}
+implement Debug for ParseBoolError {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr("ParseBoolError") }
+}
+implement Display for ParseBoolError {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr("provided string was not `true` or `false`") }
+}
+
+implement FromStr for bool {
+    type Err = ParseBoolError
+    func fromStr(s: &string) -> Result<bool, ParseBoolError> {
+        if s.asBytes() == "true".asBytes() {
+            Result.Ok(true)
+        } else if s.asBytes() == "false".asBytes() {
+            Result.Ok(false)
+        } else {
+            Result.Err(ParseBoolError)
+        }
+    }
+}
 
 /// Compiler marker for the unsized string slice type (Rust's `str`).
 /// Users write `&string`; this name exists so traits like `Deref` and
@@ -203,6 +243,18 @@ public unsafe func fromUtf8Unchecked(v: &[uint8]) -> &string {
 // `&string` and take `self` by value. Only the standard library crates can
 // define methods for a built-in type.
 implement<a> &a string {
+    /// Parses the string into a value of type `F`: `"42".parse<int32>()`,
+    /// or `let n: uint16 = s.parse()?`.
+    public func parse<F: FromStr>(self) -> Result<F, F.Err> {
+        F.fromStr(self)
+    }
+
+    /// Returns `true` if byte `index` starts a char or is the end of the
+    /// string.
+    public func isCharBoundary(self, index: uint) -> bool {
+        isBoundary(self.asBytes(), index)
+    }
+
     /// The length in bytes.
     public func len(self) -> uint {
         self.asBytes().len()
@@ -425,4 +477,108 @@ public func fromUtf8<a>(v: &a [uint8]) -> Result<&a string, Utf8Error> {
         }
     }
     Result.Ok(unsafe { fromUtf8Unchecked(v) })
+}
+
+// Slicing a string with a range: `&s[a..b]` and the other range forms (Rust's
+// `SliceIndex<str>` impls). Both ends must be on char boundaries; the panics
+// read as Rust's do.
+
+/// `true` if `index` is the start of a char, or the end of the string.
+func isBoundary(bytes: &[uint8], index: uint) -> bool {
+    if index == 0 || index == bytes.len() {
+        return true
+    }
+    index < bytes.len() && (bytes[index] as int8) >= -0x40
+}
+
+/// The string shortened to at most 256 bytes, on a char boundary, and the
+/// marker that says so (Rust's `s_trunc` and `ellipsis`).
+func truncated<a>(s: &a string) -> (&a string, &static string) {
+    let bytes = s.asBytes()
+    if bytes.len() <= 256 {
+        return (s, "")
+    }
+    var n: uint = 256
+    while !isBoundary(bytes, n) {
+        n -= 1
+    }
+    (unsafe { fromUtf8Unchecked(fromRawParts(bytes.asPtr(), n)) }, "[...]")
+}
+
+@trackCaller
+func strIndexFail(s: &string, begin: uint, end: uint) -> never {
+    let bytes = s.asBytes()
+    let (shown, ellipsis) = truncated(s)
+    if begin > bytes.len() || end > bytes.len() {
+        let oob = if begin > bytes.len() { begin } else { end }
+        panic("byte index {oob} is out of bounds of `{shown}`{ellipsis}")
+    }
+    if begin > end {
+        panic("begin <= end ({begin} <= {end}) when slicing `{shown}`{ellipsis}")
+    }
+    let index = if !isBoundary(bytes, begin) { begin } else { end }
+    var start = index
+    while !isBoundary(bytes, start) {
+        start -= 1
+    }
+    var stop = start + 1
+    while !isBoundary(bytes, stop) {
+        stop += 1
+    }
+    let ch = unsafe { fromUtf8Unchecked(fromRawParts(bytes.asPtr().add(start), stop - start)) }
+    panic("byte index {index} is not a char boundary; it is inside '{ch}' (bytes {start}..{stop}) of `{shown}`{ellipsis}")
+}
+
+@trackCaller
+func substr<a>(s: &a string, begin: uint, end: uint) -> &a string {
+    let bytes = s.asBytes()
+    if begin > end || end > bytes.len() || !isBoundary(bytes, begin) || !isBoundary(bytes, end) {
+        strIndexFail(s, begin, end)
+    }
+    unsafe { fromUtf8Unchecked(fromRawParts(bytes.asPtr().add(begin), end - begin)) }
+}
+
+implement Index<Range<uint>> for Str {
+    type Output = Str
+    @trackCaller
+    func index(&self, r: Range<uint>) -> &Str { substr(self, r.start, r.end) }
+}
+
+implement Index<RangeFrom<uint>> for Str {
+    type Output = Str
+    @trackCaller
+    func index(&self, r: RangeFrom<uint>) -> &Str { substr(self, r.start, self.len()) }
+}
+
+implement Index<RangeTo<uint>> for Str {
+    type Output = Str
+    @trackCaller
+    func index(&self, r: RangeTo<uint>) -> &Str { substr(self, 0, r.end) }
+}
+
+implement Index<RangeFull> for Str {
+    type Output = Str
+    func index(&self, r: RangeFull) -> &Str { self }
+}
+
+implement Index<RangeInclusive<uint>> for Str {
+    type Output = Str
+    @trackCaller
+    func index(&self, r: RangeInclusive<uint>) -> &Str {
+        if *r.end() == uint.MAX {
+            panic("attempted to index str up to maximum usize")
+        }
+        substr(self, *r.start(), *r.end() + 1)
+    }
+}
+
+implement Index<RangeToInclusive<uint>> for Str {
+    type Output = Str
+    @trackCaller
+    func index(&self, r: RangeToInclusive<uint>) -> &Str {
+        if r.end == uint.MAX {
+            panic("attempted to index str up to maximum usize")
+        }
+        substr(self, 0, r.end + 1)
+    }
 }

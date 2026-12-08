@@ -2157,3 +2157,156 @@ func main() {
          drop G40\nr=41\n"
     );
 }
+
+#[test]
+fn std_range_slicing_and_copy_from_slice() {
+    let src = r#"package main
+
+func fill(buf: &mut [uint8]) {
+    var i: uint = 0
+    while i < buf.len() { buf[i] = i as uint8; i += 1 }
+}
+
+func main() {
+    var buf: [uint8; 6] = [1, 2, 3, 4, 5, 6]
+    let n = 3
+    println("{:?} {:?} {:?} {:?} {:?} {:?}", &buf[0..n], &buf[2..], &buf[..2], &buf[..], &buf[1..=2], &buf[..=0])
+    fill(&mut buf[2..5])
+    println("{:?}", buf)
+    let v = vec[10, 20, 30, 40]
+    let s: &[int32] = &v
+    println("{:?} {:?}", &s[1..3], &v[2..])
+    let text = "héllo, world"
+    println("[{}] [{}] [{}]", &text[0..1], &text[1..3], &text[7..])
+    var w: Vec<uint8> = vec[0; 4]
+    w[1..3].copyFromSlice(&[7, 8])
+    println("{:?}", w)
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_range_slicing_and_copy_from_slice");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(stdout, "[1, 2, 3] [3, 4, 5, 6] [1, 2] [1, 2, 3, 4, 5, 6] [2, 3] [1]\n[1, 2, 0, 1, 2, 6]\n[20, 30] [30, 40]\n[h] [é] [ world]\n[0, 7, 8, 0]\n");
+}
+
+#[test]
+fn std_parse_ints_and_bools() {
+    let src = r#"package main
+
+import { ParseIntError, IntErrorKind } from "num"
+
+func port(s: &string) -> Result<uint16, ParseIntError> {
+    let p: uint16 = s.parse()?
+    Ok(p)
+}
+
+func main() {
+    println("{:?} {:?} {:?}", port("8080"), port("+80"), port("70000"))
+    println("{:?} {:?}", "-128".parse<int8>(), "-129".parse<int8>())
+    println("{:?} {:?} {:?}", "".parse<int32>(), "-".parse<int32>(), "-1".parse<uint32>())
+    println("{:?} {:?}", uint32.fromStrRadix("ff", 16), uint16.fromStrRadix("FFFF", 16))
+    println("{:?} {:?}", "true".parse<bool>(), "yes".parse<bool>())
+    match "12a".parse<int64>() {
+        Err(e) => println("{e} / {:?}", e.kind() == &IntErrorKind.InvalidDigit)
+        Ok(_) => {}
+    }
+    println("{}", "70000".parse<uint16>().unwrapErr())
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_parse_ints_and_bools");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(stdout, "Ok(8080) Ok(80) Err(ParseIntError { kind: PosOverflow })\nOk(-128) Err(ParseIntError { kind: NegOverflow })\nErr(ParseIntError { kind: Empty }) Err(ParseIntError { kind: InvalidDigit }) Err(ParseIntError { kind: InvalidDigit })\nOk(255) Ok(65535)\nOk(true) Err(ParseBoolError)\ninvalid digit found in string / true\nnumber too large to fit in target type\n");
+}
+
+#[test]
+fn std_array_traits_and_try_from_slice() {
+    let src = r#"package main
+import { HashSet } from "collections"
+
+@derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)
+struct V4 {
+    octets: [uint8; 4]
+}
+
+func main() {
+    let a = V4 { octets: [10, 0, 0, 1] }
+    let b = a.clone()
+    var set = HashSet.new()
+    set.insert(a)
+    println("{} {} {:?}", set.contains(&b), V4 { octets: [1, 0, 0, 0] } < a, a)
+    let names: [String; 2] = ["x".toString(), "y".toString()]
+    println("{:?}", names.clone())
+    let bytes: &[uint8] = &[192, 168, 1, 1, 9]
+    let ip: Result<[uint8; 4], _> = bytes[0..4].tryInto()
+    let bad: Result<[uint8; 4], _> = bytes.tryInto()
+    println("{:?} {:?}", ip, bad)
+    let s: &[int32] = &[1, 2, 3]
+    println("{:?}", s.cmp(&[1, 2]))
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_array_traits_and_try_from_slice");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(stdout, "true true V4 { octets: [10, 0, 0, 1] }\n[\"x\", \"y\"]\nOk([192, 168, 1, 1]) Err(TryFromSliceError(()))\nGreater\n");
+}
+
+#[test]
+fn std_where_self_sized_and_dyn() {
+    let src = r#"package main
+
+trait Source {
+    func pollIt(&mut self) -> uint
+    func twice(&mut self) -> uint where Self: Sized { self.pollIt() * 2 }
+    func make() -> Self where Self: Sized
+}
+struct S
+implement Source for S {
+    func pollIt(&mut self) -> uint { 21 }
+    func make() -> S { S }
+}
+
+func total(srcs: &mut [Box<dyn Source>]) -> uint {
+    var t: uint = 0
+    for s in srcs.iterMut() { t += s.pollIt() }
+    t
+}
+
+func main() {
+    var s = S
+    println("generic: {}", s.twice())
+    let d: &mut dyn Source = &mut s
+    println("dyn: {}", d.pollIt())
+    var v: Vec<Box<dyn Source>> = Vec.new()
+    v.push(Box.new(S.make()))
+    v.push(Box.new(S))
+    println("boxed: {}", total(&mut v))
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_where_self_sized_and_dyn");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(stdout, "generic: 42\ndyn: 21\nboxed: 42\n");
+}
+
+#[test]
+fn std_main_returning_result_and_exit_codes() {
+    let src = r#"package main
+
+func main() -> Result<(), String> {
+    println("before")
+    Err("boom".toString())
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_main_returning_err");
+    assert_eq!(code, 1, "stderr:\n{stderr}");
+    assert_eq!(stdout, "before\n");
+    assert_eq!(stderr, "Error: \"boom\"\n");
+
+    let src = r#"package main
+
+import { ExitCode } from "process"
+
+func main() -> ExitCode {
+    ExitCode.from(42)
+}
+"#;
+    let (code, _, stderr, _) = compile_and_run_binary(src, "std_main_returning_exit_code");
+    assert_eq!(code, 42, "stderr:\n{stderr}");
+}

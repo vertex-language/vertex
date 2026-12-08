@@ -250,12 +250,14 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                     };
                     return Some(Pick { item: first.item(), args, derefs, autoref, unsize, adjusted_self: adjusted, trait_def });
                 }
-                // Vertex defines string slice methods on `implement<a> &a string` (`&str`)
-                // rather than bare `str`. When autoderef reaches `TyKind::Str` (e.g. from
-                // `String`'s `Deref`), also match inherent methods on `&str`.
-                if matches!(step.kind(), TyKind::Str) && autoref == Some(Mutability::Not) {
-                    let (str_ref_inherent, str_ref_traits) = self.candidates(adjusted, name, is_method);
-                    for group in [&str_ref_inherent, &str_ref_traits] {
+                // Methods whose `Self` is the borrowed receiver: a trait
+                // method taking `self` implemented for `&T` (`bytes[0..4]
+                // .tryInto()` with `TryFrom<&[uint8]>`), and string methods,
+                // which Vertex defines on `implement<a> &a string` rather
+                // than on the bare `str` (rustc's autoref'd `xform_self_ty`).
+                if autoref.is_some() {
+                    let (ref_inherent, ref_traits) = self.candidates(adjusted, name, is_method);
+                    for group in [&ref_inherent, &ref_traits] {
                         let applicable: Vec<Candidate> = group
                             .iter()
                             .copied()
@@ -263,7 +265,18 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                             .collect();
                         let Some(&first) = applicable.first() else { continue };
                         let args = self.try_candidate(first, adjusted, Some(adjusted), explicit)?;
-                        let derefs: Vec<_> = steps[1..=i].iter().filter(|(_, _, u)| !u).map(|&(dt, od, _)| (dt, od)).collect();
+                        let derefs: Vec<_> = steps[1..=i]
+                            .iter()
+                            .filter(|(_, _, u)| !u)
+                            .map(|&(dt, od, _)| {
+                                let od = if autoref == Some(Mutability::Mut) {
+                                    od.and_then(|o| self.upgrade_deref_to_mut(o, name.span, false))
+                                } else {
+                                    od
+                                };
+                                (dt, od)
+                            })
+                            .collect();
                         let trait_def = match first {
                             Candidate::Trait { trait_def, .. } => Some(trait_def),
                             Candidate::Inherent { .. } => None,

@@ -238,11 +238,16 @@ fn predicates_of<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> GenericPredicates<'tcx>
         }
         _ => {}
     }
+    // Types bounded `?Sized`, which may be unsized.
+    let mut maybe_unsized: Vec<Ty<'tcx>> = Vec::new();
     if let Some(g) = hir_generics(tcx, def) {
         for pred in &g.predicates {
             match pred {
                 hir::WherePredicate::Bound { bounded_ty, bounds, .. } => {
                     let ty = icx.lower_ty(bounded_ty);
+                    if bounds.iter().any(|b| matches!(b, hir::GenericBound::Trait(poly) if poly.maybe)) {
+                        maybe_unsized.push(ty);
+                    }
                     icx.lower_bounds(ty, bounds, &mut out);
                 }
                 hir::WherePredicate::Lifetime { span, lifetime, bounds } => {
@@ -252,6 +257,19 @@ fn predicates_of<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> GenericPredicates<'tcx>
                         out.push((Clause::RegionOutlives(r, b), *span));
                     }
                 }
+            }
+        }
+    }
+    // A blanket impl (`implement<T> Trait for T`) covers only sized types
+    // unless `T: ?Sized`, as Rust's implicit `T: Sized` makes it. vsc adds
+    // the implicit bound only here, where it decides which types a blanket
+    // impl covers (`[uint8]` doesn't get `TryInto<[uint8; 4]>`, its
+    // reference does).
+    if tcx.def_kind(def) == (DefKind::Impl { of_trait: true }) {
+        if let (Some(tr), Some(sized)) = (tcx.impl_trait_ref(def), tcx.lang_items().get(vsc_hir::LangItem::Sized)) {
+            let self_ty = tr.self_ty();
+            if matches!(self_ty.kind(), TyKind::Param(_)) && !maybe_unsized.contains(&self_ty) {
+                out.push((Clause::Trait(TraitRef { def_id: sized, args: tcx.mk_args(&[GenericArg::Type(self_ty)]) }), span));
             }
         }
     }

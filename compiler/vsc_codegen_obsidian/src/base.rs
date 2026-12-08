@@ -191,6 +191,16 @@ fn maybe_codegen_entry_wrapper<'tcx>(cx: &CodegenCx<'tcx>) {
                 bx.ret(cx.const_i32(0));
             }
         }
+        EntryFnType::Main { .. } if let Some(start_inst) = tcx.entry_start_instance() => {
+            // std's `langStart(main, argc, argv)` runs `main` and reports
+            // what it returned as the exit status.
+            let start_llfn = cx.get_fn(start_inst);
+            let start_abi = cx.fn_abi_of_instance(start_inst);
+            let start_ty = crate::abi::fn_abi_obs_type(cx, start_abi);
+            let argc_isize = bx.sext(argc_i32, cx.type_isize());
+            let res = bx.call_raw(start_ty, start_llfn, &mut [entry_llfn, argc_isize, argv_ptr]);
+            bx.ret(bx.intcast(res, cx.type_i32(), true));
+        }
         EntryFnType::Main { .. } => {
             let is_async_main = entry_def_id.as_local().is_some_and(|local| {
                 matches!(

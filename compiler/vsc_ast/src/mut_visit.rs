@@ -489,6 +489,10 @@ pub fn walk_expr<V: MutVisitor>(v: &mut V, e: &mut Expr) {
         ExprKind::MethodCall(m) => {
             v.visit_expr(&mut m.receiver);
             v.visit_id(&mut m.seg.id);
+            // The method's own generic arguments: `x.parse<int32>()`.
+            if let Some(args) = &mut m.seg.args {
+                walk_generic_args(v, args);
+            }
             for a in &mut m.args {
                 v.visit_expr(a);
             }

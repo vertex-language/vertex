@@ -349,6 +349,8 @@ impl<'ast> Visitor<'ast> for LateResolutionVisitor<'_, '_> {
             },
             ExprKind::MethodCall(m) => {
                 self.visit_expr(&m.receiver);
+                // The method's own generic arguments: `x.parse<int32>()`.
+                self.visit_path_segment(&m.seg);
                 for a in &m.args {
                     self.visit_expr(a);
                 }

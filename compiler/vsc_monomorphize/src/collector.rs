@@ -20,7 +20,9 @@ pub fn collect_crate_mono_items<'tcx>(tcx: TyCtxt<'tcx>) -> FxHashSet<MonoItem<'
 
     if let Some((entry_def, _)) = tcx.entry_fn(()) {
         enqueue(tcx, MonoItem::Fn(Instance::mono(tcx, entry_def)), &mut visited, &mut worklist);
-        if let Some(local) = entry_def.as_local()
+        if let Some(start) = tcx.entry_start_instance() {
+            enqueue(tcx, MonoItem::Fn(start), &mut visited, &mut worklist);
+        } else if let Some(local) = entry_def.as_local()
             && matches!(
                 tcx.hir_node(local),
                 Some(vsc_middle::hir::map::Node::Item(vsc_hir::Item {

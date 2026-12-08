@@ -23,6 +23,7 @@
 //! (rustc does that on THIR).
 
 mod coercion;
+mod dyn_compat;
 pub mod dump;
 mod expr;
 mod method;
@@ -149,6 +150,8 @@ pub struct FnCtxt<'a, 'tcx> {
     /// Types a callee's `T: static` bounds apply to: a function literal
     /// passed there outlives the caller, so it captures by value.
     pub(crate) static_bounds: RefCell<Vec<Ty<'tcx>>>,
+    /// Traits already reported as not dyn compatible (E0038).
+    pub(crate) reported_dyn: RefCell<vsc_data_structures::FxHashSet<DefId>>,
     /// Whether we are currently checking inside an `async` coroutine body.
     pub(crate) in_async: Cell<bool>,
     /// Opaque return types (`impl Trait` / `async func`) whose hidden type is being inferred.
@@ -192,6 +195,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             closure_mutations: RefCell::default(),
             closure_decl_spans: RefCell::default(),
             static_bounds: RefCell::default(),
+            reported_dyn: RefCell::default(),
             in_async: Cell::new(false),
             pending_opaques: RefCell::default(),
         }

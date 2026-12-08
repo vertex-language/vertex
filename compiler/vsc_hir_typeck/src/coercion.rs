@@ -109,6 +109,10 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         match r {
             Ok((ty, adj, pending)) => {
                 if let Some(id) = id {
+                    if let Some(u) = adj.iter().find(|a| matches!(a.kind, Adjust::Unsize)) {
+                        let span = self.spans.borrow().get(&id).copied().unwrap_or(vsc_span::DUMMY_SP);
+                        self.check_dyn_compatible(u.target, span);
+                    }
                     self.write_adjustments(id, adj);
                     for o in pending {
                         self.fulfill.register(o);
@@ -132,6 +136,10 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             }
         });
         if let Ok((_, adj, pending)) = r {
+            if let Some(u) = adj.iter().find(|a| matches!(a.kind, Adjust::Unsize)) {
+                let span = self.spans.borrow().get(&id).copied().unwrap_or(vsc_span::DUMMY_SP);
+                self.check_dyn_compatible(u.target, span);
+            }
             self.write_adjustments(id, adj);
             for o in pending {
                 self.fulfill.register(o);

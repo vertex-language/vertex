@@ -356,3 +356,77 @@ func drainFd(fd: c_int) -> Vec<uint8> {
     }
     out
 }
+
+/// The status a program exits with (Rust's `ExitCode`): `ExitCode.SUCCESS`,
+/// `ExitCode.FAILURE`, or `ExitCode.from(n)`.
+public struct ExitCode {
+    raw: int32
+}
+
+implement ExitCode {
+    /// Exit status 0.
+    public const SUCCESS: ExitCode = ExitCode { raw: 0 }
+    /// Exit status 1.
+    public const FAILURE: ExitCode = ExitCode { raw: 1 }
+
+    /// The exit status `code`.
+    public func from(code: uint8) -> ExitCode {
+        ExitCode { raw: code as int32 }
+    }
+
+    /// Exits the process now with this status.
+    public func exitProcess(self) -> never {
+        exit(self.raw)
+    }
+
+    package func toInt32(self) -> int32 {
+        self.raw
+    }
+}
+
+implement Copy for ExitCode {}
+implement Clone for ExitCode {
+    func clone(&self) -> ExitCode { *self }
+}
+implement PartialEq for ExitCode {
+    func eq(&self, other: &ExitCode) -> bool { self.raw == other.raw }
+}
+implement Debug for ExitCode {
+    func fmt(&self, f: &mut Formatter) -> FmtResult {
+        f.writeStr("ExitCode(")?
+        Debug.fmt(&self.raw, f)?
+        f.writeStr(")")
+    }
+}
+
+/// What `main` may return (Rust's `Termination`): `()`, `ExitCode`, an
+/// `int32` exit status, or a `Result` whose error is printed as
+/// `Error: {err:?}` before the program exits with status 1.
+public trait Termination {
+    /// The exit status this value stands for.
+    func report(self) -> ExitCode
+}
+
+implement Termination for () {
+    func report(self) -> ExitCode { ExitCode.SUCCESS }
+}
+
+implement Termination for ExitCode {
+    func report(self) -> ExitCode { self }
+}
+
+implement Termination for int32 {
+    func report(self) -> ExitCode { ExitCode { raw: self } }
+}
+
+implement<T: Termination, E: Debug> Termination for CoreResult<T, E> {
+    func report(self) -> ExitCode {
+        match self {
+            CoreResult.Ok(v) => v.report()
+            CoreResult.Err(e) => {
+                eprintln("Error: {e:?}")
+                ExitCode.FAILURE
+            }
+        }
+    }
+}

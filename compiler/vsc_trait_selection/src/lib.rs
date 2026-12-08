@@ -369,6 +369,16 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
             }
         }
 
+        // Built-in `Sized`: every type but `string`, slices and `dyn Trait`.
+        // A type parameter is sized unless the where clauses say otherwise
+        // (vsc has no `?Sized` on parameters of functions yet).
+        if self.tcx().is_lang_item(tr.def_id, vsc_hir::LangItem::Sized) {
+            return match self_ty.kind() {
+                TyKind::Str | TyKind::Slice(_) | TyKind::Dynamic(..) => Selection::NoSolution,
+                _ => Selection::Selected(Candidate::Builtin, Vec::new()),
+            };
+        }
+
         if let Some(op) = op_trait(self.tcx(), tr.def_id) {
             if let Some(sel) = self.builtin_op(op, tr, self_ty) {
                 return sel;

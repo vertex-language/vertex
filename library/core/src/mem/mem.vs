@@ -106,3 +106,47 @@ public func replace<T>(dest: &mut T, src: T) -> T {
 public func take<T: Default>(dest: &mut T) -> T {
     replace(dest, T.default())
 }
+
+/// Memory for a `T` that may not hold a valid value yet (Rust's
+/// `MaybeUninit`). Building an array element by element, or reading into a
+/// buffer without zeroing it first, starts from one of these.
+public union MaybeUninit<T> {
+    uninit: ()
+    value: ManuallyDrop<T>
+}
+
+implement<T> MaybeUninit<T> {
+    /// Memory for a `T`, not initialized.
+    public func uninit() -> MaybeUninit<T> {
+        MaybeUninit { uninit: () }
+    }
+
+    /// Memory holding `value`.
+    public func new(value: T) -> MaybeUninit<T> {
+        MaybeUninit { value: ManuallyDrop.new(value) }
+    }
+
+    /// A pointer to the memory, for writing the value in place.
+    public func asPtr(&self) -> *const T {
+        self as *const MaybeUninit<T> as *const T
+    }
+
+    /// A mutable pointer to the memory, for writing the value in place.
+    public func asMutPtr(&mut self) -> *mut T {
+        self as *mut MaybeUninit<T> as *mut T
+    }
+
+    /// Stores `value`, and returns a reference to it. Doesn't drop what was
+    /// there before.
+    public func write(&mut self, value: T) -> &mut T {
+        unsafe {
+            ptrWrite(self.asMutPtr(), value)
+            &mut *self.asMutPtr()
+        }
+    }
+
+    /// The value. The memory must have been initialized.
+    public unsafe func assumeInit(self) -> T {
+        unsafe { ptrRead(self.asPtr()) }
+    }
+}

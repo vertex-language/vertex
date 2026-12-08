@@ -333,17 +333,31 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             };
             if let Some((elem, sliced)) = elem {
                 let i = self.infcx.shallow_resolve(it);
-                self.write_adjustments(base.hir_id, adj);
-                // A range of indices gives a slice.
+                // A range of indices gives a slice, through core's
+                // `Index<Range…>` impls on `[T]` and `string` (Rust's
+                // `SliceIndex`). An array is borrowed and unsized first.
                 if let TyKind::Adt(d, _) = *i.kind() {
                     let li = tcx.lang_items();
-                    let is_range = [LangItem::Range, LangItem::RangeFrom, LangItem::RangeTo, LangItem::RangeFull, LangItem::RangeToInclusive]
+                    let is_range = [LangItem::Range, LangItem::RangeFrom, LangItem::RangeTo, LangItem::RangeFull, LangItem::RangeInclusive, LangItem::RangeToInclusive]
                         .iter()
                         .any(|&l| li.get(l) == Some(d.did()));
                     if is_range {
-                        return sliced;
+                        let re = tcx.regions.re_erased;
+                        adj.push(Adjustment { kind: Adjust::Borrow(Mutability::Not), target: tcx.mk_ref(re, t, Mutability::Not) });
+                        if matches!(t.kind(), TyKind::Array(..)) {
+                            adj.push(Adjustment { kind: Adjust::Unsize, target: tcx.mk_ref(re, sliced, Mutability::Not) });
+                        }
+                        let Some((method, args)) = self.lookup_op_method(LangItem::Index, "index", sliced, Some(i), e.span) else {
+                            self.err(e.span, format!("the type `{}` cannot be indexed by `{}`", self.ty_str(sliced), self.ty_str(i))).with_code(ErrCode(277)).emit();
+                            return tcx.types.error;
+                        };
+                        self.write_adjustments(base.hir_id, adj);
+                        self.write_resolution(e.hir_id, DefKind::AssocFn, method);
+                        self.write_args(e.hir_id, args);
+                        return self.op_output(LangItem::Index, args, e.span);
                     }
                 }
+                self.write_adjustments(base.hir_id, adj);
                 if t.kind() == &TyKind::Str {
                     self.err(e.span, "a `string` can only be indexed by a range").with_code(ErrCode(277)).emit();
                     return tcx.types.error;

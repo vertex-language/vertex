@@ -57,6 +57,7 @@ implement<Idx: PartialOrd<Idx>> RangeTo<Idx> {
 public struct RangeFull
 
 /// A range bounded inclusively below and above (`start..=end`).
+@lang("RangeInclusive")
 public struct RangeInclusive<Idx> {
     start: Idx
     end: Idx

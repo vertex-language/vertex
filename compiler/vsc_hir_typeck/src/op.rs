@@ -293,10 +293,17 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                             self.write_resolution(e.hir_id, DefKind::AssocFn, m);
                             let mut results = self.results.borrow_mut();
                             if let Some(adj) = results.adjustments.get_mut(&base.hir_id) {
-                                if let Some(last) = adj.last_mut() {
-                                    if let (Adjust::Borrow(_), TyKind::Ref(r, t, _)) = (last.kind, *last.target.kind()) {
-                                        last.kind = Adjust::Borrow(Mutability::Mut);
-                                        last.target = tcx.mk_ref(r, t, Mutability::Mut);
+                                // The autoref, and the unsize after it when
+                                // an array is sliced, become mutable.
+                                for a in adj.iter_mut().rev() {
+                                    match (a.kind, *a.target.kind()) {
+                                        (Adjust::Unsize, TyKind::Ref(r, t, _)) => a.target = tcx.mk_ref(r, t, Mutability::Mut),
+                                        (Adjust::Borrow(_), TyKind::Ref(r, t, _)) => {
+                                            a.kind = Adjust::Borrow(Mutability::Mut);
+                                            a.target = tcx.mk_ref(r, t, Mutability::Mut);
+                                            break;
+                                        }
+                                        _ => break,
                                     }
                                 }
                             }

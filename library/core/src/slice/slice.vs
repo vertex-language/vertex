@@ -5,10 +5,14 @@ package slice
 import { Option } from "core/option"
 import { Result } from "core/result"
 import { Iterator, IntoIterator, ExactSizeIterator, DoubleEndedIterator, FusedIterator } from "core/iter"
-import { PartialEq, Ord, Ordering } from "core/cmp"
-import { FnMut } from "core/ops"
+import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
+import { Hash, Hasher } from "core/hash"
+import { AsRef, AsMut } from "core/convert"
+import { FnMut, Index, IndexMut, Range, RangeFrom, RangeTo, RangeFull, RangeInclusive, RangeToInclusive } from "core/ops"
 import { sliceLen, sizeOf } from "core/intrinsics"
-import { swap as ptrSwap } from "core/ptr"
+import { swap as ptrSwap, copyNonoverlapping } from "core/ptr"
+import { Copy } from "core/marker"
+import { Clone } from "core/clone"
 import { panicMsg } from "core/panicking"
 
 /// Forms a slice from a pointer and a length (Rust's
@@ -285,6 +289,35 @@ implement<T> [T] {
         unsafe { ptrSwap(p.add(a), p.add(b)) }
     }
 
+    /// Copies all of `src` into `self`. The two must have the same length.
+    @trackCaller
+    public func copyFromSlice(&mut self, src: &[T]) where T: Copy {
+        let (n, m) = (sliceLen(self), sliceLen(src))
+        if n != m {
+            panic("copyFromSlice: source slice length ({m}) does not match destination slice length ({n})")
+        }
+        unsafe { copyNonoverlapping(src.asPtr(), self.asMutPtr(), n) }
+    }
+
+    /// Fills the slice with clones of `value`.
+    public func fill(&mut self, value: T) where T: Clone {
+        var i: uint = 0
+        while i < sliceLen(self) {
+            self[i] = value.clone()
+            i += 1
+        }
+    }
+
+    /// Divides the slice in two at `mid`: `[0, mid)` and `[mid, len)`.
+    @trackCaller
+    public func splitAt<a>(&a self, mid: uint) -> (&a [T], &a [T]) {
+        let len = sliceLen(self)
+        if mid > len {
+            panicMsg("mid > len")
+        }
+        unsafe { (fromRawParts(self.asPtr(), mid), fromRawParts(self.asPtr().add(mid), len - mid)) }
+    }
+
     /// Reverses the order of elements in the slice, in place.
     public func reverse(&mut self) {
         let n = sliceLen(self)
@@ -400,4 +433,190 @@ implement<A: PartialEq<B>, B> PartialEq<[B]> for [A] {
         }
         true
     }
+}
+
+// Slicing with a range: `&s[a..b]`, `&mut s[a..]`, `&s[..=b]`, ... (Rust's
+// `SliceIndex` impls for ranges). The panics read as Rust's do.
+
+@trackCaller
+func sliceStartIndexLenFail(index: uint, len: uint) -> never {
+    panic("range start index {index} out of range for slice of length {len}")
+}
+
+@trackCaller
+func sliceEndIndexLenFail(index: uint, len: uint) -> never {
+    panic("range end index {index} out of range for slice of length {len}")
+}
+
+@trackCaller
+func sliceIndexOrderFail(index: uint, end: uint) -> never {
+    panic("slice index starts at {index} but ends at {end}")
+}
+
+@trackCaller
+func sliceEndIndexOverflowFail() -> never {
+    panic("attempted to index slice up to maximum usize")
+}
+
+/// Checks `start..end` against a slice of length `len`.
+@trackCaller
+func checkRange(start: uint, end: uint, len: uint) {
+    if start > end {
+        sliceIndexOrderFail(start, end)
+    }
+    if end > len {
+        sliceEndIndexLenFail(end, len)
+    }
+}
+
+/// The end of `..=end`, as an exclusive bound.
+@trackCaller
+func inclusiveEnd(end: uint) -> uint {
+    if end == uint.MAX {
+        sliceEndIndexOverflowFail()
+    }
+    end + 1
+}
+
+@trackCaller
+func subslice<a, T>(s: &a [T], start: uint, end: uint) -> &a [T] {
+    checkRange(start, end, sliceLen(s))
+    unsafe { fromRawParts(s.asPtr().add(start), end - start) }
+}
+
+@trackCaller
+func subsliceMut<a, T>(s: &a mut [T], start: uint, end: uint) -> &a mut [T] {
+    checkRange(start, end, sliceLen(s))
+    unsafe { fromRawPartsMut(s.asMutPtr().add(start), end - start) }
+}
+
+implement<T> Index<Range<uint>> for [T] {
+    type Output = [T]
+    @trackCaller
+    func index(&self, r: Range<uint>) -> &[T] { subslice(self, r.start, r.end) }
+}
+
+implement<T> IndexMut<Range<uint>> for [T] {
+    @trackCaller
+    func indexMut(&mut self, r: Range<uint>) -> &mut [T] { subsliceMut(self, r.start, r.end) }
+}
+
+implement<T> Index<RangeFrom<uint>> for [T] {
+    type Output = [T]
+    @trackCaller
+    func index(&self, r: RangeFrom<uint>) -> &[T] {
+        let len = sliceLen(self)
+        if r.start > len {
+            sliceStartIndexLenFail(r.start, len)
+        }
+        subslice(self, r.start, len)
+    }
+}
+
+implement<T> IndexMut<RangeFrom<uint>> for [T] {
+    @trackCaller
+    func indexMut(&mut self, r: RangeFrom<uint>) -> &mut [T] {
+        let len = sliceLen(self)
+        if r.start > len {
+            sliceStartIndexLenFail(r.start, len)
+        }
+        subsliceMut(self, r.start, len)
+    }
+}
+
+implement<T> Index<RangeTo<uint>> for [T] {
+    type Output = [T]
+    @trackCaller
+    func index(&self, r: RangeTo<uint>) -> &[T] { subslice(self, 0, r.end) }
+}
+
+implement<T> IndexMut<RangeTo<uint>> for [T] {
+    @trackCaller
+    func indexMut(&mut self, r: RangeTo<uint>) -> &mut [T] { subsliceMut(self, 0, r.end) }
+}
+
+implement<T> Index<RangeFull> for [T] {
+    type Output = [T]
+    func index(&self, r: RangeFull) -> &[T] { self }
+}
+
+implement<T> IndexMut<RangeFull> for [T] {
+    func indexMut(&mut self, r: RangeFull) -> &mut [T] { self }
+}
+
+implement<T> Index<RangeInclusive<uint>> for [T] {
+    type Output = [T]
+    @trackCaller
+    func index(&self, r: RangeInclusive<uint>) -> &[T] { subslice(self, *r.start(), inclusiveEnd(*r.end())) }
+}
+
+implement<T> IndexMut<RangeInclusive<uint>> for [T] {
+    @trackCaller
+    func indexMut(&mut self, r: RangeInclusive<uint>) -> &mut [T] { subsliceMut(self, *r.start(), inclusiveEnd(*r.end())) }
+}
+
+implement<T> Index<RangeToInclusive<uint>> for [T] {
+    type Output = [T]
+    @trackCaller
+    func index(&self, r: RangeToInclusive<uint>) -> &[T] { subslice(self, 0, inclusiveEnd(r.end)) }
+}
+
+implement<T> IndexMut<RangeToInclusive<uint>> for [T] {
+    @trackCaller
+    func indexMut(&mut self, r: RangeToInclusive<uint>) -> &mut [T] { subsliceMut(self, 0, inclusiveEnd(r.end)) }
+}
+
+implement<T: Eq> Eq for [T] {}
+
+/// Slices compare lexicographically: element by element, then by length.
+implement<T: PartialOrd> PartialOrd for [T] {
+    func partialCmp(&self, other: &[T]) -> Option<Ordering> {
+        let (n, m) = (sliceLen(self), sliceLen(other))
+        let shorter = if n < m { n } else { m }
+        var i: uint = 0
+        while i < shorter {
+            match self[i].partialCmp(&other[i]) {
+                Option.Some(Ordering.Equal) => {}
+                unequal => return unequal
+            }
+            i += 1
+        }
+        n.partialCmp(&m)
+    }
+}
+
+implement<T: Ord> Ord for [T] {
+    func cmp(&self, other: &[T]) -> Ordering {
+        let (n, m) = (sliceLen(self), sliceLen(other))
+        let shorter = if n < m { n } else { m }
+        var i: uint = 0
+        while i < shorter {
+            match self[i].cmp(&other[i]) {
+                Ordering.Equal => {}
+                unequal => return unequal
+            }
+            i += 1
+        }
+        n.cmp(&m)
+    }
+}
+
+/// A slice hashes its length, then its elements, as `Vec` does.
+implement<T: Hash> Hash for [T] {
+    func hash<H: Hasher>(&self, state: &mut H) {
+        state.writeUint(sliceLen(self))
+        var i: uint = 0
+        while i < sliceLen(self) {
+            self[i].hash(state)
+            i += 1
+        }
+    }
+}
+
+implement<T> AsRef<[T]> for [T] {
+    func asRef(&self) -> &[T] { self }
+}
+
+implement<T> AsMut<[T]> for [T] {
+    func asMut(&mut self) -> &mut [T] { self }
 }

@@ -48,6 +48,7 @@ lang_items! {
     RangeFrom: "RangeFrom", "struct";
     RangeTo: "RangeTo", "struct";
     RangeFull: "RangeFull", "struct";
+    RangeInclusive: "RangeInclusive", "struct";
     RangeInclusiveNew: "rangeInclusiveNew", "method";
     RangeToInclusive: "RangeToInclusive", "struct";
 
@@ -123,6 +124,7 @@ lang_items! {
     Drop: "drop", "trait";
     DropInPlace: "dropInPlace", "fn";
     Start: "start", "fn";
+    StartAsync: "startAsync", "fn";
     PhantomData: "PhantomData", "struct";
     UnsafeCell: "UnsafeCell", "struct";
     ManuallyDrop: "ManuallyDrop", "struct";

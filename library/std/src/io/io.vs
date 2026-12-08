@@ -78,7 +78,9 @@ func printTo(fd: c_int, args: FormatArguments, label: &string) {
     let r = fmtWrite(&mut out, args)
     out.flush()
     if r.isErr() || out.failed {
-        panic("failed printing to {}", label)
+        // Read errno before anything else can change it.
+        let e = Error.lastOsError()
+        panic("failed printing to {label}: {e}")
     }
 }
 

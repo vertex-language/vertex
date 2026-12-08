@@ -245,7 +245,7 @@ public trait ToString {
     func toString(&self) -> string
 }
 
-implement<T: Display> ToString for T {
+implement<T: Display + ?Sized> ToString for T {
     func toString(&self) -> string {
         format("{}", self)
     }
