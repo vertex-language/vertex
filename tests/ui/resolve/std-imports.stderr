@@ -14,13 +14,12 @@ error[E0432]: unresolved import `std/io`
   |
   = help: write `import "io"`
 
-error[E0463]: can't find package `net`
+error[E0432]: unresolved import `net/http`
  --> $DIR/std-imports.vs:8:8
   |
-8 | import "net/http" //~ ERROR can't find package `net`
-  |        ^^^^^^^^^^ the standard library doesn't have this package yet
+8 | import "net/http" //~ ERROR unresolved import `net/http`
+  |        ^^^^^^^^^^ no package `http` in `net`
   |
-  = note: `net` is planned for the standard library, which is still being written
   = help: `http` is its own package: `import "http"`
 
 error[E0463]: can't find package `@acme/web`

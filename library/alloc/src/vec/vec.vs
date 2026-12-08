@@ -291,7 +291,7 @@ implement<T: PartialEq<U>, U> PartialEq<Vec<U>> for Vec<T> {
     func eq(&self, other: &Vec<U>) -> bool {
         let a = self.asSlice()
         let b = other.asSlice()
-        a.eq(&b)
+        a.eq(b)
     }
 }
 

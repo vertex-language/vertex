@@ -162,7 +162,7 @@ implement PartialEq for String {
     func eq(&self, other: &String) -> bool {
         let a = self.asBytes()
         let b = other.asBytes()
-        a.eq(&b)
+        a.eq(b)
     }
 }
 
@@ -170,7 +170,7 @@ implement<a> PartialEq<&a string> for String {
     func eq(&self, other: &&a string) -> bool {
         let a = self.asBytes()
         let b = (*other).asBytes()
-        a.eq(&b)
+        a.eq(b)
     }
 }
 
@@ -178,7 +178,7 @@ implement<a> PartialEq<String> for &a string {
     func eq(&self, other: &String) -> bool {
         let a = self.asBytes()
         let b = other.asBytes()
-        a.eq(&b)
+        a.eq(b)
     }
 }
 

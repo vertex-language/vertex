@@ -252,7 +252,7 @@ implement OpenOptions {
         } else if self.readFlag {
             O_RDONLY
         } else {
-            return CoreResult.Err(Error.fromKind(ErrorKind.InvalidInput))
+            return CoreResult.Err(Error.fromRawOsError(22)) // EINVAL, as Rust
         }
         if self.appendFlag { flags = flags | O_APPEND }
         if self.truncateFlag { flags = flags | O_TRUNC }
@@ -278,6 +278,12 @@ implement OpenOptions {
 /// An open file handle on the filesystem. Automatically closed on drop.
 public struct File {
     fd: c_int
+}
+
+implement Debug for File {
+    func fmt(&self, f: &mut Formatter) -> FmtResult {
+        f.debugStruct("File").field("fd", &self.fd).finish()
+    }
 }
 
 implement File {
@@ -375,7 +381,7 @@ public func readTextBlocking(path: &string) -> Result<string> {
     let bytes = readBytesBlocking(path)?
     match fromUtf8(bytes.asSlice()) {
         CoreResult.Ok(s) => CoreResult.Ok(String.from(s))
-        CoreResult.Err(_) => CoreResult.Err(Error.new(ErrorKind.InvalidData, "file did not contain valid UTF-8"))
+        CoreResult.Err(_) => CoreResult.Err(Error.fromStatic(ErrorKind.InvalidData, "stream did not contain valid UTF-8"))
     }
 }
 

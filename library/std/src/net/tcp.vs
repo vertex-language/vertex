@@ -1,0 +1,303 @@
+//! TCP streams and listeners (Rust's `TcpStream` and `TcpListener`).
+
+package net
+
+import { Option } from "core/option"
+import { Result as CoreResult } from "core/result"
+import { Copy } from "core/marker"
+import { Clone } from "core/clone"
+import { PartialEq, Eq } from "core/cmp"
+import { Iterator } from "core/iter"
+import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Duration } from "core/time"
+import { Error, ErrorKind, Result, BlockingReader, BlockingWriter } from "std/io"
+
+/// Which halves of a connection `shutdown` closes.
+@derive(Clone, Copy, PartialEq, Eq, Debug)
+public enum Shutdown {
+    /// No more reads; later reads return 0 bytes.
+    Read
+    /// No more writes; the peer reads end-of-file.
+    Write
+    Both
+}
+
+func shutdownHow(how: Shutdown) -> c_int {
+    match how {
+        Shutdown.Read => 0
+        Shutdown.Write => 1
+        Shutdown.Both => 2
+    }
+}
+
+/// TCP keep-alive settings (Go's `KeepAliveConfig`). A setting left as
+/// `None` keeps the OS default.
+///
+/// ```
+/// stream.setKeepAlive(Some(KeepAlive.new().withIdle(Duration.fromSecs(30))))?
+/// ```
+@derive(Clone, Copy, PartialEq, Eq, Debug)
+public struct KeepAlive {
+    idle: Option<Duration>
+    interval: Option<Duration>
+    count: Option<uint32>
+}
+
+implement KeepAlive {
+    /// Keep-alive on, with the OS's timings.
+    public func new() -> KeepAlive {
+        KeepAlive { idle: Option.None, interval: Option.None, count: Option.None }
+    }
+
+    /// How long the connection is idle before the first probe.
+    public func withIdle(self, idle: Duration) -> KeepAlive {
+        KeepAlive { idle: Option.Some(idle), interval: self.interval, count: self.count }
+    }
+
+    /// The time between unanswered probes.
+    public func withInterval(self, interval: Duration) -> KeepAlive {
+        KeepAlive { idle: self.idle, interval: Option.Some(interval), count: self.count }
+    }
+
+    /// How many unanswered probes close the connection.
+    public func withCount(self, count: uint32) -> KeepAlive {
+        KeepAlive { idle: self.idle, interval: self.interval, count: Option.Some(count) }
+    }
+
+    public func idle(&self) -> Option<Duration> { self.idle }
+    public func interval(&self) -> Option<Duration> { self.interval }
+    public func count(&self) -> Option<uint32> { self.count }
+}
+
+func seconds(d: Duration) -> c_int {
+    let s = d.asSecs()
+    if s == 0 { 1 } else if s > 0x7FFFFFFF { 0x7FFFFFFF } else { s as c_int }
+}
+
+/// A TCP connection.
+///
+/// ```
+/// var stream = TcpStream.connectBlocking("example.com:80")?
+/// stream.writeAllBlocking("GET / HTTP/1.0\r\n\r\n".asBytes())?
+/// ```
+public struct TcpStream {
+    socket: Socket
+}
+
+implement TcpStream {
+    /// Connects to the first address `to` stands for that accepts,
+    /// looking a name up first if it holds one.
+    public func connectBlocking<A: ToSocketAddresses>(to: A) -> Result<TcpStream> {
+        eachAddress(to, func(addr: &SocketAddress) -> Result<TcpStream> {
+            let socket = Socket.new(addr, SOCK_STREAM)?
+            socket.connect(addr)?
+            CoreResult.Ok(TcpStream { socket })
+        })
+    }
+
+    /// Connects to `addr`, failing with `TimedOut` after `timeout`. A zero
+    /// timeout is an `InvalidInput` error.
+    public func connectTimeoutBlocking(addr: &SocketAddress, timeout: Duration) -> Result<TcpStream> {
+        let socket = Socket.new(addr, SOCK_STREAM)?
+        socket.connectTimeout(addr, timeout)?
+        CoreResult.Ok(TcpStream { socket })
+    }
+
+    /// Reads without taking the bytes out of the receive queue.
+    public func peekBlocking(&self, buf: &mut [uint8]) -> Result<uint> {
+        self.socket.recv(buf, MSG_PEEK)
+    }
+
+    /// Closes the read half, the write half, or both.
+    public func shutdown(&self, how: Shutdown) -> Result<()> {
+        self.socket.shutdown(shutdownHow(how))
+    }
+
+    public func localAddress(&self) -> Result<SocketAddress> { self.socket.localAddress() }
+
+    /// The address of the other end.
+    public func remoteAddress(&self) -> Result<SocketAddress> { self.socket.remoteAddress() }
+
+    /// `TCP_NODELAY`: send small writes at once instead of batching them
+    /// (Nagle's algorithm).
+    public func setNoDelay(&self, on: bool) -> Result<()> { self.socket.setFlag(IPPROTO_TCP, TCP_NODELAY, on) }
+    public func noDelay(&self) -> Result<bool> { self.socket.flag(IPPROTO_TCP, TCP_NODELAY) }
+
+    /// `IP_TTL`, the hop limit on outgoing packets.
+    public func setTtl(&self, ttl: uint32) -> Result<()> { self.socket.setOption(IPPROTO_IP, IP_TTL, ttl as c_int) }
+    public func ttl(&self) -> Result<uint32> { CoreResult.Ok(self.socket.option(IPPROTO_IP, IP_TTL, 0 as c_int)? as uint32) }
+
+    /// `SO_LINGER`: with `Some(d)`, closing waits up to `d` for unsent data,
+    /// then resets the connection.
+    public func setLinger(&self, linger: Option<Duration>) -> Result<()> {
+        let l = match linger {
+            Option.Some(d) => Linger { onOff: 1, seconds: d.asSecs() as c_int }
+            Option.None => Linger { onOff: 0, seconds: 0 }
+        }
+        self.socket.setOption(SOL_SOCKET, SO_LINGER, l)
+    }
+
+    public func linger(&self) -> Result<Option<Duration>> {
+        let l = self.socket.option(SOL_SOCKET, SO_LINGER, Linger { onOff: 0, seconds: 0 })?
+        if l.onOff == 0 {
+            CoreResult.Ok(Option.None)
+        } else {
+            CoreResult.Ok(Option.Some(Duration.fromSecs(l.seconds as uint64)))
+        }
+    }
+
+    /// Turns TCP keep-alive on with `config`'s timings, or off with `None`.
+    public func setKeepAlive(&self, config: Option<KeepAlive>) -> Result<()> {
+        match config {
+            Option.None => self.socket.setFlag(SOL_SOCKET, SO_KEEPALIVE, false)
+            Option.Some(k) => {
+                self.socket.setFlag(SOL_SOCKET, SO_KEEPALIVE, true)?
+                match k.idle {
+                    Option.Some(d) => self.socket.setOption(IPPROTO_TCP, TCP_KEEPIDLE, seconds(d))?
+                    Option.None => {}
+                }
+                match k.interval {
+                    Option.Some(d) => self.socket.setOption(IPPROTO_TCP, TCP_KEEPINTVL, seconds(d))?
+                    Option.None => {}
+                }
+                match k.count {
+                    Option.Some(n) => self.socket.setOption(IPPROTO_TCP, TCP_KEEPCNT, n as c_int)?
+                    Option.None => {}
+                }
+                CoreResult.Ok(())
+            }
+        }
+    }
+
+    /// Whether keep-alive is on.
+    public func keepAlive(&self) -> Result<bool> { self.socket.flag(SOL_SOCKET, SO_KEEPALIVE) }
+
+    /// How long a read waits before failing with `WouldBlock`; `None` waits
+    /// forever. A zero duration is an `InvalidInput` error.
+    public func setReadTimeout(&self, timeout: Option<Duration>) -> Result<()> { self.socket.setTimeout(timeout, SO_RCVTIMEO) }
+    public func readTimeout(&self) -> Result<Option<Duration>> { self.socket.timeout(SO_RCVTIMEO) }
+
+    /// How long a write waits before failing with `WouldBlock`; `None` waits
+    /// forever. A zero duration is an `InvalidInput` error.
+    public func setWriteTimeout(&self, timeout: Option<Duration>) -> Result<()> { self.socket.setTimeout(timeout, SO_SNDTIMEO) }
+    public func writeTimeout(&self) -> Result<Option<Duration>> { self.socket.timeout(SO_SNDTIMEO) }
+
+    /// In non-blocking mode, a read or write that would wait fails with
+    /// `WouldBlock` instead.
+    public func setNonBlocking(&self, on: bool) -> Result<()> { self.socket.setNonBlocking(on) }
+
+    /// Takes the socket's pending error (`SO_ERROR`), if any.
+    public func takeError(&self) -> Result<Option<Error>> { self.socket.takeError() }
+
+    /// A second handle to the same connection.
+    public func tryClone(&self) -> Result<TcpStream> { CoreResult.Ok(TcpStream { socket: self.socket.tryClone()? }) }
+
+    /// The file descriptor, still owned by the stream.
+    public func asRawFd(&self) -> c_int { self.socket.fd() }
+}
+
+implement BlockingReader for TcpStream {
+    func readBlocking(&mut self, buf: &mut [uint8]) -> Result<uint> { self.socket.recv(buf, 0) }
+}
+
+implement BlockingWriter for TcpStream {
+    func writeBlocking(&mut self, buf: &[uint8]) -> Result<uint> { self.socket.send(buf) }
+    func flushBlocking(&mut self) -> Result<()> { CoreResult.Ok(()) }
+}
+
+func debugSocket(name: &string, socket: &Socket, remote: bool, f: &mut Formatter) -> FmtResult {
+    var d = f.debugStruct(name)
+    match socket.localAddress() {
+        CoreResult.Ok(a) => { let _ = d.field("localAddress", &a) }
+        CoreResult.Err(_) => {}
+    }
+    if remote {
+        match socket.remoteAddress() {
+            CoreResult.Ok(a) => { let _ = d.field("remoteAddress", &a) }
+            CoreResult.Err(_) => {}
+        }
+    }
+    let fd = socket.fd()
+    d.field("fd", &fd).finish()
+}
+
+implement Debug for TcpStream {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { debugSocket("TcpStream", &self.socket, true, f) }
+}
+
+/// A TCP socket that accepts connections.
+///
+/// ```
+/// let listener = TcpListener.bindBlocking(":8080")?
+/// for stream in listener.incomingBlocking() {
+///     handle(stream?)
+/// }
+/// ```
+public struct TcpListener {
+    socket: Socket
+}
+
+// The listen backlog. Linux takes -1 as "the system maximum"; elsewhere
+// Rust's 128.
+@cfg(any(target_os = "linux", target_os = "android"))
+const BACKLOG: c_int = -1
+@cfg(not(any(target_os = "linux", target_os = "android")))
+const BACKLOG: c_int = 128
+
+implement TcpListener {
+    /// Listens on the first address `to` stands for that can be bound.
+    /// `":port"` binds every interface; port 0 picks a free port, which
+    /// `localAddress` reports.
+    public func bindBlocking<A: ToSocketAddresses>(to: A) -> Result<TcpListener> {
+        eachAddress(to, func(addr: &SocketAddress) -> Result<TcpListener> {
+            let socket = Socket.new(addr, SOCK_STREAM)?
+            // So a restarted server can bind while old connections linger
+            // in TIME_WAIT.
+            socket.setFlag(SOL_SOCKET, SO_REUSEADDR, true)?
+            socket.bind(addr)?
+            socket.listen(BACKLOG)?
+            CoreResult.Ok(TcpListener { socket })
+        })
+    }
+
+    /// Waits for a connection; returns it and the peer's address.
+    public func acceptBlocking(&self) -> Result<(TcpStream, SocketAddress)> {
+        let (socket, addr) = self.socket.accept()?
+        CoreResult.Ok((TcpStream { socket }, addr))
+    }
+
+    /// Accepted connections, forever (Rust's `incoming`).
+    public func incomingBlocking<a>(&a self) -> IncomingBlocking<a> { IncomingBlocking { listener: self } }
+
+    public func localAddress(&self) -> Result<SocketAddress> { self.socket.localAddress() }
+
+    public func setTtl(&self, ttl: uint32) -> Result<()> { self.socket.setOption(IPPROTO_IP, IP_TTL, ttl as c_int) }
+    public func ttl(&self) -> Result<uint32> { CoreResult.Ok(self.socket.option(IPPROTO_IP, IP_TTL, 0 as c_int)? as uint32) }
+
+    /// In non-blocking mode, `acceptBlocking` with nothing waiting fails with
+    /// `WouldBlock`.
+    public func setNonBlocking(&self, on: bool) -> Result<()> { self.socket.setNonBlocking(on) }
+    public func takeError(&self) -> Result<Option<Error>> { self.socket.takeError() }
+    public func tryClone(&self) -> Result<TcpListener> { CoreResult.Ok(TcpListener { socket: self.socket.tryClone()? }) }
+    public func asRawFd(&self) -> c_int { self.socket.fd() }
+}
+
+implement Debug for TcpListener {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { debugSocket("TcpListener", &self.socket, false, f) }
+}
+
+/// The iterator from `TcpListener.incomingBlocking`. It never ends; each
+/// item is the next connection or the error accepting it.
+public struct IncomingBlocking<a> {
+    listener: &a TcpListener
+}
+
+implement<a> Iterator for IncomingBlocking<a> {
+    type Item = Result<TcpStream>
+    func next(&mut self) -> Option<Result<TcpStream>> {
+        Option.Some(match self.listener.acceptBlocking() {
+            CoreResult.Ok((s, _)) => CoreResult.Ok(s)
+            CoreResult.Err(e) => CoreResult.Err(e)
+        })
+    }
+}

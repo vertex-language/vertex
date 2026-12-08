@@ -420,11 +420,16 @@ fn resolve_bare(r: &mut Resolver<'_>, module: LocalDefId, segments: &[&str], imp
             }
             None => {
                 let parent = segments[..i].join("/");
-                r.dcx()
+                let mut err = r
+                    .dcx()
                     .struct_span_err(import.path_span, format!("unresolved import `{}`", import.path))
                     .with_code(ErrCode(432))
-                    .with_span_label(import.path_span, missing_step_label(r, current.0, seg, &parent))
-                    .emit();
+                    .with_span_label(import.path_span, missing_step_label(r, current.0, seg, &parent));
+                // Go's `net/http`: in Vertex, `http` is its own package.
+                if import.path.as_str() == "net/http" {
+                    err.help("`http` is its own package: `import \"http\"`");
+                }
+                err.emit();
                 return Res::Err;
             }
         }

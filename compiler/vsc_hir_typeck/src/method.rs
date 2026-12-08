@@ -219,9 +219,22 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                 if !derefs_ok {
                     continue;
                 }
-                for group in [&inherent, &traits] {
+                // By value at a step `&U`, rustc also matches `U`'s methods
+                // taking `&self` (their receiver type is the step itself), so
+                // `r.clone()` with `r: &String` is `String.clone`, not the
+                // `Clone for &T` that autoref would reach. Inherent methods
+                // come before trait methods, `&U`'s before `U`'s.
+                let (inner_inherent, inner_traits) = match (autoref, step.kind()) {
+                    (None, &TyKind::Ref(_, inner, _)) => self.candidates(inner, name, is_method),
+                    _ => (Vec::new(), Vec::new()),
+                };
+                let inner_self = match step.kind() {
+                    &TyKind::Ref(_, inner, _) => inner,
+                    _ => step,
+                };
+                for (group, self_ty) in [(&inherent, step), (&inner_inherent, inner_self), (&traits, step), (&inner_traits, inner_self)] {
                     let applicable: Vec<Candidate> =
-                        group.iter().copied().filter(|&c| infcx.probe(|| self.try_candidate(c, step, Some(adjusted), explicit).is_some())).collect();
+                        group.iter().copied().filter(|&c| infcx.probe(|| self.try_candidate(c, self_ty, Some(adjusted), explicit).is_some())).collect();
                     let Some(&first) = applicable.first() else { continue };
                     if applicable.len() > 1 {
                         let names: Vec<String> = applicable.iter().map(|c| format!("`{}`", tcx.def_path_str(c.item()))).collect();
@@ -231,8 +244,15 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                             .with_note(format!("candidates: {}", names.join(", ")))
                             .emit();
                     }
-                    let args = self.try_candidate(first, step, Some(adjusted), explicit)?;
-                    let derefs: Vec<_> = steps[1..=i]
+                    let args = self.try_candidate(first, self_ty, Some(adjusted), explicit)?;
+                    // A `U` method matched at step `&U` is a reborrow,
+                    // `&*r` or `&mut *r`, as rustc does, so a `&mut`
+                    // receiver isn't moved into the call.
+                    let (last, autoref) = match (self_ty == step, step.kind()) {
+                        (false, &TyKind::Ref(_, _, m)) if i + 1 < steps.len() => (i + 1, Some(m)),
+                        _ => (i, autoref),
+                    };
+                    let derefs: Vec<_> = steps[1..=last]
                         .iter()
                         .filter(|(_, _, u)| !u)
                         .map(|&(dt, od, _)| {

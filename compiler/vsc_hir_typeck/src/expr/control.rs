@@ -131,8 +131,15 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                 // A block-like statement (`if`, `match`, a block, a loop) is
                 // `()`, as in Rust without a `;`. Exception 10 then lets
                 // the blocks inside discard their values.
-                let block_like =
-                    matches!(e.kind, hir::ExprKind::Block(..) | hir::ExprKind::Loop(..) | hir::ExprKind::If(..) | hir::ExprKind::Match(..));
+                // `x?` lowers to a `match` but isn't block-like: its value is
+                // discarded, as rustc's `x?;`.
+                let block_like = matches!(
+                    e.kind,
+                    hir::ExprKind::Block(..)
+                        | hir::ExprKind::Loop(..)
+                        | hir::ExprKind::If(..)
+                        | hir::ExprKind::Match(_, _, hir::MatchSource::Normal | hir::MatchSource::ForLoopDesugar)
+                );
                 if block_like {
                     self.check_expr_coercible_to_type(e, tcx.types.unit);
                 } else {

@@ -197,7 +197,17 @@ impl<'tcx> Instance<'tcx> {
             .get(&def_id.expect_local())
             .copied()
             .unwrap_or(ClosureKind::Fn);
-        if closure_kind == ClosureKind::FnOnce || closure_kind == requested_kind {
+        // rustc's `needs_fn_once_shim`: only a call through `FnOnce` of a
+        // closure that takes its environment by reference needs the by-value
+        // shim. A `Fn` closure called through `FnMut` takes `&mut env` where
+        // its body takes `&env`, the same pointer, so it's called directly.
+        let direct = match (closure_kind, requested_kind) {
+            (ClosureKind::FnOnce, _) => true,
+            (ClosureKind::Fn, ClosureKind::Fn | ClosureKind::FnMut) => true,
+            (ClosureKind::FnMut, ClosureKind::FnMut) => true,
+            _ => false,
+        };
+        if direct {
             return Instance::new_raw(def_id, erased);
         }
         let call_once = tcx

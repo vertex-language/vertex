@@ -7,7 +7,10 @@ import { Result as CoreResult } from "core/result"
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { PartialEq, Eq } from "core/cmp"
+import { Hash, Hasher } from "core/hash"
+import { From } from "core/convert"
 import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Error as CoreError } from "core/error"
 import { fromRawParts } from "core/slice"
 import { fromUtf8 } from "core/str"
 import { Vec } from "alloc/vec"
@@ -80,19 +83,85 @@ public unsafe func cStrToString(ptr: *const uint8) -> string {
     }
 }
 
+// The XSI `strerror_r`, which fills `buf` and returns 0. glibc's plain
+// `strerror_r` is the GNU form, so Linux links the XSI one by its real name.
+@cfg(not(target_os = "linux"))
+unsafe extern "C" {
+    @linkName("strerror_r")
+    func strerrorR(code: c_int, buf: *mut uint8, len: uint) -> c_int
+}
+
+@cfg(target_os = "linux")
+unsafe extern "C" {
+    @linkName("__xpg_strerror_r")
+    func strerrorR(code: c_int, buf: *mut uint8, len: uint) -> c_int
+}
+
+/// The OS's description of `errno` value `code`, such as "No such file or directory".
+public func osErrorString(code: int32) -> string {
+    var buf: [uint8; 128] = [0; 128]
+    // An unknown code returns EINVAL but still fills `buf` ("Unknown error:
+    // 9999" on macOS, "Unknown error 9999" on glibc), which Rust prints.
+    unsafe { strerrorR(code, buf.asMutPtr(), 128) }
+    if buf[0] == 0 {
+        var out = String.from("Unknown error ")
+        out.pushStr(code.toString().asStr())
+        return out
+    }
+    unsafe { cStrToString(buf.asPtr()) }
+}
+
 /// Categories of I/O errors (Rust's `std::io::ErrorKind`).
+///
+/// Matches Rust's set, with `AddrInUse` and `AddrNotAvailable` spelled out, plus
+/// `HostNotFound` and `TemporaryFailure` for name lookups. `Uncategorized` is what
+/// an OS error with no better kind reports; don't match on it, since a later
+/// release may give that error its own kind.
 public enum ErrorKind {
     NotFound
     PermissionDenied
+    ConnectionRefused
+    ConnectionReset
+    HostUnreachable
+    NetworkUnreachable
+    ConnectionAborted
+    NotConnected
+    AddressInUse
+    AddressNotAvailable
+    NetworkDown
+    HostNotFound
+    TemporaryFailure
+    BrokenPipe
     AlreadyExists
     WouldBlock
+    NotADirectory
+    IsADirectory
+    DirectoryNotEmpty
+    ReadOnlyFilesystem
+    FilesystemLoop
+    StaleNetworkFileHandle
     InvalidInput
     InvalidData
     TimedOut
+    WriteZero
+    StorageFull
+    NotSeekable
+    QuotaExceeded
+    FileTooLarge
+    ResourceBusy
+    ExecutableFileBusy
+    Deadlock
+    CrossesDevices
+    TooManyLinks
+    InvalidFilename
+    ArgumentListTooLong
     Interrupted
+    Unsupported
     UnexpectedEof
-    BrokenPipe
+    OutOfMemory
+    InProgress
     Other
+    Uncategorized
 }
 
 implement Copy for ErrorKind {}
@@ -103,194 +172,346 @@ implement Clone for ErrorKind {
 
 implement PartialEq for ErrorKind {
     func eq(&self, other: &ErrorKind) -> bool {
-        match (*self, *other) {
-            (ErrorKind.NotFound, ErrorKind.NotFound) => true
-            (ErrorKind.PermissionDenied, ErrorKind.PermissionDenied) => true
-            (ErrorKind.AlreadyExists, ErrorKind.AlreadyExists) => true
-            (ErrorKind.WouldBlock, ErrorKind.WouldBlock) => true
-            (ErrorKind.InvalidInput, ErrorKind.InvalidInput) => true
-            (ErrorKind.InvalidData, ErrorKind.InvalidData) => true
-            (ErrorKind.TimedOut, ErrorKind.TimedOut) => true
-            (ErrorKind.Interrupted, ErrorKind.Interrupted) => true
-            (ErrorKind.UnexpectedEof, ErrorKind.UnexpectedEof) => true
-            (ErrorKind.BrokenPipe, ErrorKind.BrokenPipe) => true
-            (ErrorKind.Other, ErrorKind.Other) => true
-            _ => false
-        }
+        *self as uint8 == *other as uint8
     }
 }
 
 implement Eq for ErrorKind {}
 
-implement Debug for ErrorKind {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        match *self {
-            ErrorKind.NotFound => f.writeStr("NotFound")
-            ErrorKind.PermissionDenied => f.writeStr("PermissionDenied")
-            ErrorKind.AlreadyExists => f.writeStr("AlreadyExists")
-            ErrorKind.WouldBlock => f.writeStr("WouldBlock")
-            ErrorKind.InvalidInput => f.writeStr("InvalidInput")
-            ErrorKind.InvalidData => f.writeStr("InvalidData")
-            ErrorKind.TimedOut => f.writeStr("TimedOut")
-            ErrorKind.Interrupted => f.writeStr("Interrupted")
-            ErrorKind.UnexpectedEof => f.writeStr("UnexpectedEof")
-            ErrorKind.BrokenPipe => f.writeStr("BrokenPipe")
-            ErrorKind.Other => f.writeStr("Other")
+implement Hash for ErrorKind {
+    func hash<H: Hasher>(&self, state: &mut H) {
+        state.writeUint(*self as uint)
+    }
+}
+
+implement ErrorKind {
+    /// The kind's description, as its `Display` prints it.
+    func asStr(self) -> &static string {
+        match self {
+            ErrorKind.NotFound => "entity not found"
+            ErrorKind.PermissionDenied => "permission denied"
+            ErrorKind.ConnectionRefused => "connection refused"
+            ErrorKind.ConnectionReset => "connection reset"
+            ErrorKind.HostUnreachable => "host unreachable"
+            ErrorKind.NetworkUnreachable => "network unreachable"
+            ErrorKind.ConnectionAborted => "connection aborted"
+            ErrorKind.NotConnected => "not connected"
+            ErrorKind.AddressInUse => "address in use"
+            ErrorKind.AddressNotAvailable => "address not available"
+            ErrorKind.NetworkDown => "network down"
+            ErrorKind.HostNotFound => "host not found"
+            ErrorKind.TemporaryFailure => "temporary failure in name resolution"
+            ErrorKind.BrokenPipe => "broken pipe"
+            ErrorKind.AlreadyExists => "entity already exists"
+            ErrorKind.WouldBlock => "operation would block"
+            ErrorKind.NotADirectory => "not a directory"
+            ErrorKind.IsADirectory => "is a directory"
+            ErrorKind.DirectoryNotEmpty => "directory not empty"
+            ErrorKind.ReadOnlyFilesystem => "read-only filesystem or storage medium"
+            ErrorKind.FilesystemLoop => "filesystem loop or indirection limit (e.g. symlink loop)"
+            ErrorKind.StaleNetworkFileHandle => "stale network file handle"
+            ErrorKind.InvalidInput => "invalid input parameter"
+            ErrorKind.InvalidData => "invalid data"
+            ErrorKind.TimedOut => "timed out"
+            ErrorKind.WriteZero => "write zero"
+            ErrorKind.StorageFull => "no storage space"
+            ErrorKind.NotSeekable => "seek on unseekable file"
+            ErrorKind.QuotaExceeded => "quota exceeded"
+            ErrorKind.FileTooLarge => "file too large"
+            ErrorKind.ResourceBusy => "resource busy"
+            ErrorKind.ExecutableFileBusy => "executable file busy"
+            ErrorKind.Deadlock => "deadlock"
+            ErrorKind.CrossesDevices => "cross-device link or rename"
+            ErrorKind.TooManyLinks => "too many links"
+            ErrorKind.InvalidFilename => "invalid filename"
+            ErrorKind.ArgumentListTooLong => "argument list too long"
+            ErrorKind.Interrupted => "operation interrupted"
+            ErrorKind.Unsupported => "unsupported"
+            ErrorKind.UnexpectedEof => "unexpected end of file"
+            ErrorKind.OutOfMemory => "out of memory"
+            ErrorKind.InProgress => "in progress"
+            ErrorKind.Other => "other error"
+            ErrorKind.Uncategorized => "uncategorized error"
+        }
+    }
+
+    func name(self) -> &static string {
+        match self {
+            ErrorKind.NotFound => "NotFound"
+            ErrorKind.PermissionDenied => "PermissionDenied"
+            ErrorKind.ConnectionRefused => "ConnectionRefused"
+            ErrorKind.ConnectionReset => "ConnectionReset"
+            ErrorKind.HostUnreachable => "HostUnreachable"
+            ErrorKind.NetworkUnreachable => "NetworkUnreachable"
+            ErrorKind.ConnectionAborted => "ConnectionAborted"
+            ErrorKind.NotConnected => "NotConnected"
+            ErrorKind.AddressInUse => "AddressInUse"
+            ErrorKind.AddressNotAvailable => "AddressNotAvailable"
+            ErrorKind.NetworkDown => "NetworkDown"
+            ErrorKind.HostNotFound => "HostNotFound"
+            ErrorKind.TemporaryFailure => "TemporaryFailure"
+            ErrorKind.BrokenPipe => "BrokenPipe"
+            ErrorKind.AlreadyExists => "AlreadyExists"
+            ErrorKind.WouldBlock => "WouldBlock"
+            ErrorKind.NotADirectory => "NotADirectory"
+            ErrorKind.IsADirectory => "IsADirectory"
+            ErrorKind.DirectoryNotEmpty => "DirectoryNotEmpty"
+            ErrorKind.ReadOnlyFilesystem => "ReadOnlyFilesystem"
+            ErrorKind.FilesystemLoop => "FilesystemLoop"
+            ErrorKind.StaleNetworkFileHandle => "StaleNetworkFileHandle"
+            ErrorKind.InvalidInput => "InvalidInput"
+            ErrorKind.InvalidData => "InvalidData"
+            ErrorKind.TimedOut => "TimedOut"
+            ErrorKind.WriteZero => "WriteZero"
+            ErrorKind.StorageFull => "StorageFull"
+            ErrorKind.NotSeekable => "NotSeekable"
+            ErrorKind.QuotaExceeded => "QuotaExceeded"
+            ErrorKind.FileTooLarge => "FileTooLarge"
+            ErrorKind.ResourceBusy => "ResourceBusy"
+            ErrorKind.ExecutableFileBusy => "ExecutableFileBusy"
+            ErrorKind.Deadlock => "Deadlock"
+            ErrorKind.CrossesDevices => "CrossesDevices"
+            ErrorKind.TooManyLinks => "TooManyLinks"
+            ErrorKind.InvalidFilename => "InvalidFilename"
+            ErrorKind.ArgumentListTooLong => "ArgumentListTooLong"
+            ErrorKind.Interrupted => "Interrupted"
+            ErrorKind.Unsupported => "Unsupported"
+            ErrorKind.UnexpectedEof => "UnexpectedEof"
+            ErrorKind.OutOfMemory => "OutOfMemory"
+            ErrorKind.InProgress => "InProgress"
+            ErrorKind.Other => "Other"
+            ErrorKind.Uncategorized => "Uncategorized"
         }
     }
 }
 
+implement Debug for ErrorKind {
+    func fmt(&self, f: &mut Formatter) -> FmtResult {
+        f.writeStr(self.name())
+    }
+}
+
+implement Display for ErrorKind {
+    func fmt(&self, f: &mut Formatter) -> FmtResult {
+        f.writeStr(self.asStr())
+    }
+}
+
+/// The kind an `errno` value maps to, as in Rust's `decode_error_kind`.
 @cfg(not(any(target_os = "linux", target_os = "android")))
-func errnoToKind(code: int32) -> ErrorKind {
+func decodeErrorKind(code: int32) -> ErrorKind {
     match code {
-        2 => ErrorKind.NotFound
-        4 => ErrorKind.Interrupted
-        13 | 1 => ErrorKind.PermissionDenied
-        17 => ErrorKind.AlreadyExists
-        22 => ErrorKind.InvalidInput
-        32 => ErrorKind.BrokenPipe
-        35 => ErrorKind.WouldBlock
-        60 => ErrorKind.TimedOut
-        _ => ErrorKind.Other
+        7 => ErrorKind.ArgumentListTooLong // E2BIG
+        48 => ErrorKind.AddressInUse // EADDRINUSE
+        49 => ErrorKind.AddressNotAvailable // EADDRNOTAVAIL
+        16 => ErrorKind.ResourceBusy // EBUSY
+        53 => ErrorKind.ConnectionAborted // ECONNABORTED
+        61 => ErrorKind.ConnectionRefused // ECONNREFUSED
+        54 => ErrorKind.ConnectionReset // ECONNRESET
+        11 => ErrorKind.Deadlock // EDEADLK
+        69 => ErrorKind.QuotaExceeded // EDQUOT
+        17 => ErrorKind.AlreadyExists // EEXIST
+        27 => ErrorKind.FileTooLarge // EFBIG
+        65 => ErrorKind.HostUnreachable // EHOSTUNREACH
+        4 => ErrorKind.Interrupted // EINTR
+        22 => ErrorKind.InvalidInput // EINVAL
+        21 => ErrorKind.IsADirectory // EISDIR
+        62 => ErrorKind.FilesystemLoop // ELOOP
+        2 => ErrorKind.NotFound // ENOENT
+        12 => ErrorKind.OutOfMemory // ENOMEM
+        28 => ErrorKind.StorageFull // ENOSPC
+        78 => ErrorKind.Unsupported // ENOSYS
+        31 => ErrorKind.TooManyLinks // EMLINK
+        63 => ErrorKind.InvalidFilename // ENAMETOOLONG
+        50 => ErrorKind.NetworkDown // ENETDOWN
+        51 => ErrorKind.NetworkUnreachable // ENETUNREACH
+        57 => ErrorKind.NotConnected // ENOTCONN
+        20 => ErrorKind.NotADirectory // ENOTDIR
+        66 => ErrorKind.DirectoryNotEmpty // ENOTEMPTY
+        32 => ErrorKind.BrokenPipe // EPIPE
+        30 => ErrorKind.ReadOnlyFilesystem // EROFS
+        29 => ErrorKind.NotSeekable // ESPIPE
+        70 => ErrorKind.StaleNetworkFileHandle // ESTALE
+        60 => ErrorKind.TimedOut // ETIMEDOUT
+        26 => ErrorKind.ExecutableFileBusy // ETXTBSY
+        18 => ErrorKind.CrossesDevices // EXDEV
+        36 => ErrorKind.InProgress // EINPROGRESS
+        13 => ErrorKind.PermissionDenied // EACCES
+        1 => ErrorKind.PermissionDenied // EPERM
+        35 => ErrorKind.WouldBlock // EAGAIN
+        _ => ErrorKind.Uncategorized
     }
 }
 
+/// The kind an `errno` value maps to, as in Rust's `decode_error_kind`.
 @cfg(any(target_os = "linux", target_os = "android"))
-func errnoToKind(code: int32) -> ErrorKind {
+func decodeErrorKind(code: int32) -> ErrorKind {
     match code {
-        2 => ErrorKind.NotFound
-        4 => ErrorKind.Interrupted
-        13 | 1 => ErrorKind.PermissionDenied
-        17 => ErrorKind.AlreadyExists
-        22 => ErrorKind.InvalidInput
-        32 => ErrorKind.BrokenPipe
-        11 => ErrorKind.WouldBlock
-        110 => ErrorKind.TimedOut
-        _ => ErrorKind.Other
+        7 => ErrorKind.ArgumentListTooLong // E2BIG
+        98 => ErrorKind.AddressInUse // EADDRINUSE
+        99 => ErrorKind.AddressNotAvailable // EADDRNOTAVAIL
+        16 => ErrorKind.ResourceBusy // EBUSY
+        103 => ErrorKind.ConnectionAborted // ECONNABORTED
+        111 => ErrorKind.ConnectionRefused // ECONNREFUSED
+        104 => ErrorKind.ConnectionReset // ECONNRESET
+        35 => ErrorKind.Deadlock // EDEADLK
+        122 => ErrorKind.QuotaExceeded // EDQUOT
+        17 => ErrorKind.AlreadyExists // EEXIST
+        27 => ErrorKind.FileTooLarge // EFBIG
+        113 => ErrorKind.HostUnreachable // EHOSTUNREACH
+        4 => ErrorKind.Interrupted // EINTR
+        22 => ErrorKind.InvalidInput // EINVAL
+        21 => ErrorKind.IsADirectory // EISDIR
+        40 => ErrorKind.FilesystemLoop // ELOOP
+        2 => ErrorKind.NotFound // ENOENT
+        12 => ErrorKind.OutOfMemory // ENOMEM
+        28 => ErrorKind.StorageFull // ENOSPC
+        38 => ErrorKind.Unsupported // ENOSYS
+        31 => ErrorKind.TooManyLinks // EMLINK
+        36 => ErrorKind.InvalidFilename // ENAMETOOLONG
+        100 => ErrorKind.NetworkDown // ENETDOWN
+        101 => ErrorKind.NetworkUnreachable // ENETUNREACH
+        107 => ErrorKind.NotConnected // ENOTCONN
+        20 => ErrorKind.NotADirectory // ENOTDIR
+        39 => ErrorKind.DirectoryNotEmpty // ENOTEMPTY
+        32 => ErrorKind.BrokenPipe // EPIPE
+        30 => ErrorKind.ReadOnlyFilesystem // EROFS
+        29 => ErrorKind.NotSeekable // ESPIPE
+        116 => ErrorKind.StaleNetworkFileHandle // ESTALE
+        110 => ErrorKind.TimedOut // ETIMEDOUT
+        26 => ErrorKind.ExecutableFileBusy // ETXTBSY
+        18 => ErrorKind.CrossesDevices // EXDEV
+        115 => ErrorKind.InProgress // EINPROGRESS
+        13 => ErrorKind.PermissionDenied // EACCES
+        1 => ErrorKind.PermissionDenied // EPERM
+        11 => ErrorKind.WouldBlock // EAGAIN
+        _ => ErrorKind.Uncategorized
     }
 }
 
-func kindMessage(kind: ErrorKind) -> &static string {
-    match kind {
-        ErrorKind.NotFound => "entity not found"
-        ErrorKind.PermissionDenied => "permission denied"
-        ErrorKind.AlreadyExists => "entity already exists"
-        ErrorKind.WouldBlock => "operation would block"
-        ErrorKind.InvalidInput => "invalid input parameter"
-        ErrorKind.InvalidData => "invalid data"
-        ErrorKind.TimedOut => "timed out"
-        ErrorKind.Interrupted => "operation interrupted"
-        ErrorKind.UnexpectedEof => "unexpected end of file"
-        ErrorKind.BrokenPipe => "broken pipe"
-        ErrorKind.Other => "I/O error"
-    }
+enum Repr {
+    /// An `errno` value; the kind and message are worked out when asked for.
+    Os(int32)
+    /// A kind with no further detail.
+    Simple(ErrorKind)
+    /// A kind with a fixed message, made without allocating.
+    SimpleMessage(ErrorKind, &static string)
+    /// A kind with an owned message.
+    Custom(ErrorKind, string)
 }
 
 /// The error type for I/O operations (Rust's `std::io::Error`).
+///
+/// It holds an OS error code, a bare `ErrorKind`, or a kind with a message.
+/// `Display` prints the OS's own text for OS errors, such as
+/// `No such file or directory (os error 2)`, and `Debug` prints Rust's forms:
+/// `Os { code: 2, kind: NotFound, message: "No such file or directory" }`,
+/// `Kind(NotFound)`, or `Custom { kind: Other, error: "..." }`.
 public struct Error {
-    kind: ErrorKind
-    osCode: Option<int32>
-    msg: string
+    repr: Repr
 }
 
 /// A specialized `Result` type for I/O operations.
 public type Result<T> = CoreResult<T, Error>
 
 implement Error {
-    /// Creates a new I/O error from a known kind and custom message.
+    /// Creates an error of `kind` carrying `message`.
     public func new(kind: ErrorKind, message: &string) -> Error {
-        Error {
-            kind,
-            osCode: Option.None,
-            msg: String.from(message),
-        }
+        Error { repr: Repr.Custom(kind, String.from(message)) }
     }
 
-    /// Creates a new I/O error from an `ErrorKind`.
+    /// Creates an error of kind `Other` carrying `message`.
+    public func other(message: &string) -> Error {
+        Error.new(ErrorKind.Other, message)
+    }
+
+    /// Creates an error of `kind` with a fixed message, without allocating.
+    public func fromStatic(kind: ErrorKind, message: &static string) -> Error {
+        Error { repr: Repr.SimpleMessage(kind, message) }
+    }
+
+    /// Creates an error from a bare `ErrorKind`; it prints as the kind's description.
     public func fromKind(kind: ErrorKind) -> Error {
-        Error {
-            kind,
-            osCode: Option.None,
-            msg: String.from(kindMessage(kind)),
-        }
+        Error { repr: Repr.Simple(kind) }
     }
 
-    /// Creates an I/O error from a raw operating system error code (`errno`).
+    /// Creates an error from a raw operating system error code (`errno`).
     public func fromRawOsError(code: int32) -> Error {
-        let k = errnoToKind(code)
-        Error {
-            kind: k,
-            osCode: Option.Some(code),
-            msg: String.from(kindMessage(k)),
-        }
+        Error { repr: Repr.Os(code) }
     }
 
-    /// Returns an error representing the last OS error on the current thread.
+    /// Returns the last OS error on the current thread (`errno`).
     public func lastOsError() -> Error {
         Error.fromRawOsError(lastErrno())
     }
 
     /// Returns the general category of this error.
     public func kind(&self) -> ErrorKind {
-        self.kind
+        match &self.repr {
+            Repr.Os(code) => decodeErrorKind(*code)
+            Repr.Simple(kind) => *kind
+            Repr.SimpleMessage(kind, _) => *kind
+            Repr.Custom(kind, _) => *kind
+        }
     }
 
     /// Returns the OS error code that caused this error, if any.
     public func rawOsError(&self) -> Option<int32> {
-        self.osCode
+        match &self.repr {
+            Repr.Os(code) => Option.Some(*code)
+            _ => Option.None
+        }
     }
+}
 
-    /// Returns the human-readable description of this error.
-    public func message(&self) -> &string {
-        self.msg.asStr()
+implement From<ErrorKind> for Error {
+    func from(kind: ErrorKind) -> Error {
+        Error.fromKind(kind)
     }
 }
 
 implement Clone for Error {
     func clone(&self) -> Error {
-        Error {
-            kind: self.kind,
-            osCode: self.osCode,
-            msg: self.msg.clone(),
+        let repr = match &self.repr {
+            Repr.Os(code) => Repr.Os(*code)
+            Repr.Simple(kind) => Repr.Simple(*kind)
+            Repr.SimpleMessage(kind, message) => Repr.SimpleMessage(*kind, *message)
+            Repr.Custom(kind, message) => Repr.Custom(*kind, message.clone())
         }
+        Error { repr }
     }
 }
-
-implement PartialEq for Error {
-    func eq(&self, other: &Error) -> bool {
-        self.kind == other.kind && self.osCode == other.osCode && self.msg == other.msg
-    }
-}
-
-implement Eq for Error {}
 
 implement Display for Error {
     func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr(self.msg.asStr())?;
-        match self.osCode {
-            Option.Some(code) => {
+        match &self.repr {
+            Repr.Os(code) => {
+                let detail = osErrorString(*code)
+                f.writeStr(detail.asStr())?;
                 f.writeStr(" (os error ")?;
-                Display.fmt(&code, f)?;
+                Display.fmt(code, f)?;
                 f.writeChar(')')
             }
-            Option.None => CoreResult.Ok(())
+            Repr.Simple(kind) => f.writeStr(kind.asStr())
+            Repr.SimpleMessage(_, message) => f.writeStr(*message)
+            Repr.Custom(_, message) => f.writeStr(message.asStr())
         }
     }
 }
 
 implement Debug for Error {
     func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("Error { kind: ")?;
-        Debug.fmt(&self.kind, f)?;
-        f.writeStr(", message: ")?;
-        Debug.fmt(&self.msg, f)?;
-        match self.osCode {
-            Option.Some(code) => {
-                f.writeStr(", osCode: ")?;
-                Display.fmt(&code, f)?;
+        match &self.repr {
+            Repr.Os(code) => {
+                let kind = decodeErrorKind(*code)
+                let message = osErrorString(*code)
+                f.debugStruct("Os").field("code", code).field("kind", &kind).field("message", &message).finish()
             }
-            Option.None => {}
+            Repr.Simple(kind) => f.debugTuple("Kind").field(kind).finish()
+            Repr.SimpleMessage(kind, message) => f.debugStruct("Error").field("kind", kind).field("message", message).finish()
+            Repr.Custom(kind, message) => f.debugStruct("Custom").field("kind", kind).field("error", message).finish()
         }
-        f.writeStr(" }")
     }
 }
+
+implement CoreError for Error {}

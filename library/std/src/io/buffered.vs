@@ -55,7 +55,7 @@ public trait BlockingReader {
                 out.pushStr(s)
                 CoreResult.Ok(n)
             }
-            CoreResult.Err(_) => CoreResult.Err(Error.new(ErrorKind.InvalidData, "stream did not contain valid UTF-8"))
+            CoreResult.Err(_) => CoreResult.Err(Error.fromStatic(ErrorKind.InvalidData, "stream did not contain valid UTF-8"))
         }
     }
 
@@ -66,7 +66,7 @@ public trait BlockingReader {
         while offset < total {
             let rem = unsafe { fromRawPartsMut(buf.asMutPtr().add(offset), total - offset) }
             match self.readBlocking(rem) {
-                CoreResult.Ok(0) => return CoreResult.Err(Error.fromKind(ErrorKind.UnexpectedEof))
+                CoreResult.Ok(0) => return CoreResult.Err(Error.fromStatic(ErrorKind.UnexpectedEof, "failed to fill whole buffer"))
                 CoreResult.Ok(n) => { offset += n }
                 CoreResult.Err(e) => {
                     if e.kind() == ErrorKind.Interrupted {
@@ -95,7 +95,7 @@ public trait BlockingWriter {
         while offset < total {
             let rem = unsafe { fromRawParts(buf.asPtr().add(offset), total - offset) }
             match self.writeBlocking(rem) {
-                CoreResult.Ok(0) => return CoreResult.Err(Error.new(ErrorKind.Other, "failed to write whole buffer"))
+                CoreResult.Ok(0) => return CoreResult.Err(Error.fromStatic(ErrorKind.WriteZero, "failed to write whole buffer"))
                 CoreResult.Ok(n) => { offset += n }
                 CoreResult.Err(e) => {
                     if e.kind() == ErrorKind.Interrupted {
@@ -256,7 +256,7 @@ implement<R: BlockingReader> BufReader<R> {
                 out.pushStr(s)
                 CoreResult.Ok(n)
             }
-            CoreResult.Err(_) => CoreResult.Err(Error.new(ErrorKind.InvalidData, "line did not contain valid UTF-8"))
+            CoreResult.Err(_) => CoreResult.Err(Error.fromStatic(ErrorKind.InvalidData, "stream did not contain valid UTF-8"))
         }
     }
 

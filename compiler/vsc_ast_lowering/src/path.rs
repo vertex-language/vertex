@@ -175,7 +175,11 @@ impl LoweringContext<'_> {
         let prefix_span = span_of(&segs[..resolved]);
         let prefix = self.lower_path_with_res(&segs[..resolved], res, prefix_span);
         let qpath = hir::QPath::Resolved(None, prefix);
-        if is_type_like(pr.base_res) {
+        // In an expression, `Enum.Variant.rest` is the variant's value
+        // followed by fields and methods (`ErrorKind.TimedOut.into()`):
+        // a variant has no associated items.
+        let variant_value = mode == PathMode::Expr && matches!(pr.base_res, Res::Def(DefKind::Variant, _));
+        if is_type_like(pr.base_res) && !variant_value {
             let ty = hir::Ty { hir_id: self.next_id(), kind: hir::TyKind::Path(qpath), span: prefix_span };
             self.type_relative_chain(ty, segs, resolved, mode)
         } else {

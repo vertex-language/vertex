@@ -2310,3 +2310,196 @@ func main() -> ExitCode {
     let (code, _, stderr, _) = compile_and_run_binary(src, "std_main_returning_exit_code");
     assert_eq!(code, 42, "stderr:\n{stderr}");
 }
+
+#[test]
+fn std_io_error_rust_formats() {
+    let src = r#"package main
+
+import { Error, ErrorKind } from "io"
+import { File } from "fs"
+
+func main() {
+    let e = File.openBlocking("/no/such/file").unwrapErr()
+    println("{e}")
+    println("{e:?}")
+    println("{:?} {:?}", e.kind(), e.rawOsError())
+    let p = Error.fromRawOsError(13)
+    println("{p} | {:?}", p.kind())
+    let k = Error.fromKind(ErrorKind.ConnectionRefused)
+    println("{k} | {k:?}")
+    let c = Error.new(ErrorKind.Other, "boom")
+    println("{c} | {c:?}")
+    let s = Error.fromStatic(ErrorKind.InvalidData, "bad bytes")
+    println("{s} | {s:?} | {}", s.clone())
+    let f: Error = ErrorKind.TimedOut.into()
+    println("{f} [{:>12}] {}", ErrorKind.AddressInUse, ErrorKind.WouldBlock == ErrorKind.WouldBlock)
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_io_error_rust_formats");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(stdout, "No such file or directory (os error 2)\nOs { code: 2, kind: NotFound, message: \"No such file or directory\" }\nNotFound Some(2)\nPermission denied (os error 13) | PermissionDenied\nconnection refused | Kind(ConnectionRefused)\nboom | Custom { kind: Other, error: \"boom\" }\nbad bytes | Error { kind: InvalidData, message: \"bad bytes\" } | bad bytes\ntimed out [address in use] true\n");
+}
+
+#[test]
+fn std_net_addresses_and_parsing() {
+    let src = r#"package main
+
+import { IpAddress, Ipv4Address, Ipv6Address, SocketAddress, SocketAddressV6 } from "net"
+import { HashSet } from "collections"
+
+func show(s: &string) {
+    match s.parse<IpAddress>() {
+        Ok(ip) => println("{s} -> {ip} v4={} loop={} priv={} global={}", ip.isV4(), ip.isLoopback(), ip.isPrivate(), ip.isGlobal())
+        Err(e) => println("{s} -> error: {e} / {e:?}")
+    }
+}
+
+func sock(s: &string) {
+    match s.parse<SocketAddress>() {
+        Ok(a) => println("{s} -> {a} ip={} port={}", a.ip(), a.port())
+        Err(e) => println("{s} -> error: {e}")
+    }
+}
+
+func main() {
+    for s in ["127.0.0.1", "10.1.2.3", "8.8.8.8", "256.1.1.1", "01.2.3.4", "1.2.3", "::", "::1", "2001:db8::1",
+              "2001:0db8:0000:0000:0000:ff00:0042:8329", "::ffff:192.0.2.128", "1:0:0:1:0:0:0:1", "1:0:1:0:1:0:1:0",
+              "fe80::1", "::1.2.3.4", "1::2::3", "12345::", "2606:4700:4700::1111", "1.2.3.4.5", ""].iter() {
+        show(*s)
+    }
+    for s in ["127.0.0.1:8080", "[::1]:443", "[fe80::1%2]:80", "1.2.3.4:65536", "1.2.3.4", "[::1]", "[::1]:00080"].iter() {
+        sock(*s)
+    }
+    let a = Ipv4Address.new(192, 168, 0, 1)
+    println("[{:>16}] [{:<16}] {:?} {}", a, a, a, a.toBits())
+    println("{} {}", Ipv4Address.LOCALHOST, Ipv6Address.LOCALHOST)
+    let v6 = Ipv6Address.new(0, 0, 0, 0, 0, 0xffff, 0xc000, 0x0280)
+    println("{v6} {:?} {:?}", v6.toIpv4Mapped(), IpAddress.V6(v6).toCanonical())
+    println("{:?}", v6.segments())
+    var set = HashSet.new()
+    set.insert("1.2.3.4:5".parse<SocketAddress>().unwrap())
+    println("{} {}", set.contains(&SocketAddress.new(IpAddress.V4(Ipv4Address.new(1, 2, 3, 4)), 5)), IpAddress.V4(a) < IpAddress.V6(v6))
+    let mut_a = SocketAddress.new(IpAddress.V4(a), 1).withPort(9)
+    println("{mut_a} {}", SocketAddressV6.new(Ipv6Address.LOCALHOST, 1, 0, 3))
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_net_addresses_and_parsing");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(stdout, "127.0.0.1 -> 127.0.0.1 v4=true loop=true priv=false global=false\n10.1.2.3 -> 10.1.2.3 v4=true loop=false priv=true global=false\n8.8.8.8 -> 8.8.8.8 v4=true loop=false priv=false global=true\n256.1.1.1 -> error: invalid IP address syntax / AddressParseError(Ip)\n01.2.3.4 -> error: invalid IP address syntax / AddressParseError(Ip)\n1.2.3 -> error: invalid IP address syntax / AddressParseError(Ip)\n:: -> :: v4=false loop=false priv=false global=false\n::1 -> ::1 v4=false loop=true priv=false global=false\n2001:db8::1 -> 2001:db8::1 v4=false loop=false priv=false global=false\n2001:0db8:0000:0000:0000:ff00:0042:8329 -> 2001:db8::ff00:42:8329 v4=false loop=false priv=false global=false\n::ffff:192.0.2.128 -> ::ffff:192.0.2.128 v4=false loop=false priv=false global=false\n1:0:0:1:0:0:0:1 -> 1:0:0:1::1 v4=false loop=false priv=false global=true\n1:0:1:0:1:0:1:0 -> 1:0:1:0:1:0:1:0 v4=false loop=false priv=false global=true\nfe80::1 -> fe80::1 v4=false loop=false priv=false global=false\n::1.2.3.4 -> ::102:304 v4=false loop=false priv=false global=true\n1::2::3 -> error: invalid IP address syntax / AddressParseError(Ip)\n12345:: -> error: invalid IP address syntax / AddressParseError(Ip)\n2606:4700:4700::1111 -> 2606:4700:4700::1111 v4=false loop=false priv=false global=true\n1.2.3.4.5 -> error: invalid IP address syntax / AddressParseError(Ip)\n -> error: invalid IP address syntax / AddressParseError(Ip)\n127.0.0.1:8080 -> 127.0.0.1:8080 ip=127.0.0.1 port=8080\n[::1]:443 -> [::1]:443 ip=::1 port=443\n[fe80::1%2]:80 -> [fe80::1%2]:80 ip=fe80::1 port=80\n1.2.3.4:65536 -> error: invalid socket address syntax\n1.2.3.4 -> error: invalid socket address syntax\n[::1] -> error: invalid socket address syntax\n[::1]:00080 -> [::1]:80 ip=::1 port=80\n[     192.168.0.1] [192.168.0.1     ] 192.168.0.1 3232235521\n127.0.0.1 ::1\n::ffff:192.0.2.128 Some(192.0.2.128) 192.0.2.128\n[0, 0, 0, 0, 0, 65535, 49152, 640]\ntrue true\n192.168.0.1:9 [::1%3]:1\n");
+}
+
+#[test]
+fn std_net_tcp_udp_and_lookup_on_loopback() {
+    let src = r#"package main
+
+import { TcpListener, TcpStream, UdpSocket, Shutdown, KeepAlive, IpAddress, lookupBlocking, resolveBlocking } from "net"
+import { BlockingReader, BlockingWriter, ErrorKind, Error as IoError } from "io"
+import { fromUtf8Unchecked } from "str"
+import { Duration } from "time"
+import { spawn } from "thread"
+
+func main() -> Result<(), IoError> {
+    // Every interface, dual-stack, then a connect by name.
+    let listener = TcpListener.bindBlocking(":0")?
+    let port = listener.localAddress()?.port()
+    let server = spawn(func() {
+        for stream in listener.incomingBlocking() {
+            var s = stream.unwrap()
+            var buf: [uint8; 64] = [0; 64]
+            let n = s.readBlocking(&mut buf).unwrap()
+            s.writeAllBlocking(&buf[..n]).unwrap()
+            break
+        }
+    })
+    var client = TcpStream.connectBlocking(format("localhost:{port}"))?
+    client.setNoDelay(true)?
+    println("nodelay={} loopback={}", client.noDelay()?, client.remoteAddress()?.ip().isLoopback())
+    client.writeAllBlocking("hello net".asBytes())?
+    var buf: [uint8; 64] = [0; 64]
+    var got: uint = 0
+    loop {
+        let n = client.readBlocking(&mut buf[got..])?
+        if n == 0 { break }
+        got += n
+    }
+    println("echo: {}", unsafe { fromUtf8Unchecked(&buf[..got]) })
+    server.join().unwrap()
+    client.setReadTimeout(Some(Duration.fromMillis(250)))?
+    println("readTimeout={:?} zero: {}", client.readTimeout()?, client.setReadTimeout(Some(Duration.zero())).unwrapErr())
+    client.setKeepAlive(Some(KeepAlive.new().withIdle(Duration.fromSecs(30)).withCount(4)))?
+    println("keepAlive={}", client.keepAlive()?)
+
+    let dead = TcpListener.bindBlocking("127.0.0.1:0")?
+    let deadAddr = dead.localAddress()?
+    drop(dead)
+    println("refused: {:?}", TcpStream.connectBlocking(deadAddr).unwrapErr().kind())
+    println("refused with timeout: {:?}", TcpStream.connectTimeoutBlocking(&deadAddr, Duration.fromSecs(2)).unwrapErr().kind())
+
+    let a = UdpSocket.bindBlocking("127.0.0.1:0")?
+    let b = UdpSocket.bindBlocking("127.0.0.1:0")?
+    a.sendToBlocking("ping".asBytes(), b.localAddress()?)?
+    var ub: [uint8; 16] = [0; 16]
+    let (n, from) = b.peekFromBlocking(&mut ub)?
+    let (m, _) = b.recvFromBlocking(&mut ub)?
+    println("udp: peek {n} recv {m} from a={}", from == a.localAddress()?)
+    b.setReadTimeout(Some(Duration.fromMillis(50)))?
+    println("udp empty: {:?}", b.recvBlocking(&mut ub).unwrapErr().kind())
+    a.connectBlocking(b.localAddress()?)?
+    a.sendBlocking("pong".asBytes())?
+    println("udp connected: {}", b.recvBlocking(&mut ub)?)
+
+    println("localhost loopback: {}", lookupBlocking("localhost")?.iter().any(func(ip: &IpAddress) -> bool { ip.isLoopback() }))
+    println("literal: {:?} any: {:?}", lookupBlocking("10.0.0.1")?, resolveBlocking(":80")?)
+    println("bad: {:?}", resolveBlocking("nonsense").unwrapErr())
+    Ok(())
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_net_tcp_udp_and_lookup_on_loopback");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(stdout, "nodelay=true loopback=true\necho: hello net\nreadTimeout=Some(250ms) zero: cannot set a 0 duration timeout\nkeepAlive=true\nrefused: ConnectionRefused\nrefused with timeout: ConnectionRefused\nudp: peek 4 recv 4 from a=true\nudp empty: WouldBlock\nudp connected: 4\nlocalhost loopback: true\nliteral: [10.0.0.1] any: [[::]:80, 0.0.0.0:80]\nbad: Error { kind: InvalidInput, message: \"invalid socket address\" }\n");
+}
+
+#[test]
+fn closures_through_fnmut_variant_methods_and_duration_debug() {
+    let src = r#"package main
+
+import { Ordering } from "cmp"
+import { Duration } from "time"
+import { ParseIntError } from "num"
+
+struct Holder {
+    fd: int32
+}
+
+func callMut<F: FnMut() -> int32>(var f: F) -> int32 { f() }
+func each<T, F: for<a> FnMut(&a int32) -> T>(var f: F) -> T {
+    let x: int32 = 5
+    f(&x)
+}
+
+implement Holder {
+    func viaSelf(&self) -> int32 { each(func(k: &int32) -> int32 { self.fd + *k }) }
+}
+
+func parsed(s: &string) -> Result<int32, ParseIntError> {
+    s.parse<int32>()?;
+    Ok(1)
+}
+
+func main() {
+    let x: int32 = 3
+    println("fnmut={} self={}", callMut(func() -> int32 { x }), Holder { fd: 3 }.viaSelf())
+    println("variant method: {:?}", Ordering.Less.reverse())
+    println("try stmt: {:?} {:?}", parsed("12"), parsed("x").isErr())
+    let s = String.from("owned")
+    let r = &s
+    let c: String = r.clone()
+    println("clone through ref: {c}")
+    println("{:?} {:?} {:?} {:?} {:?}", Duration.fromMillis(1500), Duration.fromMillis(30), Duration.fromMicros(2), Duration.fromNanos(7), Duration.zero())
+    println("{:?} [{:>8?}] {:.1?} {:?}", Duration.new(1, 999999999), Duration.fromMillis(5), Duration.fromMillis(1550), Duration.fromSecs(90))
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "closures_through_fnmut_variant_methods_and_duration_debug");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(stdout, "fnmut=3 self=8\nvariant method: Greater\ntry stmt: Ok(1) true\nclone through ref: owned\n1.5s 30ms 2µs 7ns 0ns\n1.999999999s [     5ms] 1.6s 90s\n");
+}

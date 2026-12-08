@@ -140,9 +140,10 @@ borrow, cancelling the rest when one fails. Timers (`time.sleep`,
 > counting (`Arc`/`Rc` + `Weak`), `@derive`, `dyn Trait` trait objects and
 > `core`'s packages (`"option"`, `"cmp"`, `"mem"`, `"iter"`, `"ops"`, `"fmt"`,
 > `"sync/atomic"`, `"future"`, …) all work natively, as do `collections`,
-> `fs`, `thread`, `sync`, `channel`, `time` and the `task` runtime (POSIX
-> systems for now: macOS, Linux and Android). `net` is next; `-Z run-mir`
-> also runs examples in the interpreter.
+> `fs`, `thread`, `sync`, `channel`, `time`, the `task` runtime and `net`'s
+> addresses, lookups and blocking TCP and UDP sockets (POSIX systems for now:
+> macOS, Linux and Android). Async sockets come with the runtime's I/O
+> reactor; `-Z run-mir` also runs examples in the interpreter.
 
 Import packages by path. `import "fs"` binds `fs`, and
 `import { HashMap } from "collections"` brings in single names. `Option`,
@@ -154,7 +155,7 @@ Import packages by path. `import "fs"` binds `fs`, and
 | Data | `collections` · `rc` |
 | System | `fs` · `io` · `ffi` |
 | Concurrency | `thread` · `sync` · `channel` · `task` |
-| Networking | `http` (official package) |
+| Networking | `net` · `http` (official package) |
 
 ### Read and write files
 

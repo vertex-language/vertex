@@ -131,6 +131,10 @@ impl<'tcx> Cx<'tcx> {
     /// What a path in an expression refers to, after type checking.
     fn path_res(&self, q: &hir::QPath, id: HirId) -> Option<Res<HirId>> {
         match q {
+            // `Enum.Variant.method()`: typeck recorded the variant's constructor.
+            hir::QPath::Resolved(_, p) if matches!(p.res, Res::Def(DefKind::Variant, _)) => {
+                Some(self.results.type_dependent_defs.get(&id).map_or(p.res, |&(k, d)| Res::Def(k, d)))
+            }
             hir::QPath::Resolved(_, p) => Some(p.res),
             hir::QPath::TypeRelative(..) => self.results.type_dependent_defs.get(&id).map(|&(k, d)| Res::Def(k, d)),
             hir::QPath::LangItem(item, _) => {

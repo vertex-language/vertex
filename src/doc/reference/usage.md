@@ -35,11 +35,12 @@ Vertex. It covers `.vs` source files. The formal grammar is
 19. [Attributes](#attributes)
 20. [Visibility and naming](#visibility-and-naming)
 21. [Threads and async](#threads-and-async)
-22. [`unsafe` and C](#unsafe-and-c)
-23. [Using Vertex from Rust](#using-vertex-from-rust)
-24. [Built-ins](#built-ins)
-25. [A complete program](#a-complete-program)
-26. [Quick reference](#quick-reference)
+22. [Networking](#networking)
+23. [`unsafe` and C](#unsafe-and-c)
+24. [Using Vertex from Rust](#using-vertex-from-rust)
+25. [Built-ins](#built-ins)
+26. [A complete program](#a-complete-program)
+27. [Quick reference](#quick-reference)
 
 ---
 
@@ -1798,6 +1799,92 @@ async func main() -> Result<(), http.Error> {
 
 An async function compiles to a state machine (Rust's `Future`). `Send` and `Sync` mean
 what they mean in Rust.
+
+---
+
+## Networking
+
+```rust
+// Rust
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::thread;
+
+fn main() -> std::io::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut buf = [0u8; 1024];
+            let n = stream.read(&mut buf).unwrap();
+            stream.write_all(&buf[..n]).unwrap();
+        }
+    });
+
+    let mut client = TcpStream::connect(addr)?;
+    client.set_nodelay(true)?;
+    client.write_all(b"hello")?;
+    let mut reply = String::new();
+    client.read_to_string(&mut reply)?;
+    println!("{reply} from {}", client.peer_addr()?);
+    Ok(())
+}
+```
+
+```vertex
+// Vertex
+package main
+
+import { TcpListener, TcpStream } from "net"
+import "io"
+import { BlockingReader, BlockingWriter } from "io"
+import "thread"
+
+func main() -> io.Result<()> {
+    let listener = TcpListener.bindBlocking("127.0.0.1:0")?
+    let addr = listener.localAddress()?
+    thread.spawn(func() {
+        for stream in listener.incomingBlocking() {
+            var stream = stream.unwrap()
+            var buf: [uint8; 1024] = [0; 1024]
+            let n = stream.readBlocking(&mut buf).unwrap()
+            stream.writeAllBlocking(&buf[..n]).unwrap()
+        }
+    })
+
+    var client = TcpStream.connectBlocking(addr)?
+    client.setNoDelay(true)?
+    client.writeAllBlocking("hello".asBytes())?
+    var reply = String.new()
+    client.readToStringBlocking(&mut reply)?
+    println("{reply} from {}", client.remoteAddress()?)
+    Ok(())
+}
+```
+
+`net` is Rust's `std::net`, with the names spelled out (`IpAddress`,
+`SocketAddress`, `localAddress`, `remoteAddress`) and a `Blocking` suffix on
+calls that wait, as in `fs`. Addresses parse and print exactly as Rust's do,
+and every socket is close-on-exec and never raises `SIGPIPE`.
+
+| Rust | Vertex |
+| --- | --- |
+| `IpAddr`, `Ipv4Addr::LOCALHOST`, `SocketAddr` | `IpAddress`, `Ipv4Address.LOCALHOST`, `SocketAddress` |
+| `TcpListener::bind`, `accept`, `incoming` | `TcpListener.bindBlocking`, `acceptBlocking`, `incomingBlocking` |
+| `TcpStream::connect`, `connect_timeout` | `TcpStream.connectBlocking`, `connectTimeoutBlocking` |
+| `UdpSocket::send_to`, `recv_from` | `UdpSocket.sendToBlocking`, `recvFromBlocking` |
+| `"host:80".to_socket_addrs()` | `net.resolveBlocking("host:80")` |
+| `ipnet::IpNet` (crate) | `IpPrefix`: `"10.0.0.0/8".parse()`, `contains`, `overlaps` |
+| Socket keep-alive (`socket2` crate) | `stream.setKeepAlive(Some(KeepAlive.new().withIdle(d)))` |
+| `dns_lookup::lookup_host` (crate) | `net.lookupBlocking(host)`, or `net.lookup(host).await` |
+
+Anything that takes an address takes a `SocketAddress`, an `(IpAddress,
+port)` pair, or text: `"example.com:443"`, `"[::1]:8080"`, or `":8080"` for
+every interface. `HostPort` is that text parsed. Errors are `io.Error`, with
+Rust's kinds plus `HostNotFound` and `TemporaryFailure` for lookups. The
+async forms of the socket calls come with the runtime's I/O reactor; until
+then they're blocking only.
 
 ---
 

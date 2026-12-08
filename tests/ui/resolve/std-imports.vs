@@ -5,7 +5,7 @@
 
 import "signal" //~ ERROR can't find package `signal`
 import "std/io" //~ ERROR unresolved import `std/io`
-import "net/http" //~ ERROR can't find package `net`
+import "net/http" //~ ERROR unresolved import `net/http`
 import "@acme/web" //~ ERROR can't find package `@acme/web`
 import "./missing" //~ ERROR unresolved import `./missing`
 import "../above" //~ ERROR unresolved import `../above`

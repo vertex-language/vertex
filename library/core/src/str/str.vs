@@ -63,7 +63,7 @@ implement PartialEq for Str {
     func eq(&self, other: &Str) -> bool {
         let a = self.asBytes()
         let b = other.asBytes()
-        a.eq(&b)
+        a.eq(b)
     }
 }
 

@@ -7,6 +7,10 @@ import { Clone } from "core/clone"
 import { Default } from "core/default"
 import { Ordering, PartialEq, Eq, PartialOrd, Ord } from "core/cmp"
 import { Option } from "core/option"
+import { Result as CoreResult } from "core/result"
+import { Hash, Hasher } from "core/hash"
+import { Debug, Formatter, Alignment, Result as FmtResult } from "core/fmt"
+import { fromUtf8Unchecked } from "core/str"
 
 public const NANOS_PER_SEC: uint32 = 1000000000
 public const NANOS_PER_MILLI: uint32 = 1000000
@@ -47,6 +51,142 @@ implement PartialOrd<Duration> for Duration {
 implement Ord for Duration {
     func cmp(&self, other: &Duration) -> Ordering {
         self.secs.cmp(&other.secs).then(self.nanos.cmp(&other.nanos))
+    }
+}
+
+implement Hash for Duration {
+    func hash<H: Hasher>(&self, state: &mut H) {
+        state.writeU64(self.secs)
+        state.writeU32(self.nanos)
+    }
+}
+
+// Rust's `fmt_decimal`: `integer.fraction` then `suffix`. The fraction is
+// `fractional / (divisor * 10)`, printed to the precision asked for (all
+// its significant digits by default) and rounded half up; the whole text
+// is padded as one piece, left-aligned by default.
+func fmtDecimal(f: &mut Formatter, integer: uint64, fractional: uint32, divisor: uint32, prefix: &string, suffix: &string) -> FmtResult {
+    var digits: [uint8; 9] = [48; 9]
+    var pos: uint = 0
+    var frac = fractional
+    var div = divisor
+    let limit: uint = match f.precision() {
+        Option.Some(p) => if p < 9 { p } else { 9 }
+        Option.None => 9
+    }
+    while frac > 0 && pos < limit {
+        digits[pos] = 48 + (frac / div) as uint8
+        frac = frac % div
+        div = div / 10
+        pos += 1
+    }
+    var whole = integer
+    var overflow = false
+    if frac > 0 && frac >= div * 5 {
+        var carry = true
+        var i = pos
+        while carry && i > 0 {
+            i -= 1
+            if digits[i] < 57 {
+                digits[i] += 1
+                carry = false
+            } else {
+                digits[i] = 48
+            }
+        }
+        if carry {
+            if whole == 0xFFFFFFFFFFFFFFFF { overflow = true } else { whole += 1 }
+        }
+    }
+    let end: uint = match f.precision() {
+        Option.Some(p) => if p < 9 { p } else { 9 }
+        Option.None => pos
+    }
+    // A sign, up to 20 integer digits, '.', 9 digits and a 3-byte suffix.
+    var out: [uint8; 40] = [0; 40]
+    var n: uint = 0
+    for b in prefix.asBytes().iter() {
+        out[n] = *b
+        n += 1
+    }
+    if overflow {
+        for b in "18446744073709551616".asBytes().iter() {
+            out[n] = *b
+            n += 1
+        }
+    } else {
+        var rev: [uint8; 20] = [0; 20]
+        var k: uint = 0
+        var x = whole
+        loop {
+            rev[k] = 48 + (x % 10) as uint8
+            k += 1
+            x = x / 10
+            if x == 0 { break }
+        }
+        while k > 0 {
+            k -= 1
+            out[n] = rev[k]
+            n += 1
+        }
+    }
+    if end > 0 {
+        out[n] = 46
+        n += 1
+        var i: uint = 0
+        while i < end {
+            out[n] = digits[i]
+            n += 1
+            i += 1
+        }
+    }
+    var chars = n
+    for b in suffix.asBytes().iter() {
+        out[n] = *b
+        n += 1
+        // Count characters, not bytes: `µ` is two bytes.
+        if (*b & 0xC0) != 0x80 { chars += 1 }
+    }
+    let text = unsafe { fromUtf8Unchecked(&out[..n]) }
+    match f.width() {
+        Option.Some(w) if w > chars => {
+            let pad = w - chars
+            let (before, after) = match f.align() {
+                Option.Some(Alignment.Right) => (pad, 0)
+                Option.Some(Alignment.Center) => (pad / 2, (pad + 1) / 2)
+                _ => (0, pad)
+            }
+            let fill = f.fill()
+            var i: uint = 0
+            while i < before {
+                f.writeChar(fill)?;
+                i += 1
+            }
+            f.writeStr(text)?;
+            i = 0
+            while i < after {
+                f.writeChar(fill)?;
+                i += 1
+            }
+            CoreResult.Ok(())
+        }
+        _ => f.writeStr(text)
+    }
+}
+
+/// `1.5s`, `30ms`, `2µs` or `7ns`, as Rust prints a `Duration`.
+implement Debug for Duration {
+    func fmt(&self, f: &mut Formatter) -> FmtResult {
+        let prefix = if f.signPlus() { "+" } else { "" }
+        if self.secs > 0 {
+            fmtDecimal(f, self.secs, self.nanos, NANOS_PER_SEC / 10, prefix, "s")
+        } else if self.nanos >= NANOS_PER_MILLI {
+            fmtDecimal(f, (self.nanos / NANOS_PER_MILLI) as uint64, self.nanos % NANOS_PER_MILLI, NANOS_PER_MILLI / 10, prefix, "ms")
+        } else if self.nanos >= NANOS_PER_MICRO {
+            fmtDecimal(f, (self.nanos / NANOS_PER_MICRO) as uint64, self.nanos % NANOS_PER_MICRO, NANOS_PER_MICRO / 10, prefix, "µs")
+        } else {
+            fmtDecimal(f, self.nanos as uint64, 0, 1, prefix, "ns")
+        }
     }
 }
 

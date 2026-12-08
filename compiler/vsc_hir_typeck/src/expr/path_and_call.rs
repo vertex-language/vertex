@@ -98,6 +98,24 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                 self.write_args(id, args);
                 self.item_value_ty(kind, ctor, args, span)
             }
+            // `Enum.Variant.method()`: the prefix is the variant's value.
+            Res::Def(DefKind::Variant, vdef) => {
+                let adt = tcx.adt_def(tcx.parent(vdef));
+                match adt.variants().iter().find(|v| v.def_id == vdef).and_then(|v| v.ctor) {
+                    Some((kind, ctor)) => {
+                        let ctor_kind = DefKind::Ctor(vsc_hir::def::CtorOf::Variant, kind);
+                        self.write_resolution(id, ctor_kind, ctor);
+                        self.value_path(Res::Def(ctor_kind, ctor), explicit, id, span)
+                    }
+                    None => {
+                        self.err(span, format!("expected value, found struct variant `{}`", tcx.def_path_str(vdef)))
+                            .with_code(ErrCode(533))
+                            .with_help("use struct literal syntax instead")
+                            .emit();
+                        tcx.types.error
+                    }
+                }
+            }
             Res::Def(DefKind::Const | DefKind::Static { .. } | DefKind::ConstParam, def) => {
                 self.instantiate_type_of(def, tcx.identity_args(def), span)
             }
