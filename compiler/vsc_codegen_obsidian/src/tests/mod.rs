@@ -3369,3 +3369,48 @@ func main() {
     assert_eq!(code, 0, "stderr:\n{stderr}");
     assert_eq!(stdout, "fnmut=3 self=8\nvariant method: Greater\ntry stmt: Ok(1) true\nclone through ref: owned\n1.5s 30ms 2µs 7ns 0ns\n1.999999999s [     5ms] 1.6s 90s\n");
 }
+
+#[test]
+fn trait_associated_consts_through_generic_params() {
+    let src = r#"package main
+
+trait Sized2 {
+    const SIZE: uint
+    const NAME: &static string
+    func size() -> uint { Self.SIZE * 2 }
+}
+
+struct Small
+struct Large
+
+implement Sized2 for Small {
+    const SIZE: uint = 32
+    const NAME: &static string = "small"
+}
+
+implement Sized2 for Large {
+    const SIZE: uint = 64
+    const NAME: &static string = "large"
+}
+
+struct Holder<T: Sized2> {
+    n: uint
+}
+
+implement<T: Sized2> Holder<T> {
+    func limit(&self) -> uint { self.n + T.SIZE }
+}
+
+func describe<T: Sized2>() -> string { format("{}={}", T.NAME, T.SIZE) }
+
+func main() {
+    println("{} {}", describe<Small>(), describe<Large>())
+    println("{} {}", Small.size(), Large.size())
+    let h: Holder<Large> = Holder { n: 1 }
+    println("{}", h.limit())
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "trait_associated_consts_through_generic_params");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(stdout, "small=32 large=64\n64 128\n65\n");
+}

@@ -181,6 +181,9 @@ pub fn eval_const_item_to_operand<'tcx>(
     args: GenericArgsRef<'tcx>,
     layout: TyAndLayout<'tcx>,
 ) -> OperandRef<'tcx, ObsVal> {
+    // A trait's associated const (`H.OUTPUT_LENGTH` in a generic body) has
+    // no MIR of its own; after monomorphization it names the impl's const.
+    let (def_id, args) = resolve_assoc_const(cx, def_id, args);
     let mut out = NullOutput;
     let mut interp = Interpreter::new(cx.tcx, &mut out);
     let body = cx.tcx.optimized_mir(def_id);
@@ -194,6 +197,25 @@ pub fn eval_const_item_to_operand<'tcx>(
         }
     };
     interp_value_to_operand(cx, &interp, &val, layout)
+}
+
+/// Maps a trait's associated const to the impl's const that provides it, for
+/// concrete `args`. Anything else is returned unchanged.
+fn resolve_assoc_const<'tcx>(
+    cx: &CodegenCx<'tcx>,
+    def_id: DefId,
+    args: GenericArgsRef<'tcx>,
+) -> (DefId, GenericArgsRef<'tcx>) {
+    let tcx = cx.tcx;
+    if tcx.def_kind(def_id) != vsc_hir::def::DefKind::AssocConst
+        || tcx.def_kind(tcx.parent(def_id)) != vsc_hir::def::DefKind::Trait
+    {
+        return (def_id, args);
+    }
+    match Instance::try_resolve(tcx, def_id, args) {
+        Some(instance) => (instance.def_id(), instance.args),
+        None => (def_id, args),
+    }
 }
 
 /// Emits a `static` item (`MonoItem::Static`) with its evaluated constant initializer.
