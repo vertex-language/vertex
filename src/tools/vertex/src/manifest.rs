@@ -48,7 +48,8 @@ pub enum DepSpec {
 pub struct PackageTargets {
     pub bin: Option<PathBuf>,
     pub lib: Option<PathBuf>,
-    pub tests: Vec<PathBuf>,
+    /// One `.vs` file of the `tests/` folder, which is one package.
+    pub tests: Option<PathBuf>,
 }
 
 /// Validates a package name: a bare name (`http`, `my-app`) or a scoped name
@@ -296,7 +297,7 @@ fn render_dep_spec(spec: &DepSpec) -> String {
 }
 
 /// Discovers the package's root file, whether it is a program or a library,
-/// and its integration tests.
+/// and its integration tests (`tests/`, one package like any folder).
 ///
 /// A folder is one package (exception 1), so no file name is special: the
 /// package's files are the `.vs` files in `src/` (or, without one, next to
@@ -313,19 +314,7 @@ pub fn discover_targets(dir: &Path) -> PackageTargets {
             lib = Some(root);
         }
     }
-    let mut tests = Vec::new();
-    let tests_dir = dir.join("tests");
-    if tests_dir.is_dir()
-        && let Ok(entries) = fs::read_dir(&tests_dir)
-    {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_file() && p.extension().is_some_and(|e| e == "vs") {
-                tests.push(p);
-            }
-        }
-    }
-    tests.sort();
+    let tests = vs_files(&dir.join("tests")).into_iter().next();
     PackageTargets { bin, lib, tests }
 }
 
@@ -357,11 +346,15 @@ pub fn package_root(dir: &Path) -> Option<PathBuf> {
 /// Whether the package in `folder` is a program: its files say
 /// `package main`. With no `package` line in any file, a `main.vs` decides.
 fn is_program(folder: &Path) -> bool {
-    let files = vs_files(folder);
-    match files.iter().find_map(|p| fs::read_to_string(p).ok().as_deref().and_then(declared_package)) {
+    match folder_package(folder) {
         Some(name) => name == "main",
-        None => files.iter().any(|p| p.file_name().is_some_and(|n| n == "main.vs")),
+        None => vs_files(folder).iter().any(|p| p.file_name().is_some_and(|n| n == "main.vs")),
     }
+}
+
+/// The package name the `.vs` files in `folder` declare, if any does.
+pub fn folder_package(folder: &Path) -> Option<String> {
+    vs_files(folder).iter().find_map(|p| fs::read_to_string(p).ok().as_deref().and_then(declared_package))
 }
 
 /// The `.vs` files directly in `dir`, sorted by name.

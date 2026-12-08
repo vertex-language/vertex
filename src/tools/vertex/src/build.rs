@@ -324,28 +324,24 @@ fn test_package(
         return Ok(code);
     }
 
-    if let Some(lib_root) = &targets.lib {
-        for test_file in &targets.tests {
-            let tname = test_file.file_stem().and_then(|s| s.to_str()).unwrap_or("test");
-            let test_bin = profile_dir.join(if cfg!(windows) {
-                format!("{stem}-it-{tname}.exe")
-            } else {
-                format!("{stem}-it-{tname}")
-            });
-            run_vsc(&VscInvocation {
-                input: test_file,
-                crate_name: tname,
-                crate_type: "bin",
-                output: &test_bin,
-                release,
-                test: true,
-                graph: &graph,
-                extra_extern: Some((&pkg.name, lib_root)),
-            })?;
-            let code = run_binary(&test_bin, filters)?;
-            if code != ExitCode::SUCCESS {
-                return Ok(code);
-            }
+    // `tests/` is one package, built once against the library.
+    if let (Some(lib_root), Some(test_root)) = (&targets.lib, &targets.tests) {
+        let tests_dir = test_root.parent().unwrap_or(dir);
+        let tname = manifest::folder_package(tests_dir).unwrap_or_else(|| "tests".to_string());
+        let test_bin = profile_dir.join(if cfg!(windows) { format!("{stem}-it.exe") } else { format!("{stem}-it") });
+        run_vsc(&VscInvocation {
+            input: test_root,
+            crate_name: &tname,
+            crate_type: "bin",
+            output: &test_bin,
+            release,
+            test: true,
+            graph: &graph,
+            extra_extern: Some((&pkg.name, lib_root)),
+        })?;
+        let code = run_binary(&test_bin, filters)?;
+        if code != ExitCode::SUCCESS {
+            return Ok(code);
         }
     }
 

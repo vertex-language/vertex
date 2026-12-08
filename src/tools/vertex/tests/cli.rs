@@ -173,13 +173,26 @@ fn transitive_scoped_path_deps_async_tests_and_remove() {
     )
     .unwrap();
 
+    // A second file in `tests/`: the folder is one package, built and run once.
+    fs::write(
+        web_dir.join("tests/more.vs"),
+        "package it\n\
+         import { describe } from \"@acme/web\"\n\n\
+         @test\n\
+         func describeIsNotEmpty() {\n\
+             assert(!describe().isEmpty())\n\
+         }\n",
+    )
+    .unwrap();
+
     // Run `@acme/web`'s unit + async + child-package + integration tests.
     let out = run_vertex(&web_dir, &home, &["test"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("test asyncDescribe ... ok"), "stdout:\n{stdout}");
     assert!(stdout.contains("test router.routerUnit ... ok"), "stdout:\n{stdout}");
-    assert!(stdout.contains("test integrationWorks ... ok"), "stdout:\n{stdout}");
+    assert_eq!(stdout.matches("test integrationWorks ... ok").count(), 1, "stdout:\n{stdout}");
+    assert_eq!(stdout.matches("test describeIsNotEmpty ... ok").count(), 1, "stdout:\n{stdout}");
 
     // `app` adds `@acme/web` via `vertex add`, which pulls `@acme/core` transitively.
     let app_dir = root.join("app");
