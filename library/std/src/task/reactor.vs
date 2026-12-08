@@ -203,16 +203,15 @@ implement IoEntry {
 }
 
 struct Reactor {
-    /// The kqueue or epoll descriptor.
-    poller: c_int
-    /// Linux `eventfd` for waking a sleeping driver; unused (-1) on macOS.
-    wakeFd: c_int
-    /// 1 while a worker thread is blocked in `kevent` / `epoll_wait`.
+    /// OS-specific poller (`kqueue` on macOS/BSD; `io_uring` with automatic
+    /// `epoll` fallback on Linux/Android).
+    backend: PlatformBackend
+    /// 1 while a worker thread is blocked waiting for kernel events.
     sleeping: AtomicUint
     /// Fast-path flag indicating `incomingDrops` has deferred `IoEntry` refs.
     hasDrops: AtomicUint
     /// Reactor-owned `Arc<IoEntry>` raw pointers dropped safely before the
-    /// next `kevent` / `epoll_wait` call (after `removeFd` has completed).
+    /// next wait call (after `removeFd` has completed).
     incomingDrops: Mutex<Vec<uint>>
 }
 
@@ -222,27 +221,22 @@ unsafe implement Sync for Reactor {}
 implement Drop for Reactor {
     func drop(&mut self) {
         drainDeferredDrops(self)
-        if self.poller >= 0 {
-            let _ = unsafe { close(self.poller) }
-        }
-        if self.wakeFd >= 0 {
-            let _ = unsafe { close(self.wakeFd) }
-        }
     }
 }
 
 implement Reactor {
-    /// Creates an isolated per-thread reactor (its own `kqueue` or `epoll` fd)
+    /// Creates an isolated per-thread reactor (`kqueue` / `io_uring` / `epoll`)
     /// for `task.runLocal`.
     func newLocal() -> Arc<Reactor> {
-        let (poller, wakeFd) = newPoller()
-        if poller < 0 {
-            let e = Error.lastOsError()
-            panic("failed to create local I/O reactor: {e}")
+        let backend = match PlatformBackend.new() {
+            Option.Some(b) => b
+            Option.None => {
+                let e = Error.lastOsError()
+                panic("failed to create local I/O reactor: {e}")
+            }
         }
         Arc.new(Reactor {
-            poller,
-            wakeFd,
+            backend,
             sleeping: AtomicUint.new(0),
             hasDrops: AtomicUint.new(0),
             incomingDrops: Mutex.new(Vec.new()),
@@ -291,14 +285,15 @@ func reactor() -> &static Reactor {
 func startReactor() {
     match REACTOR_STATE.compareExchange(UNINIT, STARTING, Ordering.AcqRel, Ordering.Acquire) {
         CoreResult.Ok(_) => {
-            let (poller, wakeFd) = newPoller()
-            if poller < 0 {
-                let e = Error.lastOsError()
-                panic("failed to create the I/O reactor: {e}")
+            let backend = match PlatformBackend.new() {
+                Option.Some(b) => b
+                Option.None => {
+                    let e = Error.lastOsError()
+                    panic("failed to create the I/O reactor: {e}")
+                }
             }
             let r = Box.new(Reactor {
-                poller,
-                wakeFd,
+                backend,
                 sleeping: AtomicUint.new(0),
                 hasDrops: AtomicUint.new(0),
                 incomingDrops: Mutex.new(Vec.new()),
@@ -319,16 +314,16 @@ func startReactor() {
 }
 
 /// Wakes a specific reactor (global or thread-local) if its driver thread is
-/// currently blocked inside `kevent` / `epoll_wait`.
+/// currently blocked waiting for kernel events.
 func wakeSpecificReactor(r: &Reactor) {
     if r.sleeping.load(Ordering.SeqCst) != 0 {
         if r.sleeping.compareExchange(1, 0, Ordering.AcqRel, Ordering.Relaxed).isOk() {
-            triggerWake(r.poller, r.wakeFd)
+            r.backend.triggerWake()
         }
     }
 }
 
-/// Wakes a worker currently blocked inside the process-wide `kevent`/`epoll_wait`.
+/// Wakes a worker currently blocked inside the process-wide reactor.
 func wakeReactor() {
     if REACTOR_STATE.load(Ordering.Acquire) != READY {
         return
@@ -346,32 +341,11 @@ func pollLocalReactor(r: &Reactor, local: &LocalQueue, rootNotified: &AtomicUint
         return
     }
 
-    var events: [uint8; 4096] = [0; 4096]
-    let n = waitEvents(r.poller, &mut events, true)
-    r.sleeping.store(0, Ordering.Release)
-    if n < 0 {
-        let e = Error.lastOsError()
-        if e.kind() != ErrorKind.Interrupted {
-            panic("the local I/O reactor failed: {e}")
-        }
-        return
-    }
-
-    var i: uint = 0
-    while i < n as uint {
-        let (token, bits) = decodeEvent(&events, i)
-        if token == WAKE_TOKEN {
-            drainWake(r.wakeFd)
-        } else if token != 0 && bits != 0 {
-            let entry = unsafe { &*(token as uint as *const IoEntry) }
-            entry.setReady(bits)
-        }
-        i += 1
-    }
+    let _ = r.backend.waitAndDispatch(true, &r.sleeping)
 }
 
 /// Releases deferred reactor-owned `Arc<IoEntry>` references whose fds were
-/// already removed from the poller before the next `kevent` / `epoll_wait`.
+/// already removed from the poller before the next wait call.
 func drainDeferredDrops(r: &Reactor) {
     if r.hasDrops.load(Ordering.Acquire) == 0 {
         return
@@ -392,8 +366,8 @@ func drainDeferredDrops(r: &Reactor) {
 /// Drives one batch of reactor events. Must ONLY be called by the worker
 /// holding `Runtime.driverLock`.
 ///
-/// When `block` is true, re-checks `hasPendingWork()` after arming `sleeping`
-/// so a concurrent spawn/wake can never be lost.
+/// When `block` is true, re-checks `hasPendingRuntimeWork()` after arming
+/// `sleeping` so a concurrent spawn/wake can never be lost.
 func pollReactor(block: bool) -> uint {
     if REACTOR_STATE.load(Ordering.Acquire) != READY {
         return 0
@@ -410,33 +384,7 @@ func pollReactor(block: bool) -> uint {
         }
     }
 
-    var events: [uint8; 4096] = [0; 4096]
-    let n = waitEvents(r.poller, &mut events, shouldBlock)
-    if shouldBlock {
-        r.sleeping.store(0, Ordering.Release)
-    }
-    if n < 0 {
-        let e = Error.lastOsError()
-        if e.kind() != ErrorKind.Interrupted {
-            panic("the I/O reactor failed: {e}")
-        }
-        return 0
-    }
-
-    var dispatched: uint = 0
-    var i: uint = 0
-    while i < n as uint {
-        let (token, bits) = decodeEvent(&events, i)
-        if token == WAKE_TOKEN {
-            drainWake(r.wakeFd)
-        } else if token != 0 && bits != 0 {
-            let entry = unsafe { &*(token as uint as *const IoEntry) }
-            entry.setReady(bits)
-            dispatched += 1
-        }
-        i += 1
-    }
-    dispatched
+    r.backend.waitAndDispatch(shouldBlock, &r.sleeping)
 }
 
 // ---------------------------------------------------------------------------
@@ -511,55 +459,93 @@ func putKevent(buf: &mut [uint8], at: uint, ident: uint64, filter: int16, flags:
 }
 
 @cfg(not(any(target_os = "linux", target_os = "android")))
-func newPoller() -> (c_int, c_int) {
-    let kq = unsafe { kqueue() }
-    if kq >= 0 {
+struct PlatformBackend {
+    poller: c_int
+}
+
+@cfg(not(any(target_os = "linux", target_os = "android")))
+implement Drop for PlatformBackend {
+    func drop(&mut self) {
+        if self.poller >= 0 {
+            let _ = unsafe { close(self.poller) }
+        }
+    }
+}
+
+@cfg(not(any(target_os = "linux", target_os = "android")))
+implement PlatformBackend {
+    func new() -> Option<PlatformBackend> {
+        let kq = unsafe { kqueue() }
+        if kq < 0 {
+            return Option.None
+        }
         unsafe { fcntl(kq, 2, 1) } // F_SETFD, FD_CLOEXEC
         var ch: [uint8; 32] = [0; 32]
         putKevent(&mut ch, 0, WAKE_TOKEN, EVFILT_USER, EV_ADD | EV_CLEAR, 0, WAKE_TOKEN)
         let _ = unsafe { kevent(kq, ch.asPtr(), 1, 0 as *mut uint8, 0, 0 as *const uint8) }
+        Option.Some(PlatformBackend { poller: kq })
     }
-    (kq, -1)
-}
 
-// Register EVFILT_READ eagerly; EVFILT_WRITE is added lazily on first WouldBlock.
-@cfg(not(any(target_os = "linux", target_os = "android")))
-func addFd(poller: c_int, fd: c_int, token: uint64) -> c_int {
-    var ch: [uint8; 32] = [0; 32]
-    putKevent(&mut ch, 0, fd as uint64, EVFILT_READ, EV_ADD | EV_CLEAR, 0, token)
-    unsafe { kevent(poller, ch.asPtr(), 1, 0 as *mut uint8, 0, 0 as *const uint8) }
-}
+    func needsWakeOnAdd(&self) -> bool { false }
 
-@cfg(not(any(target_os = "linux", target_os = "android")))
-func addWriteFd(poller: c_int, fd: c_int, token: uint64) {
-    var ch: [uint8; 32] = [0; 32]
-    putKevent(&mut ch, 0, fd as uint64, EVFILT_WRITE, EV_ADD | EV_CLEAR, 0, token)
-    let _ = unsafe { kevent(poller, ch.asPtr(), 1, 0 as *mut uint8, 0, 0 as *const uint8) }
-}
-
-@cfg(not(any(target_os = "linux", target_os = "android")))
-func removeFd(poller: c_int, fd: c_int, hasWrite: bool) {
-    if hasWrite {
-        var ch: [uint8; 64] = [0; 64]
-        putKevent(&mut ch, 0, fd as uint64, EVFILT_READ, EV_DELETE, 0, 0)
-        putKevent(&mut ch, 32, fd as uint64, EVFILT_WRITE, EV_DELETE, 0, 0)
-        let _ = unsafe { kevent(poller, ch.asPtr(), 2, 0 as *mut uint8, 0, 0 as *const uint8) }
-    } else {
+    func addFd(&self, fd: c_int, token: uint64) -> c_int {
         var ch: [uint8; 32] = [0; 32]
-        putKevent(&mut ch, 0, fd as uint64, EVFILT_READ, EV_DELETE, 0, 0)
-        let _ = unsafe { kevent(poller, ch.asPtr(), 1, 0 as *mut uint8, 0, 0 as *const uint8) }
+        putKevent(&mut ch, 0, fd as uint64, EVFILT_READ, EV_ADD | EV_CLEAR, 0, token)
+        unsafe { kevent(self.poller, ch.asPtr(), 1, 0 as *mut uint8, 0, 0 as *const uint8) }
+    }
+
+    func addWriteFd(&self, fd: c_int, token: uint64) {
+        var ch: [uint8; 32] = [0; 32]
+        putKevent(&mut ch, 0, fd as uint64, EVFILT_WRITE, EV_ADD | EV_CLEAR, 0, token)
+        let _ = unsafe { kevent(self.poller, ch.asPtr(), 1, 0 as *mut uint8, 0, 0 as *const uint8) }
+    }
+
+    func removeFd(&self, fd: c_int, _token: uint64, hasWrite: bool) {
+        if hasWrite {
+            var ch: [uint8; 64] = [0; 64]
+            putKevent(&mut ch, 0, fd as uint64, EVFILT_READ, EV_DELETE, 0, 0)
+            putKevent(&mut ch, 32, fd as uint64, EVFILT_WRITE, EV_DELETE, 0, 0)
+            let _ = unsafe { kevent(self.poller, ch.asPtr(), 2, 0 as *mut uint8, 0, 0 as *const uint8) }
+        } else {
+            var ch: [uint8; 32] = [0; 32]
+            putKevent(&mut ch, 0, fd as uint64, EVFILT_READ, EV_DELETE, 0, 0)
+            let _ = unsafe { kevent(self.poller, ch.asPtr(), 1, 0 as *mut uint8, 0, 0 as *const uint8) }
+        }
+    }
+
+    func triggerWake(&self) {
+        var ch: [uint8; 32] = [0; 32]
+        putKevent(&mut ch, 0, WAKE_TOKEN, EVFILT_USER, 0, NOTE_TRIGGER, WAKE_TOKEN)
+        let _ = unsafe { kevent(self.poller, ch.asPtr(), 1, 0 as *mut uint8, 0, 0 as *const uint8) }
+    }
+
+    func waitAndDispatch(&self, block: bool, sleeping: &AtomicUint) -> uint {
+        var events: [uint8; 4096] = [0; 4096]
+        let n = waitEvents(self.poller, &mut events, block)
+        if block {
+            sleeping.store(0, Ordering.Release)
+        }
+        if n < 0 {
+            let e = Error.lastOsError()
+            if e.kind() != ErrorKind.Interrupted {
+                panic("the I/O reactor failed: {e}")
+            }
+            return 0
+        }
+        var dispatched: uint = 0
+        var i: uint = 0
+        while i < n as uint {
+            let (token, bits) = decodeEvent(&events, i)
+            if token != WAKE_TOKEN && token != 0 && bits != 0 {
+                let entry = unsafe { &*(token as uint as *const IoEntry) }
+                entry.setReady(bits)
+                dispatched += 1
+            }
+            i += 1
+        }
+        dispatched
     }
 }
-
-@cfg(not(any(target_os = "linux", target_os = "android")))
-func triggerWake(poller: c_int, _wakeFd: c_int) {
-    var ch: [uint8; 32] = [0; 32]
-    putKevent(&mut ch, 0, WAKE_TOKEN, EVFILT_USER, 0, NOTE_TRIGGER, WAKE_TOKEN)
-    let _ = unsafe { kevent(poller, ch.asPtr(), 1, 0 as *mut uint8, 0, 0 as *const uint8) }
-}
-
-@cfg(not(any(target_os = "linux", target_os = "android")))
-func drainWake(_wakeFd: c_int) {}
 
 @cfg(not(any(target_os = "linux", target_os = "android")))
 func waitEvents(poller: c_int, events: &mut [uint8; 4096], block: bool) -> c_int {
@@ -634,61 +620,149 @@ const EPOLL_EVENT_SIZE: uint = 16
 const EPOLL_DATA: uint = 8
 
 @cfg(any(target_os = "linux", target_os = "android"))
-func newPoller() -> (c_int, c_int) {
-    let epfd = unsafe { epollCreate1(0x80000) } // EPOLL_CLOEXEC
-    if epfd < 0 {
-        return (epfd, -1)
-    }
-    let wfd = unsafe { eventfd(0, 0x80800) } // EFD_CLOEXEC | EFD_NONBLOCK
-    if wfd >= 0 {
-        var ev: [uint8; 16] = [0; 16]
-        let events = EPOLLIN | EPOLLET
-        var k: uint = 0
-        while k < 4 {
-            ev[k] = (events >> (8 * k as uint32)) as uint8
-            k += 1
+struct PlatformBackend {
+    epollFd: c_int
+    wakeFd: c_int
+    uring: Option<UringPoller>
+}
+
+@cfg(any(target_os = "linux", target_os = "android"))
+implement Drop for PlatformBackend {
+    func drop(&mut self) {
+        if self.epollFd >= 0 {
+            let _ = unsafe { close(self.epollFd) }
         }
-        k = 0
-        while k < 8 {
-            ev[EPOLL_DATA + k] = (WAKE_TOKEN >> (8 * k as uint64)) as uint8
-            k += 1
+        if self.wakeFd >= 0 {
+            let _ = unsafe { close(self.wakeFd) }
         }
-        let _ = unsafe { epollCtl(epfd, 1, wfd, ev.asMutPtr()) }
     }
-    (epfd, wfd)
 }
 
 @cfg(any(target_os = "linux", target_os = "android"))
-func addFd(poller: c_int, fd: c_int, token: uint64) -> c_int {
-    var ev: [uint8; 16] = [0; 16]
-    let events = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET
-    var k: uint = 0
-    while k < 4 {
-        ev[k] = (events >> (8 * k as uint32)) as uint8
-        k += 1
+implement PlatformBackend {
+    /// Prefers `io_uring` (batched multishot poll) and silently falls back to
+    /// `epoll` when `io_uring_setup` is unavailable or blocked by seccomp.
+    func new() -> Option<PlatformBackend> {
+        let wfd = unsafe { eventfd(0, 0x80800) } // EFD_CLOEXEC | EFD_NONBLOCK
+        match UringPoller.tryNew(wfd) {
+            Option.Some(u) => {
+                return Option.Some(PlatformBackend {
+                    epollFd: -1,
+                    wakeFd: wfd,
+                    uring: Option.Some(u),
+                })
+            }
+            Option.None => {}
+        }
+        let epfd = unsafe { epollCreate1(0x80000) } // EPOLL_CLOEXEC
+        if epfd < 0 {
+            if wfd >= 0 {
+                let _ = unsafe { close(wfd) }
+            }
+            return Option.None
+        }
+        if wfd >= 0 {
+            var ev: [uint8; 16] = [0; 16]
+            let events = EPOLLIN | EPOLLET
+            var k: uint = 0
+            while k < 4 {
+                ev[k] = (events >> (8 * k as uint32)) as uint8
+                k += 1
+            }
+            k = 0
+            while k < 8 {
+                ev[EPOLL_DATA + k] = (WAKE_TOKEN >> (8 * k as uint64)) as uint8
+                k += 1
+            }
+            let _ = unsafe { epollCtl(epfd, 1, wfd, ev.asMutPtr()) }
+        }
+        Option.Some(PlatformBackend {
+            epollFd: epfd,
+            wakeFd: wfd,
+            uring: Option.None,
+        })
     }
-    k = 0
-    while k < 8 {
-        ev[EPOLL_DATA + k] = (token >> (8 * k as uint64)) as uint8
-        k += 1
+
+    func needsWakeOnAdd(&self) -> bool { self.uring.isSome() }
+
+    func addFd(&self, fd: c_int, token: uint64) -> c_int {
+        match &self.uring {
+            Option.Some(u) => u.submitPollAdd(fd, token, EPOLLIN | EPOLLOUT | EPOLLRDHUP)
+            Option.None => {
+                var ev: [uint8; 16] = [0; 16]
+                let events = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET
+                var k: uint = 0
+                while k < 4 {
+                    ev[k] = (events >> (8 * k as uint32)) as uint8
+                    k += 1
+                }
+                k = 0
+                while k < 8 {
+                    ev[EPOLL_DATA + k] = (token >> (8 * k as uint64)) as uint8
+                    k += 1
+                }
+                unsafe { epollCtl(self.epollFd, 1, fd, ev.asMutPtr()) } // EPOLL_CTL_ADD
+            }
+        }
     }
-    unsafe { epollCtl(poller, 1, fd, ev.asMutPtr()) } // EPOLL_CTL_ADD
-}
 
-@cfg(any(target_os = "linux", target_os = "android"))
-func addWriteFd(_poller: c_int, _fd: c_int, _token: uint64) {}
+    func addWriteFd(&self, _fd: c_int, _token: uint64) {}
 
-@cfg(any(target_os = "linux", target_os = "android"))
-func removeFd(poller: c_int, fd: c_int, _hasWrite: bool) {
-    var ev: [uint8; 16] = [0; 16]
-    let _ = unsafe { epollCtl(poller, 2, fd, ev.asMutPtr()) } // EPOLL_CTL_DEL
-}
+    func removeFd(&self, fd: c_int, token: uint64, _hasWrite: bool) {
+        match &self.uring {
+            Option.Some(u) => u.submitPollRemove(token)
+            Option.None => {
+                var ev: [uint8; 16] = [0; 16]
+                let _ = unsafe { epollCtl(self.epollFd, 2, fd, ev.asMutPtr()) } // EPOLL_CTL_DEL
+            }
+        }
+    }
 
-@cfg(any(target_os = "linux", target_os = "android"))
-func triggerWake(_poller: c_int, wakeFd: c_int) {
-    if wakeFd >= 0 {
-        let one: uint64 = 1
-        let _ = unsafe { write(wakeFd, &one as *const uint64 as *const uint8, 8) }
+    func triggerWake(&self) {
+        if self.wakeFd >= 0 {
+            let one: uint64 = 1
+            let _ = unsafe { write(self.wakeFd, &one as *const uint64 as *const uint8, 8) }
+        }
+    }
+
+    func waitAndDispatch(&self, block: bool, sleeping: &AtomicUint) -> uint {
+        match &self.uring {
+            Option.Some(u) => {
+                let dispatched = u.waitAndDispatch(self.wakeFd, block)
+                if block {
+                    sleeping.store(0, Ordering.Release)
+                }
+                dispatched
+            }
+            Option.None => {
+                var events: [uint8; 4096] = [0; 4096]
+                let n = waitEvents(self.epollFd, &mut events, block)
+                if block {
+                    sleeping.store(0, Ordering.Release)
+                }
+                if n < 0 {
+                    let e = Error.lastOsError()
+                    if e.kind() != ErrorKind.Interrupted {
+                        panic("the I/O reactor failed: {e}")
+                    }
+                    return 0
+                }
+                var dispatched: uint = 0
+                var i: uint = 0
+                while i < n as uint {
+                    let (token, bits) = decodeEvent(&events, i)
+                    if token == WAKE_TOKEN {
+                        drainWake(self.wakeFd)
+                    } else if token != 0 && bits != 0 {
+                        let entry = unsafe { &*(token as uint as *const IoEntry) }
+                        entry.setReady(bits)
+                        dispatched += 1
+                    }
+                    i += 1
+                }
+                dispatched
+            }
+        }
     }
 }
 
@@ -755,10 +829,6 @@ implement Readiness {
         } else {
             Option.None
         }
-        let poller = match &localReactor {
-            Option.Some(r) => r.poller
-            Option.None => reactor().poller
-        }
         let entry = Arc.new(IoEntry {
             fd,
             // Assume ready: the first attempt finds out.
@@ -769,7 +839,24 @@ implement Readiness {
             writeWakers: WakerSlot.new(),
         })
         let reactorRaw = Arc.intoRawOpaque(Clone.clone(&entry)) as uint
-        if addFd(poller, fd, reactorRaw as uint64) < 0 {
+        let addRc = match &localReactor {
+            Option.Some(r) => {
+                let rc = r.backend.addFd(fd, reactorRaw as uint64)
+                if rc >= 0 && r.backend.needsWakeOnAdd() {
+                    wakeSpecificReactor(&**r)
+                }
+                rc
+            }
+            Option.None => {
+                let r = reactor()
+                let rc = r.backend.addFd(fd, reactorRaw as uint64)
+                if rc >= 0 && r.backend.needsWakeOnAdd() {
+                    wakeSpecificReactor(r)
+                }
+                rc
+            }
+        }
+        if addRc < 0 {
             let e = Error.lastOsError()
             let _reclaim: Arc<IoEntry> = unsafe { Arc.fromRawOpaque(reactorRaw as *const ()) }
             return CoreResult.Err(e)
@@ -798,7 +885,7 @@ implement Readiness {
             if (s & want) == 0 {
                 if interest == Interest.Write && e.writeReg.load(Ordering.Acquire) == 0 {
                     if e.writeReg.compareExchange(0, 1, Ordering.AcqRel, Ordering.Acquire).isOk() {
-                        addWriteFd(self.owner().poller, e.fd, self.reactorRaw as uint64)
+                        self.owner().backend.addWriteFd(e.fd, self.reactorRaw as uint64)
                     }
                 }
                 e.wait(interest, cx.waker())
@@ -831,7 +918,7 @@ implement Drop for Readiness {
         let r = self.owner()
         self.entry.closed.store(1, Ordering.Release)
         let hasWrite = self.entry.writeReg.load(Ordering.Acquire) != 0
-        removeFd(r.poller, self.entry.fd, hasWrite)
+        r.backend.removeFd(self.entry.fd, self.reactorRaw as uint64, hasWrite)
         {
             var drops = r.incomingDrops.lock()
             drops.push(self.reactorRaw)
