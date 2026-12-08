@@ -1,4 +1,4 @@
-//! What the panic handler is told (Rust's `core::panic::PanicInfo`).
+// What the panic handler is told (Rust's `core::panic::PanicInfo`).
 
 package panic
 

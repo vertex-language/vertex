@@ -1,5 +1,4 @@
-//! Operations on ASCII strings and characters (`core/ascii`).
-
+/// Operations on ASCII strings and characters (`core/ascii`).
 package ascii
 
 /// Checks if the byte is within the ASCII range (`0x00..=0x7F`).

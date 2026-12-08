@@ -1,7 +1,7 @@
-//! Synchronization primitives (`std/sync`): `Mutex`, `RwLock`, `Condition`, `Once`.
-//!
-//! `Arc` lives in `alloc/sync` and `atomic` lives in `core/sync/atomic`; both
-//! merge automatically into bare `"sync"` imports.
+// Synchronization primitives (`std/sync`): `Mutex`, `RwLock`, `Condition`, `Once`.
+//
+// `Arc` lives in `alloc/sync` and `atomic` lives in `core/sync/atomic`; both
+// merge automatically into bare `"sync"` imports.
 
 package sync
 

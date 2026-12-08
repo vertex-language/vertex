@@ -1,5 +1,4 @@
-//! Utilities for the slice primitive type `[T]` (`core/slice`).
-
+/// Utilities for the slice primitive type `[T]` (`core/slice`).
 package slice
 
 import { Option } from "core/option"

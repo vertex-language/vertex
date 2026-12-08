@@ -1,10 +1,9 @@
-//! Memory allocation APIs (`alloc/alloc`, Rust's `alloc::alloc`).
-//!
-//! Reaches the program's global allocator through the extern symbols
-//! `__vertex_alloc`, `__vertex_dealloc`, `__vertex_realloc` and
-//! `__vertex_alloc_zeroed`. `std` supplies a default implementation over
-//! `malloc`/`free`; `@noStd` programs can define their own.
-
+/// Memory allocation APIs (`alloc/alloc`, Rust's `alloc::alloc`).
+///
+/// Reaches the program's global allocator through the extern symbols
+/// `__vertex_alloc`, `__vertex_dealloc`, `__vertex_realloc` and
+/// `__vertex_alloc_zeroed`. `std` supplies a default implementation over
+/// `malloc`/`free`; `@noStd` programs can define their own.
 package alloc
 
 import { Layout, LayoutError, GlobalAlloc } from "core/alloc"

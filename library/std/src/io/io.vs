@@ -1,6 +1,5 @@
-//! Input and output (`io`): for now, the standard output and error streams
-//! that `print`, `println`, `eprint` and `eprintln` write to.
-
+/// Input and output (`io`): for now, the standard output and error streams
+/// that `print`, `println`, `eprint` and `eprintln` write to.
 package io
 
 import { FormatArguments, Write, Error as FmtError, Result as FmtResult, write as fmtWrite } from "core/fmt"

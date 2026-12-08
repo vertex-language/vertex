@@ -1,4 +1,4 @@
-//! Conversion into a `Future` (`core/future`).
+// Conversion into a `Future` (`core/future`).
 
 package future
 

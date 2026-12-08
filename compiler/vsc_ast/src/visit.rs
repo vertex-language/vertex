@@ -179,9 +179,6 @@ pub fn walk_package<'a, V: Visitor<'a>>(v: &mut V, package: &'a Package) {
 }
 
 pub fn walk_source_file<'a, V: Visitor<'a>>(v: &mut V, file: &'a SourceFile) {
-    for a in &file.inner_attrs {
-        v.visit_attribute(a);
-    }
     if let Some(p) = &file.package {
         for a in &p.attrs {
             v.visit_attribute(a);

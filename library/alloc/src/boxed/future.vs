@@ -1,4 +1,4 @@
-//! Pinned boxes and boxed futures.
+// Pinned boxes and boxed futures.
 
 package boxed
 

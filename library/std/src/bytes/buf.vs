@@ -1,10 +1,10 @@
-//! Typed reads and writes over byte buffers (`bytes` crate's `Buf` and
-//! `BufMut`).
-//!
-//! Plain names (`getUint16`, `putUint32`, …) use network byte order
-//! (big-endian), with explicit `…Be` aliases and `…Le` little-endian forms.
-//! The same methods are also inherent on `Bytes` and `ByteBuffer`, so they
-//! can be called without importing `Buf` or `BufMut`.
+// Typed reads and writes over byte buffers (`bytes` crate's `Buf` and
+// `BufMut`).
+//
+// Plain names (`getUint16`, `putUint32`, …) use network byte order
+// (big-endian), with explicit `…Be` aliases and `…Le` little-endian forms.
+// The same methods are also inherent on `Bytes` and `ByteBuffer`, so they
+// can be called without importing `Buf` or `BufMut`.
 
 package bytes
 

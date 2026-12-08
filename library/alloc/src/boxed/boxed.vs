@@ -1,5 +1,4 @@
-//! The `Box<T>` type for heap allocation (`alloc/boxed`, Rust's `alloc::boxed`).
-
+/// The `Box<T>` type for heap allocation (`alloc/boxed`, Rust's `alloc::boxed`).
 package boxed
 
 import { Layout } from "core/alloc"

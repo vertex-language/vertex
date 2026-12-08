@@ -1,6 +1,6 @@
-//! The async byte stream traits, `Reader` and `Writer` (tokio's `AsyncRead`
-//! and `AsyncWrite`, Go's `io.Reader` and `io.Writer`), their adapters, and
-//! `copy`. `BlockingReader` and `BlockingWriter` are the blocking forms.
+// The async byte stream traits, `Reader` and `Writer` (tokio's `AsyncRead`
+// and `AsyncWrite`, Go's `io.Reader` and `io.Writer`), their adapters, and
+// `copy`. `BlockingReader` and `BlockingWriter` are the blocking forms.
 
 package io
 

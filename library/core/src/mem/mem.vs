@@ -1,5 +1,4 @@
-//! Basic functions for dealing with memory (`core/mem`).
-
+/// Basic functions for dealing with memory (`core/mem`).
 package mem
 
 import { Default } from "core/default"

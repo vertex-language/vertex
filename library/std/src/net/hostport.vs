@@ -1,5 +1,5 @@
-//! `host:port` text and the `ToSocketAddresses` trait that `connect`,
-//! `bind` and `sendTo` accept.
+// `host:port` text and the `ToSocketAddresses` trait that `connect`,
+// `bind` and `sendTo` accept.
 
 package net
 

@@ -10,9 +10,9 @@ impl<'a> Parser<'a> {
     pub fn parse_source_file(&mut self) -> SourceFile {
         let lo = self.token.span;
         while self.eat(TokenKind::Semi) {}
-        let inner_attrs = self.parse_inner_doc_comments();
 
-        // Attributes before `package` belong to the package; otherwise they
+        // Attributes and `///` doc comments before `package` belong to the
+        // package (Vertex has no `//!`); otherwise they
         // belong to the first item, which `parse_item_list` will parse.
         let checkpoint = (self.pos, self.token, self.prev_token);
         let package = match self.parse_outer_attributes() {
@@ -57,7 +57,7 @@ impl<'a> Parser<'a> {
         }
 
         let items = self.parse_item_list(false);
-        SourceFile { inner_attrs, package, imports, items, span: lo.to(self.prev_token.span) }
+        SourceFile { package, imports, items, span: lo.to(self.prev_token.span) }
     }
 
     /// `package name`, as opposed to an item with `package` visibility: the

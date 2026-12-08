@@ -1,4 +1,4 @@
-//! Iterator sources (`core/iter`).
+// Iterator sources (`core/iter`).
 
 package iter
 

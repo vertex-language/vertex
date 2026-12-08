@@ -1,4 +1,4 @@
-//! Bit manipulation utilities backed by hardware intrinsics (`core/num`).
+// Bit manipulation utilities backed by hardware intrinsics (`core/num`).
 
 package num
 

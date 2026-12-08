@@ -1,5 +1,4 @@
-//! Thread-safe reference-counting pointers (`alloc/sync`).
-
+/// Thread-safe reference-counting pointers (`alloc/sync`).
 package sync
 
 import { Send, Sync, PhantomData } from "core/marker"

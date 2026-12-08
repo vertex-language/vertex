@@ -1,5 +1,4 @@
-//! Asynchronous iteration (`core/async_iter`).
-
+/// Asynchronous iteration (`core/async_iter`).
 package async_iter
 
 import { Pin } from "core/pin"

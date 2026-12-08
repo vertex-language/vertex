@@ -1,12 +1,12 @@
-//! `task.scope`: structured concurrency. Child tasks may borrow from the
-//! caller; the scope waits for all of them, and the first child to fail
-//! cancels the rest.
-//!
-//! The children take turns on the scope's own task, as `task.join` does,
-//! rather than running on other worker threads. That's what lets them borrow
-//! (no `static` needed): they never outlive the scope's future. For work
-//! that should run in parallel on other CPUs, use `task.spawn` or
-//! `task.spawnBlocking`.
+// `task.scope`: structured concurrency. Child tasks may borrow from the
+// caller; the scope waits for all of them, and the first child to fail
+// cancels the rest.
+//
+// The children take turns on the scope's own task, as `task.join` does,
+// rather than running on other worker threads. That's what lets them borrow
+// (no `static` needed): they never outlive the scope's future. For work
+// that should run in parallel on other CPUs, use `task.spawn` or
+// `task.spawnBlocking`.
 
 package task
 

@@ -1,5 +1,4 @@
-//! Types that pin data to a location in memory (`core/pin`).
-
+/// Types that pin data to a location in memory (`core/pin`).
 package pin
 
 import { Unpin, Copy } from "core/marker"

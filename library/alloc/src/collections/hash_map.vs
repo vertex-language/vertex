@@ -1,4 +1,4 @@
-//! A hash map implemented with open addressing and linear probing (`collections`).
+// A hash map implemented with open addressing and linear probing (`collections`).
 
 package collections
 

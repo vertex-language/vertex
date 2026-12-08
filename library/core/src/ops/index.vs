@@ -1,4 +1,4 @@
-//! Indexing traits (`core/ops`).
+// Indexing traits (`core/ops`).
 
 package ops
 

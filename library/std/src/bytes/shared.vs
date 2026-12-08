@@ -1,7 +1,7 @@
-//! Shared, sliceable byte buffers (the `bytes` crate's `Bytes` and
-//! `BytesMut`): `Bytes` is an immutable view that clones and slices
-//! without copying, and `ByteBuffer` is a growable buffer whose filled
-//! part `freeze`s into one.
+// Shared, sliceable byte buffers (the `bytes` crate's `Bytes` and
+// `BytesMut`): `Bytes` is an immutable view that clones and slices
+// without copying, and `ByteBuffer` is a growable buffer whose filled
+// part `freeze`s into one.
 
 package bytes
 

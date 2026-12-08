@@ -1,5 +1,4 @@
-//! Shareable mutable containers (`core/cell`).
-
+/// Shareable mutable containers (`core/cell`).
 package cell
 
 import { Copy } from "core/marker"

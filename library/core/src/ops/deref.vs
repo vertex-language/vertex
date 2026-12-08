@@ -1,4 +1,4 @@
-//! Dereferencing traits (`core/ops`).
+// Dereferencing traits (`core/ops`).
 
 package ops
 

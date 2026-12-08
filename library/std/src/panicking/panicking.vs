@@ -1,14 +1,13 @@
-//! What happens when the program panics (Rust's `std::panicking`).
-//!
-//! The handler prints `thread 'main' panicked at file:line:column:` and the
-//! message to the standard error stream (`'<unnamed>'` for a thread spawned
-//! without a name), then exits with status 101, which is what a Rust
-//! program's panic in `main` exits with.
-//!
-//! Vertex doesn't unwind yet, so nothing is dropped on the way out, and a
-//! panic on any thread ends the whole process. In Rust only that thread
-//! ends, and `join` returns the panic as an error.
-
+/// What happens when the program panics (Rust's `std::panicking`).
+///
+/// The handler prints `thread 'main' panicked at file:line:column:` and the
+/// message to the standard error stream (`'<unnamed>'` for a thread spawned
+/// without a name), then exits with status 101, which is what a Rust
+/// program's panic in `main` exits with.
+///
+/// Vertex doesn't unwind yet, so nothing is dropped on the way out, and a
+/// panic on any thread ends the whole process. In Rust only that thread
+/// ends, and `join` returns the panic as an error.
 package panicking
 
 import { PanicInfo } from "core/panic"

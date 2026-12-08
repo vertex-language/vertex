@@ -1,4 +1,4 @@
-//! I/O error types, errno helpers, and C-string utilities (`std/io`).
+// I/O error types, errno helpers, and C-string utilities (`std/io`).
 
 package io
 

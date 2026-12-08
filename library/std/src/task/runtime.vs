@@ -1,7 +1,7 @@
-//! The multi-threaded work-stealing executor behind `task.spawn`: per-worker
-//! lock-free ring queues + 1-task LIFO slot + global injection queue, with idle
-//! workers driving the I/O reactor directly under `driverLock` (eliminating
-//! the `io-driver` thread hop and global queue mutex contention).
+// The multi-threaded work-stealing executor behind `task.spawn`: per-worker
+// lock-free ring queues + 1-task LIFO slot + global injection queue, with idle
+// workers driving the I/O reactor directly under `driverLock` (eliminating
+// the `io-driver` thread hop and global queue mutex contention).
 
 package task
 

@@ -1,5 +1,4 @@
-//! The `Default` trait for giving a type a useful default value (`core/default`).
-
+/// The `Default` trait for giving a type a useful default value (`core/default`).
 package default
 
 /// A trait for giving a type a useful default value.

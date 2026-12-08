@@ -1,4 +1,4 @@
-//! The `?` operator traits (`core/ops`).
+// The `?` operator traits (`core/ops`).
 
 package ops
 

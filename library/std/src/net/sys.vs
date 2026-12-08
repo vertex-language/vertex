@@ -1,5 +1,5 @@
-//! The socket layer under `net`: BSD socket calls, per-OS constants, and
-//! `sockaddr` conversion. POSIX only (macOS, Linux, Android).
+// The socket layer under `net`: BSD socket calls, per-OS constants, and
+// `sockaddr` conversion. POSIX only (macOS, Linux, Android).
 
 package net
 

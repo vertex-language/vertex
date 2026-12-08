@@ -1,4 +1,4 @@
-//! Where a panic happened (Rust's `core::panic::Location`).
+// Where a panic happened (Rust's `core::panic::Location`).
 
 package panic
 

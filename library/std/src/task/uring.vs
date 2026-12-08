@@ -1,6 +1,6 @@
-//! Linux `io_uring` reactor backend (`std/task`, Linux 5.13+ multishot poll)
-//! with zero external dependencies and automatic fallback to `epoll` whenever
-//! `io_uring_setup` is unavailable or blocked by a container seccomp profile.
+// Linux `io_uring` reactor backend (`std/task`, Linux 5.13+ multishot poll)
+// with zero external dependencies and automatic fallback to `epoll` whenever
+// `io_uring_setup` is unavailable or blocked by a container seccomp profile.
 
 package task
 

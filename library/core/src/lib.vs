@@ -1,8 +1,7 @@
-//! The Vertex Core Library (`core`).
-//!
-//! Dependency-free foundation of the Vertex standard library, mirroring
-//! Rust's `library/core` module layout in pure Vertex source.
-
+/// The Vertex Core Library (`core`).
+///
+/// Dependency-free foundation of the Vertex standard library, mirroring
+/// Rust's `library/core` module layout in pure Vertex source.
 package core
 
 /// Compiler wrapper for heap-allocated `class` values (Vertex exception 3).

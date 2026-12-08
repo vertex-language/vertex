@@ -1,4 +1,4 @@
-//! Bitwise and shift operator traits (`core/ops`).
+// Bitwise and shift operator traits (`core/ops`).
 
 package ops
 

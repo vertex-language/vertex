@@ -1,11 +1,10 @@
-//! Default system allocator (`std/alloc`, Rust's `std::alloc`) with a
-//! zero-dependency thread-local size-class freelist cache for small blocks
-//! (≤ 2048 bytes, 8 power-of-2 buckets, ≤ 32 cached blocks per bucket).
-//!
-//! Wraps libc's `malloc`, `free`, `realloc`, `calloc` and `posix_memalign`,
-//! and exports `__vertex_alloc`, `__vertex_dealloc`, `__vertex_realloc` and
-//! `__vertex_alloc_zeroed` for `alloc`.
-
+/// Default system allocator (`std/alloc`, Rust's `std::alloc`) with a
+/// zero-dependency thread-local size-class freelist cache for small blocks
+/// (≤ 2048 bytes, 8 power-of-2 buckets, ≤ 32 cached blocks per bucket).
+///
+/// Wraps libc's `malloc`, `free`, `realloc`, `calloc` and `posix_memalign`,
+/// and exports `__vertex_alloc`, `__vertex_dealloc`, `__vertex_realloc` and
+/// `__vertex_alloc_zeroed` for `alloc`.
 package alloc
 
 import { Layout, GlobalAlloc } from "core/alloc"

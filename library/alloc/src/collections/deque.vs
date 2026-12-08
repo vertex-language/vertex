@@ -1,4 +1,4 @@
-//! A double-ended queue implemented with a growable ring buffer (`collections`).
+// A double-ended queue implemented with a growable ring buffer (`collections`).
 
 package collections
 

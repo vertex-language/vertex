@@ -1,4 +1,4 @@
-//! Floating-point math utilities backed by hardware intrinsics (`core/num`).
+// Floating-point math utilities backed by hardware intrinsics (`core/num`).
 
 package num
 

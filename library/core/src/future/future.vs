@@ -1,5 +1,4 @@
-//! Asynchronous values (`core/future`).
-
+/// Asynchronous values (`core/future`).
 package future
 
 import { Pin } from "core/pin"

@@ -1,5 +1,4 @@
-//! A module for working with borrowed data (`core/borrow`).
-
+/// A module for working with borrowed data (`core/borrow`).
 package borrow
 
 /// A trait for borrowing data.

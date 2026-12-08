@@ -1,5 +1,4 @@
-//! Utilities for the `char` primitive type (`core/char`).
-
+/// Utilities for the `char` primitive type (`core/char`).
 package char
 
 import { Option } from "core/option"

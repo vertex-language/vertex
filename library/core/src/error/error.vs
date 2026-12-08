@@ -1,5 +1,4 @@
-//! Interfaces for working with errors (`core/error`).
-
+/// Interfaces for working with errors (`core/error`).
 package error
 
 import { Debug, Display } from "core/fmt"

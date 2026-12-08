@@ -1,5 +1,4 @@
-//! Cross-platform filesystem path manipulation (`std/path`).
-
+/// Cross-platform filesystem path manipulation (`std/path`).
 package path
 
 import { Option } from "core/option"

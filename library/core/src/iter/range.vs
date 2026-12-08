@@ -1,7 +1,7 @@
-//! Range iterator implementations (`core/iter`, Rust's `iter/range.rs`).
-//!
-//! The interpreter runs `next` itself (the intrinsic names); native code
-//! runs the bodies.
+// Range iterator implementations (`core/iter`, Rust's `iter/range.rs`).
+//
+// The interpreter runs `next` itself (the intrinsic names); native code
+// runs the bodies.
 
 package iter
 

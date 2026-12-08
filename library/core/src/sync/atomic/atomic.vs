@@ -1,5 +1,4 @@
-//! Atomic types and memory orderings (`core/sync/atomic`).
-
+/// Atomic types and memory orderings (`core/sync/atomic`).
 package atomic
 
 import { Copy, Sync } from "core/marker"

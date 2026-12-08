@@ -1,4 +1,4 @@
-//! Name lookup: `getaddrinfo`, `getnameinfo` and `gethostname`.
+// Name lookup: `getaddrinfo`, `getnameinfo` and `gethostname`.
 
 package net
 

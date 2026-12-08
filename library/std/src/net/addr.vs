@@ -1,9 +1,9 @@
-//! IP and socket addresses (Rust's `std::net` address types, spelled out).
-//!
-//! Parsing and `Display` follow Rust exactly: IPv4 is four decimal octets
-//! with no leading zeros, IPv6 is RFC 4291 text with an optional trailing
-//! IPv4 part, and IPv6 prints in RFC 5952 form (`2001:db8::1`, and
-//! `::ffff:192.0.2.1` for IPv4-mapped addresses).
+// IP and socket addresses (Rust's `std::net` address types, spelled out).
+//
+// Parsing and `Display` follow Rust exactly: IPv4 is four decimal octets
+// with no leading zeros, IPv6 is RFC 4291 text with an optional trailing
+// IPv4 part, and IPv6 prints in RFC 5952 form (`2001:db8::1`, and
+// `::ffff:192.0.2.1` for IPv4-mapped addresses).
 
 package net
 

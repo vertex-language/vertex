@@ -1,4 +1,4 @@
-//! Function-backed future (`core/future`).
+// Function-backed future (`core/future`).
 
 package future
 

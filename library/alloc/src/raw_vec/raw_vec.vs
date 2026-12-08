@@ -1,5 +1,4 @@
-//! Low-level growable heap buffer (`alloc/raw_vec`, Rust's `alloc::raw_vec`).
-
+/// Low-level growable heap buffer (`alloc/raw_vec`, Rust's `alloc::raw_vec`).
 package raw_vec
 
 import { Layout } from "core/alloc"

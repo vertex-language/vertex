@@ -1,0 +1,26 @@
+error: Vertex has no `//!` doc comments
+ --> $DIR/inner-doc-comments.vs:2:1
+  |
+2 | //! Rust's inner doc comments.
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: document a package with `///` above its `package` line, or use `//` for an ordinary comment
+
+error: Vertex has no `/*!` doc comments
+ --> $DIR/inner-doc-comments.vs:7:1
+  |
+7 | /*! Block form. */
+  | ^^^^^^^^^^^^^^^^^^
+  |
+  = help: document a package with `/**` above its `package` line, or use `/*` for an ordinary comment
+
+error: Vertex has no `//!` doc comments
+  --> $DIR/inner-doc-comments.vs:12:5
+   |
+12 |     //! Not at the top of a file either.
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: document a package with `///` above its `package` line, or use `//` for an ordinary comment
+
+error: aborting due to 3 previous errors
+

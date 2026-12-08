@@ -1,4 +1,4 @@
-//! Coroutine traits (`core/ops`).
+// Coroutine traits (`core/ops`).
 
 package ops
 

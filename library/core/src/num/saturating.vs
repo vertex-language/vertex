@@ -1,4 +1,4 @@
-//! Saturating numeric wrapper (`core/num`).
+// Saturating numeric wrapper (`core/num`).
 
 package num
 

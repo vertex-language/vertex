@@ -1,6 +1,6 @@
 //! Attributes (exception 9: `@name`, not `#[name]`).
 
-use vsc_ast::token::{AttrStyle, TokenKind};
+use vsc_ast::token::{AttrStyle, CommentKind, TokenKind};
 use vsc_ast::{AttrArgs, AttrKind, AttrVec, Attribute, NormalAttr, P, Safety};
 use vsc_errors::Applicability;
 use vsc_span::kw;
@@ -19,10 +19,18 @@ impl<'a> Parser<'a> {
                     attrs.push(Attribute { kind: AttrKind::DocComment(kind, text), style: AttrStyle::Outer, span: self.token.span });
                     self.bump();
                 }
-                TokenKind::DocComment(_, AttrStyle::Inner, _) => {
+                TokenKind::DocComment(kind, AttrStyle::Inner, _) => {
+                    // Rust's inner doc comments (exception 9): `///` above
+                    // `package` documents the package instead.
+                    let (inner, outer, plain) = match kind {
+                        CommentKind::Line => ("//!", "///", "//"),
+                        CommentKind::Block => ("/*!", "/**", "/*"),
+                    };
                     self.dcx()
-                        .struct_span_err(self.token.span, "inner doc comments are only allowed at the top of a file")
-                        .with_help("use `///` to document the item that follows")
+                        .struct_span_err(self.token.span, format!("Vertex has no `{inner}` doc comments"))
+                        .with_help(format!(
+                            "document a package with `{outer}` above its `package` line, or use `{plain}` for an ordinary comment"
+                        ))
                         .emit();
                     self.bump();
                 }
@@ -119,15 +127,5 @@ impl<'a> Parser<'a> {
             style: AttrStyle::Outer,
             span: lo.to(self.prev_token.span),
         })
-    }
-
-    /// `//!` comments at the top of a file.
-    pub fn parse_inner_doc_comments(&mut self) -> AttrVec {
-        let mut attrs = AttrVec::new();
-        while let TokenKind::DocComment(kind, AttrStyle::Inner, text) = self.token.kind {
-            attrs.push(Attribute { kind: AttrKind::DocComment(kind, text), style: AttrStyle::Inner, span: self.token.span });
-            self.bump();
-        }
-        attrs
     }
 }

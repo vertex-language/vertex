@@ -1,4 +1,4 @@
-//! Single-threaded reference-counting pointer `Rc<T>` (`alloc/rc`).
+// Single-threaded reference-counting pointer `Rc<T>` (`alloc/rc`).
 
 package rc
 

@@ -1,9 +1,8 @@
-//! Filesystem manipulation operations (`std/fs`).
-//!
-//! The async calls have the plain names (`fs.readText`, `File.open`,
-//! `file.read`) and run on the blocking pool, as tokio's `fs` does; the
-//! blocking forms end in `Blocking` (`fs.readTextBlocking`).
-
+/// Filesystem manipulation operations (`std/fs`).
+///
+/// The async calls have the plain names (`fs.readText`, `File.open`,
+/// `file.read`) and run on the blocking pool, as tokio's `fs` does; the
+/// blocking forms end in `Blocking` (`fs.readTextBlocking`).
 package fs
 
 import { Option } from "core/option"

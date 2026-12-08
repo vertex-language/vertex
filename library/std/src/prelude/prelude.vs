@@ -1,8 +1,7 @@
-//! The standard library prelude (`std/prelude`).
-//!
-//! Every file can use these names without an import, as Rust's prelude
-//! (`std::prelude::rust_2024`).
-
+/// The standard library prelude (`std/prelude`).
+///
+/// Every file can use these names without an import, as Rust's prelude
+/// (`std::prelude::rust_2024`).
 package prelude
 
 // Marker and operator traits.

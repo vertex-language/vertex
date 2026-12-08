@@ -1,4 +1,4 @@
-//! Asynchronous callable traits (`core/ops`).
+// Asynchronous callable traits (`core/ops`).
 
 package ops
 

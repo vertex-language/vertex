@@ -58,8 +58,6 @@ impl Package {
 /// A folder's files together make one package (a Rust `mod`).
 #[derive(Clone, Debug)]
 pub struct SourceFile {
-    /// `//!` doc comments at the top of the file.
-    pub inner_attrs: AttrVec,
     pub package: Option<PackageDecl>,
     pub imports: Vec<Import>,
     pub items: Vec<P<Item>>,

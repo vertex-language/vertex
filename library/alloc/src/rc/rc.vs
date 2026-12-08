@@ -1,10 +1,9 @@
-//! Reference-counted class utilities and weak references (`alloc/rc`).
-//!
-//! `Class` provides free-standing inspection and weak-reference functions
-//! (`Class.strongCount`, `Class.weakCount`, `Class.ptrEq`, `Class.address`,
-//! `Class.downgrade`) so they never collide with a class's own methods.
-//! `Weak<T>` holds a non-owning reference to a class instance to break cycles.
-
+/// Reference-counted class utilities and weak references (`alloc/rc`).
+///
+/// `Class` provides free-standing inspection and weak-reference functions
+/// (`Class.strongCount`, `Class.weakCount`, `Class.ptrEq`, `Class.address`,
+/// `Class.downgrade`) so they never collide with a class's own methods.
+/// `Weak<T>` holds a non-owning reference to a class instance to break cycles.
 package rc
 
 import { Class } from "core"

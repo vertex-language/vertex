@@ -339,7 +339,8 @@ impl Cursor<'_> {
         debug_assert_eq!(self.first(), '/');
         self.bump();
         let doc_style = match self.first() {
-            // `//!` is an inner doc comment.
+            // `//!` is Rust's inner doc comment. Vertex lexes it only so the
+            // parser can reject it with a precise error (exception 9).
             '!' => Some(DocStyle::Inner),
             // `////` (four or more slashes) is an ordinary comment.
             '/' if self.second() != '/' => Some(DocStyle::Outer),
@@ -353,6 +354,7 @@ impl Cursor<'_> {
         debug_assert_eq!(self.first(), '*');
         self.bump();
         let doc_style = match self.first() {
+            // `/*!`: rejected by the parser, as `//!` is.
             '!' => Some(DocStyle::Inner),
             // `/***` and `/**/` are ordinary comments.
             '*' if !matches!(self.second(), '*' | '/') => Some(DocStyle::Outer),

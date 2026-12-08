@@ -1,4 +1,4 @@
-//! Control flow enum used by `?` and short-circuiting operations (`core/ops`).
+// Control flow enum used by `?` and short-circuiting operations (`core/ops`).
 
 package ops
 

@@ -1,5 +1,4 @@
-//! Boolean utilities (`core/bool`).
-
+/// Boolean utilities (`core/bool`).
 package bool
 
 import { Option } from "core/option"

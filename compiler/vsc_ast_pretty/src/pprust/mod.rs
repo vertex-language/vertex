@@ -108,10 +108,6 @@ impl Printer {
     // -----------------------------------------------------------------------
 
     fn source_file(&mut self, file: &SourceFile) {
-        for a in &file.inner_attrs {
-            self.attr(a);
-            self.nl();
-        }
         if let Some(pkg) = &file.package {
             for a in &pkg.attrs {
                 self.attr(a);

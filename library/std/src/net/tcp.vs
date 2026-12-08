@@ -1,4 +1,4 @@
-//! TCP streams and listeners (Rust's `TcpStream` and `TcpListener`).
+// TCP streams and listeners (Rust's `TcpStream` and `TcpListener`).
 
 package net
 

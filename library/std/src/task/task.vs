@@ -1,10 +1,9 @@
-//! The async runtime (`std/task`): `blockOn`, `spawn` onto a worker pool
-//! (`runtime.vs`), `spawnBlocking`, `timeout`, and the `core/future`
-//! combinators under `task` names.
-//!
-//! `core/task` (`Poll`, `Context`, `Waker`, `RawWaker`, `RawWakerVTable`) merges
-//! automatically into bare `"task"` imports.
-
+/// The async runtime (`std/task`): `blockOn`, `spawn` onto a worker pool
+/// (`runtime.vs`), `spawnBlocking`, `timeout`, and the `core/future`
+/// combinators under `task` names.
+///
+/// `core/task` (`Poll`, `Context`, `Waker`, `RawWaker`, `RawWakerVTable`) merges
+/// automatically into bare `"task"` imports.
 package task
 
 import { Option } from "core/option"

@@ -1,4 +1,4 @@
-//! Never-ready future (`core/future`).
+// Never-ready future (`core/future`).
 
 package future
 

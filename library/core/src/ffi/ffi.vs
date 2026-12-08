@@ -1,5 +1,4 @@
-//! Utilities related to FFI bindings (`core/ffi`).
-
+/// Utilities related to FFI bindings (`core/ffi`).
 package ffi
 
 /// Equivalent to C's `void` type when used as a pointer.

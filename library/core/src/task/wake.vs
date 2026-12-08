@@ -1,4 +1,4 @@
-//! Task wakeup primitives (`core/task`).
+// Task wakeup primitives (`core/task`).
 
 package task
 

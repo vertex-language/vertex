@@ -1,7 +1,6 @@
-//! The program's start (`std/rt`, Rust's `std::rt`): what runs around
-//! `main`. The compiler's C `main` calls `langStart`, or `langStartAsync`
-//! for an `async func main`.
-
+/// The program's start (`std/rt`, Rust's `std::rt`): what runs around
+/// `main`. The compiler's C `main` calls `langStart`, or `langStartAsync`
+/// for an `async func main`.
 package rt
 
 import { Future } from "core/future"

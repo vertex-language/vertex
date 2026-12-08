@@ -1,4 +1,4 @@
-//! Custom code within the destructor (`core/ops`).
+// Custom code within the destructor (`core/ops`).
 
 package ops
 

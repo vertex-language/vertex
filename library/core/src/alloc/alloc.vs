@@ -1,5 +1,4 @@
-//! Memory allocation APIs (`core/alloc`, Rust's `core::alloc`).
-
+/// Memory allocation APIs (`core/alloc`, Rust's `core::alloc`).
 package alloc
 
 import { Copy } from "core/marker"

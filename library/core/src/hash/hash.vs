@@ -1,5 +1,4 @@
-//! Generic hashing support (`core/hash`).
-
+/// Generic hashing support (`core/hash`).
 package hash
 
 import { Copy } from "core/marker"

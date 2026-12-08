@@ -1,4 +1,4 @@
-//! Asynchronous polling state (`core/task`).
+// Asynchronous polling state (`core/task`).
 
 package task
 

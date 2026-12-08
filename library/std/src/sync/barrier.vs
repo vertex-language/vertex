@@ -1,5 +1,5 @@
-//! `Barrier` (threads wait for each other) and `Lazy` (a value computed on
-//! first use).
+// `Barrier` (threads wait for each other) and `Lazy` (a value computed on
+// first use).
 
 package sync
 

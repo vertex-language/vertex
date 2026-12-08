@@ -1,6 +1,5 @@
-//! Multi-producer, multi-consumer (MPMC) channels (`std/channel`). The async
-//! `send`/`recv` are in `async.vs`; the blocking forms are here.
-
+/// Multi-producer, multi-consumer (MPMC) channels (`std/channel`). The async
+/// `send`/`recv` are in `async.vs`; the blocking forms are here.
 package channel
 
 import { Option } from "core/option"

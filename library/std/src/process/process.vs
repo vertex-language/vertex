@@ -1,5 +1,4 @@
-//! Subprocess creation and current-process utilities (`std/process`).
-
+/// Subprocess creation and current-process utilities (`std/process`).
 package process
 
 import { Option } from "core/option"

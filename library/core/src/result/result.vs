@@ -1,5 +1,4 @@
-//! Error handling with the `Result` type (`core/result`).
-
+/// Error handling with the `Result` type (`core/result`).
 package result
 
 import { Copy } from "core/marker"

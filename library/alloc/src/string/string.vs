@@ -1,7 +1,6 @@
-//! A UTF-8–encoded, growable string (`alloc/string`, Rust's `alloc::string`).
-//!
-//! Vertex writes this type as `string` (borrowed as `&string`, Rust's `&str`).
-
+/// A UTF-8–encoded, growable string (`alloc/string`, Rust's `alloc::string`).
+///
+/// Vertex writes this type as `string` (borrowed as `&string`, Rust's `&str`).
 package string
 
 import { Vec } from "alloc/vec"

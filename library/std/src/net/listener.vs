@@ -1,5 +1,5 @@
-//! The `Listener` trait shared by `TcpListener`, Unix sockets and TLS
-//! wrappers so servers can accept connections over any transport.
+// The `Listener` trait shared by `TcpListener`, Unix sockets and TLS
+// wrappers so servers can accept connections over any transport.
 
 package net
 

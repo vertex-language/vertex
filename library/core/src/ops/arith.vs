@@ -1,4 +1,4 @@
-//! Arithmetic operator traits (`core/ops`).
+// Arithmetic operator traits (`core/ops`).
 
 package ops
 

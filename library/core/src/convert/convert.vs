@@ -1,5 +1,4 @@
-//! Traits for conversions between types (`core/convert`).
-
+/// Traits for conversions between types (`core/convert`).
 package convert
 
 import { Result } from "core/result"

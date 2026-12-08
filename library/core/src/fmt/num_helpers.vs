@@ -1,5 +1,5 @@
-//! Writing integers' digits (Rust's `fmt/num.rs`). The impls for each
-//! integer type are in `num.vs`.
+// Writing integers' digits (Rust's `fmt/num.rs`). The impls for each
+// integer type are in `num.vs`.
 
 package fmt
 

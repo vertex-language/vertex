@@ -1,5 +1,5 @@
-//! Parsing integers from strings: `ParseIntError` and the helpers behind
-//! each integer type's `fromStrRadix` (generated into `int_impl.vs`).
+// Parsing integers from strings: `ParseIntError` and the helpers behind
+// each integer type's `fromStrRadix` (generated into `int_impl.vs`).
 
 package num
 

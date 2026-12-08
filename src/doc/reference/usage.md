@@ -1636,6 +1636,14 @@ func doubles() {
 
 Attributes are written with `@` and keep Rust's arguments. Rust's file-wide attributes
 (`#![…]`) go on the `package` declaration (including `@noStd`, `@noCore`, `@noMain`).
+So do package docs: Vertex has no `//!`, and a `///` comment above `package` documents
+the package. Put it in one file of the package (usually `lib.vs`, or the file named after
+the folder), and use `//` for notes about a single file:
+
+```vertex
+/// HTTP clients and servers.
+package http
+```
 Attribute names use `camelCase` (`deadCode`, `mustUse`, `exportName`, `trackCaller`,
 `panicHandler`), while configuration keys such as `target_os` keep Rust's spelling.
 `@derive` supports `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq`, `PartialOrd`, `Ord`,

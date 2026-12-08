@@ -1,4 +1,4 @@
-//! Allocation-free stack-polled future combinators (`core/future`).
+// Allocation-free stack-polled future combinators (`core/future`).
 
 package future
 

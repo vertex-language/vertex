@@ -1,4 +1,4 @@
-//! Blocking I/O traits, standard streams, and buffered readers/writers (`std/io`).
+// Blocking I/O traits, standard streams, and buffered readers/writers (`std/io`).
 
 package io
 

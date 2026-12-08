@@ -1,6 +1,6 @@
-//! The timer behind `time.sleep` and `task.timeout`: one background thread
-//! wakes every sleeping future when its deadline passes, so a sleep costs a
-//! list entry rather than an OS thread.
+// The timer behind `time.sleep` and `task.timeout`: one background thread
+// wakes every sleeping future when its deadline passes, so a sleep costs a
+// list entry rather than an OS thread.
 
 package time
 

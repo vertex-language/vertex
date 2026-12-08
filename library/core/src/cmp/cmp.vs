@@ -1,5 +1,4 @@
-//! Utilities for comparing and ordering values (`core/cmp`).
-
+/// Utilities for comparing and ordering values (`core/cmp`).
 package cmp
 
 import { Option } from "core/option"

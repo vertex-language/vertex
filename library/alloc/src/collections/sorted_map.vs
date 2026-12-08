@@ -1,4 +1,4 @@
-//! Ordered maps and sets (`collections`: `SortedMap` / `BTreeMap`, `SortedSet` / `BTreeSet`).
+// Ordered maps and sets (`collections`: `SortedMap` / `BTreeMap`, `SortedSet` / `BTreeSet`).
 
 package collections
 

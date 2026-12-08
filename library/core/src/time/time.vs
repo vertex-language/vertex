@@ -1,5 +1,4 @@
-//! Temporal quantification (`core/time`).
-
+/// Temporal quantification (`core/time`).
 package time
 
 import { Copy } from "core/marker"

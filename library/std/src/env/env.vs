@@ -1,5 +1,4 @@
-//! Inspection and manipulation of the process's environment (`std/env`).
-
+/// Inspection and manipulation of the process's environment (`std/env`).
 package env
 
 import { Option } from "core/option"

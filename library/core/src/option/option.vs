@@ -1,5 +1,4 @@
-//! Optional values (`core/option`).
-
+/// Optional values (`core/option`).
 package option
 
 import { Copy } from "core/marker"

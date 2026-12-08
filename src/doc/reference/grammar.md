@@ -5,7 +5,7 @@ The grammar of Vertex `.vs` files. It is [rust_grammar.md](rust_grammar.md), the
 | | |
 | --- | --- |
 | Base | The Rust Reference at [`a2ae66d7037c`](https://github.com/rust-lang/reference/tree/a2ae66d7037cbedac68746b9510b24cc34b96d69) (2026-11-04), the same commit as rust_grammar.md |
-| Productions | 340: 67 changed from Rust, 23 added, 35 removed |
+| Productions | 338: 68 changed from Rust, 23 added, 37 removed |
 | Rule | Anything not changed here is Rust's production, unchanged, and means what it means in Rust |
 | License | The Rust productions come from The Rust Reference, dual-licensed MIT and Apache-2.0, copyright The Rust Project Developers |
 
@@ -98,7 +98,7 @@ Under every block, **Changes from Rust** lists what was added, changed or remove
 | 6 | `public` / `package` | `Visibility` |
 | 7 | `.` for paths | `SimplePath`, `PathInExpression`, `TypePath` and the qualified paths; `::` removed from `PUNCTUATION` |
 | 8 | `implement`, flat receivers | `InherentImpl`, `TraitImpl`, `Receiver` |
-| 9 | `@` attributes | `OuterAttribute`; `InnerAttribute` removed |
+| 9 | `@` attributes | `OuterAttribute`, `COMMENT`; `InnerAttribute`, `INNER_LINE_DOC` and `INNER_BLOCK_DOC` removed |
 | 10 | No `;`, newline separation | `LINE_END`, `Terminator`, `Separation`, `Statements`, `StructFields`, `EnumVariants`, `MatchArms`, the item lists |
 | 11 | `camelCase` naming | Names are a lint, not grammar; Rust names inside built-in syntax use `camelCase` (`cfgAttr`, `clobberAbi`) |
 | 12 | Built-ins without `!` | `BuiltinExpression`, `VecExpression`, `AsmExpression`, `GlobalAsm`, `BUILTIN_NAMES`; all macro productions removed |
@@ -343,9 +343,7 @@ Rust: [comments.md](https://doc.rust-lang.org/reference/comments.html)
 ```
 @root COMMENT ->
       LINE_COMMENT
-    | INNER_LINE_DOC
     | OUTER_LINE_DOC
-    | INNER_BLOCK_DOC
     | OUTER_BLOCK_DOC
     | BLOCK_COMMENT
 
@@ -359,13 +357,7 @@ BLOCK_COMMENT ->
       ( BLOCK_COMMENT | BLOCK_CHAR )*
     `*/`
 
-INNER_LINE_DOC ->
-    `//!` ^ LINE_DOC_COMMENT_CONTENT (LF | EOF)
-
 LINE_DOC_COMMENT_CONTENT -> (!CR ~LF)*
-
-INNER_BLOCK_DOC ->
-    `/*!` ^ ( NESTED_BLOCK_DOC_COMMENT | DOC_BLOCK_CHAR )* `*/`
 
 OUTER_LINE_DOC ->
     `///` ^ LINE_DOC_COMMENT_CONTENT (LF | EOF)
@@ -384,6 +376,11 @@ DOC_BLOCK_CHAR -> (!(`*/` | CR) CHAR)
 NESTED_BLOCK_DOC_COMMENT ->
     `/*` ( NESTED_BLOCK_DOC_COMMENT | DOC_BLOCK_CHAR )* `*/`
 ```
+
+**Changes from Rust:**
+
+- Removed `INNER_LINE_DOC` and `INNER_BLOCK_DOC` (exception 9): No inner doc comments. A `///` comment above the `package` declaration documents the package, like any other attribute on it. `//!` and `/*!` are still recognized, so the compiler can reject them with that advice.
+- Changed `COMMENT` (exception 9): No inner doc comments.
 
 ### Whitespace
 
@@ -805,7 +802,7 @@ ItemList -> Terminator* Item ( Separation Item )* Terminator*
 
 - Removed `Crate` (exception 1): Replaced by `SourceFile`: a file belongs to its folder's package.
 - Added `SourceFile` (exception 1): A source file: an optional package declaration, imports, then items.
-- Added `PackageDeclaration` (exceptions 1, 9): Go's package clause. Attributes on it apply to the whole package (Rust's inner attributes `#![…]`).
+- Added `PackageDeclaration` (exceptions 1, 9): Go's package clause. Attributes on it apply to the whole package (Rust's inner attributes `#![…]`), and a `///` comment above it is the package's documentation (Rust's `//!`).
 - Added `ImportDeclaration` (exception 1): Go's `import "fs"` shorthand (binding the last path segment as a package), or TypeScript's `import … from "…"` for named items, an aliased package, or both.
 - Added `ImportClause` (exception 1): A package binding (`import geo from "./geometry"`), named bindings (`import { HashMap } from "collections"`), or both (`import http, { Error as HttpError } from "http"`).
 - Added `NamedImports` (exception 1): `{ A, B as C }`.
@@ -2673,6 +2670,8 @@ Every Rust production with no counterpart here.
 | `DeriveMacroAttributes` | Procedural macros | No user macros (exception 12). |
 | `DeriveMacroName` | Procedural macros | No user macros (exception 12). |
 | `ExternCrate` | Extern crates | Packages are imported by path; there is no `extern crate` (exception 1). |
+| `INNER_BLOCK_DOC` | Comments | No inner doc comments. `///` above `package` documents the package. |
+| `INNER_LINE_DOC` | Comments | No inner doc comments. `///` above `package` documents the package. |
 | `InnerAttribute` | Attributes | No inner attributes. Attributes on the `package` declaration apply to the whole package. |
 | `LIFETIME_OR_LABEL` | Tokens | Lifetimes and loop labels have no `'` (exception 13). |
 | `LIFETIME_TOKEN` | Tokens | Lifetimes and loop labels have no `'` (exception 13). |
@@ -2840,8 +2839,6 @@ Every Rust production with no counterpart here.
 - `InfiniteLoopExpression`: [Loop expressions](#loop-expressions)
 - `InherentImpl`: [Implementations](#implementations)
 - `InlineAttribute`: [Code generation](#code-generation)
-- `INNER_BLOCK_DOC`: [Comments](#comments)
-- `INNER_LINE_DOC`: [Comments](#comments)
 - `INTEGER_LITERAL`: [Tokens](#tokens)
 - `Item`: [Items](#items)
 - `ItemList`: [Source files and packages](#source-files-and-packages)

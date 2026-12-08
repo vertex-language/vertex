@@ -1,5 +1,4 @@
-//! Utilities for the `string` primitive type (`core/str`), Rust's `str`.
-
+/// Utilities for the `string` primitive type (`core/str`), Rust's `str`.
 package str
 
 import { Option } from "core/option"

@@ -1,4 +1,4 @@
-//! Iterator adapters (`core/iter`).
+// Iterator adapters (`core/iter`).
 
 package iter
 

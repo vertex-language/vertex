@@ -1,10 +1,9 @@
-//! The core prelude (`core/prelude`).
-//!
-//! Every file can use these names without an import, as Rust's prelude
-//! (`core::prelude::rust_2024`). The names this package imports are the
-//! prelude: the compiler looks a name up here after the file's own items
-//! and imports, and before the built-in types.
-
+/// The core prelude (`core/prelude`).
+///
+/// Every file can use these names without an import, as Rust's prelude
+/// (`core::prelude::rust_2024`). The names this package imports are the
+/// prelude: the compiler looks a name up here after the file's own items
+/// and imports, and before the built-in types.
 package prelude
 
 // Marker and operator traits.

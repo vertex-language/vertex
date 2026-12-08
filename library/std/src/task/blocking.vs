@@ -1,6 +1,6 @@
-//! The pool behind `task.spawnBlocking`: OS threads for blocking work, kept
-//! off the async workers. Like tokio's, it grows on demand up to 512 threads,
-//! and a thread with nothing to do for 10 seconds exits.
+// The pool behind `task.spawnBlocking`: OS threads for blocking work, kept
+// off the async workers. Like tokio's, it grows on demand up to 512 threads,
+// and a thread with nothing to do for 10 seconds exits.
 
 package task
 

@@ -1,10 +1,9 @@
-//! Panic support for `core` (`core/panicking`, Rust's `core::panicking`).
-//!
-//! Every panic ends in `panicFmt`, which hands the message and the caller's
-//! location to the program's `@panicHandler` (std's, unless a `@noStd`
-//! program brings its own). The entry points are `@trackCaller`, so the
-//! location is the user's code, not these functions.
-
+/// Panic support for `core` (`core/panicking`, Rust's `core::panicking`).
+///
+/// Every panic ends in `panicFmt`, which hands the message and the caller's
+/// location to the program's `@panicHandler` (std's, unless a `@noStd`
+/// program brings its own). The entry points are `@trackCaller`, so the
+/// location is the user's code, not these functions.
 package panicking
 
 import { FormatArguments, Debug } from "core/fmt"

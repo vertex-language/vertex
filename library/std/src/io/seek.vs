@@ -1,5 +1,5 @@
-//! Moving a stream's position: `SeekFrom`, the async `Seek` and the
-//! blocking `BlockingSeek` (Rust's `Seek`, tokio's `AsyncSeek`).
+// Moving a stream's position: `SeekFrom`, the async `Seek` and the
+// blocking `BlockingSeek` (Rust's `Seek`, tokio's `AsyncSeek`).
 
 package io
 

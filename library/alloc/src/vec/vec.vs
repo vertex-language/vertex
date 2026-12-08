@@ -1,5 +1,4 @@
-//! A contiguous growable array type (`alloc/vec`, Rust's `alloc::vec`).
-
+/// A contiguous growable array type (`alloc/vec`, Rust's `alloc::vec`).
 package vec
 
 import { RawVec } from "alloc/raw_vec"

@@ -1,4 +1,4 @@
-//! UDP sockets (Rust's `UdpSocket`).
+// UDP sockets (Rust's `UdpSocket`).
 
 package net
 

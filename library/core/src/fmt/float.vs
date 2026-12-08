@@ -1,12 +1,12 @@
-//! `Display`, `Debug`, `LowerExp` and `UpperExp` for `float32` and
-//! `float64` (Rust's `fmt/float.rs`).
-//!
-//! Without a precision, a float prints the fewest digits that read back as
-//! the same value, as Rust's do: the digits are found by trying 1, 2, …
-//! significant digits and checking each against the value. Rust finds them
-//! exactly (Grisu with a Dragon4 fallback); scaling by powers of ten here
-//! is exact up to 10^22, so very large or small exponents can differ from
-//! Rust in the last digit.
+// `Display`, `Debug`, `LowerExp` and `UpperExp` for `float32` and
+// `float64` (Rust's `fmt/float.rs`).
+//
+// Without a precision, a float prints the fewest digits that read back as
+// the same value, as Rust's do: the digits are found by trying 1, 2, …
+// significant digits and checking each against the value. Rust finds them
+// exactly (Grisu with a Dragon4 fallback); scaling by powers of ten here
+// is exact up to 10^22, so very large or small exponents can differ from
+// Rust in the last digit.
 
 package fmt
 

@@ -1,5 +1,4 @@
-//! Manually manage memory through raw pointers (`core/ptr`).
-
+/// Manually manage memory through raw pointers (`core/ptr`).
 package ptr
 
 import { Copy } from "core/marker"

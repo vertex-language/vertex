@@ -1,6 +1,6 @@
-//! The async forms of `send` and `recv`: the plain names, as
-//! `proposed_std.md` section 2.2 sets out. Each waits by storing its task's
-//! waker in the channel instead of blocking the thread.
+// The async forms of `send` and `recv`: the plain names, as
+// `proposed_std.md` section 2.2 sets out. Each waits by storing its task's
+// waker in the channel instead of blocking the thread.
 
 package channel
 

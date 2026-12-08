@@ -1,4 +1,4 @@
-//! Callable traits (`core/ops`).
+// Callable traits (`core/ops`).
 
 package ops
 

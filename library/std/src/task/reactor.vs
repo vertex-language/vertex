@@ -1,11 +1,11 @@
-//! The I/O reactor behind async sockets: idle executor workers drive kqueue
-//! (macOS) or epoll (Linux, Android) directly under a single driver token,
-//! waking ready tasks onto their own local queues with zero `io-driver` thread
-//! hop, zero global fd-table lock, and zero per-wait heap allocations.
-//!
-//! `Readiness` is the public face (tokio's `AsyncFd`): register a
-//! non-blocking descriptor, then run an operation through `io` or `pollIo`,
-//! which retry it whenever the reactor says it may no longer block.
+// The I/O reactor behind async sockets: idle executor workers drive kqueue
+// (macOS) or epoll (Linux, Android) directly under a single driver token,
+// waking ready tasks onto their own local queues with zero `io-driver` thread
+// hop, zero global fd-table lock, and zero per-wait heap allocations.
+//
+// `Readiness` is the public face (tokio's `AsyncFd`): register a
+// non-blocking descriptor, then run an operation through `io` or `pollIo`,
+// which retry it whenever the reactor says it may no longer block.
 
 package task
 

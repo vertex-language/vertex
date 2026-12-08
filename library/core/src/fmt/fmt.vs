@@ -1,10 +1,9 @@
-//! Utilities for formatting and printing strings (`core/fmt`).
-//!
-//! As in Rust's `core::fmt`: `println("{} {:?}", a, b)` builds
-//! `FormatArguments` (the format string's pieces, and each argument with
-//! the function that formats it), and `write` runs them against a `Write`
-//! through a `Formatter`, which carries the placeholder's options.
-
+/// Utilities for formatting and printing strings (`core/fmt`).
+///
+/// As in Rust's `core::fmt`: `println("{} {:?}", a, b)` builds
+/// `FormatArguments` (the format string's pieces, and each argument with
+/// the function that formats it), and `write` runs them against a `Write`
+/// through a `Formatter`, which carries the placeholder's options.
 package fmt
 
 import { Copy, PhantomData } from "core/marker"

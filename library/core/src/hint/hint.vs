@@ -1,5 +1,4 @@
-//! Hints to the compiler that affect how code should be emitted or optimized (`core/hint`).
-
+/// Hints to the compiler that affect how code should be emitted or optimized (`core/hint`).
 package hint
 
 import { blackBox as intrinsicBlackBox, spinLoop as intrinsicSpinLoop, unreachableHint } from "core/intrinsics"

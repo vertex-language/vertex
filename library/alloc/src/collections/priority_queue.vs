@@ -1,4 +1,4 @@
-//! A priority queue implemented with a binary max-heap (`collections`).
+// A priority queue implemented with a binary max-heap (`collections`).
 
 package collections
 

@@ -1,8 +1,7 @@
-//! Compiler intrinsics (`core/intrinsics`).
-//!
-//! Functions marked `@intrinsic("...")` are lowered directly by the MIR
-//! interpreter and the Obsidian codegen backend.
-
+/// Compiler intrinsics (`core/intrinsics`).
+///
+/// Functions marked `@intrinsic("...")` are lowered directly by the MIR
+/// interpreter and the Obsidian codegen backend.
 package intrinsics
 
 // Layout and type queries.

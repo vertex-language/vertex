@@ -1,5 +1,4 @@
-//! Primitive traits and types representing basic properties of types (`core/marker`).
-
+/// Primitive traits and types representing basic properties of types (`core/marker`).
 package marker
 
 /// Types whose values can be duplicated simply by copying bits.

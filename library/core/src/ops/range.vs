@@ -1,4 +1,4 @@
-//! Range types (`core/ops`).
+// Range types (`core/ops`).
 
 package ops
 

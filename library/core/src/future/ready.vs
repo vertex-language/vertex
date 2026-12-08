@@ -1,4 +1,4 @@
-//! Immediately-ready future (`core/future`).
+// Immediately-ready future (`core/future`).
 
 package future
 

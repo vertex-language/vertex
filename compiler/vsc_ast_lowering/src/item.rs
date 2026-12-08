@@ -26,12 +26,12 @@ pub(crate) fn lower_crate(lcx: &mut LoweringContext<'_>, krate: &ast::Crate) {
     });
 }
 
-/// The attributes of a package: its files' `package` declarations' and
-/// their `//!` comments (Rust's inner attributes).
+/// The attributes of a package: those on its files' `package` declarations,
+/// including the `///` package doc (Vertex's stand-in for Rust's inner
+/// attributes and `//!`).
 fn package_attrs(pkg: &ast::Package) -> Vec<ast::Attribute> {
     let mut attrs = Vec::new();
     for f in &pkg.files {
-        attrs.extend(f.inner_attrs.iter().cloned());
         if let Some(decl) = &f.package {
             attrs.extend(decl.attrs.iter().cloned());
         }

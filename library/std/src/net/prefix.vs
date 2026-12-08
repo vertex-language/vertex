@@ -1,5 +1,5 @@
-//! IP prefixes such as `10.0.0.0/8` (Go's `netip.Prefix`, the `ipnet`
-//! crate's `IpNet`).
+// IP prefixes such as `10.0.0.0/8` (Go's `netip.Prefix`, the `ipnet`
+// crate's `IpNet`).
 
 package net
 

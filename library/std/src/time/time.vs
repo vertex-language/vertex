@@ -1,8 +1,7 @@
-//! Monotonic clocks, wall-clock timestamps, and blocking sleep (`std/time`).
-//!
-//! `Duration` lives in `core/time` and is automatically merged into bare
-//! `"time"` imports.
-
+/// Monotonic clocks, wall-clock timestamps, and blocking sleep (`std/time`).
+///
+/// `Duration` lives in `core/time` and is automatically merged into bare
+/// `"time"` imports.
 package time
 
 import { Option } from "core/option"

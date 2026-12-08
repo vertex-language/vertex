@@ -1,4 +1,4 @@
-//! Composable external iteration traits (`core/iter`).
+// Composable external iteration traits (`core/iter`).
 
 package iter
 

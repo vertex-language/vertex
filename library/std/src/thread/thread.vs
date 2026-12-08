@@ -1,5 +1,4 @@
-//! Native OS threads (`std/thread`).
-
+/// Native OS threads (`std/thread`).
 package thread
 
 import { Option } from "core/option"

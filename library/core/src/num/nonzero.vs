@@ -1,4 +1,4 @@
-//! Non-zero integer wrapper types (`core/num`).
+// Non-zero integer wrapper types (`core/num`).
 
 package num
 

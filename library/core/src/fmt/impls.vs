@@ -1,5 +1,5 @@
-//! `Display` and `Debug` for the built-in types, references, slices,
-//! `Option`, `Result` and tuples up to 12 (Rust's `fmt/mod.rs` impls).
+// `Display` and `Debug` for the built-in types, references, slices,
+// `Option`, `Result` and tuples up to 12 (Rust's `fmt/mod.rs` impls).
 
 package fmt
 

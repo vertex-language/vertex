@@ -1,5 +1,4 @@
-//! Utilities for the array primitive type `[T; N]` (`core/array`).
-
+/// Utilities for the array primitive type `[T; N]` (`core/array`).
 package array
 
 import { sliceLen } from "core/intrinsics"

@@ -1,5 +1,4 @@
-//! The `Clone` trait for types that cannot be implicitly copied (`core/clone`).
-
+/// The `Clone` trait for types that cannot be implicitly copied (`core/clone`).
 package clone
 
 /// A common trait that allows explicit creation of a duplicate value.

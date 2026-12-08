@@ -1,4 +1,4 @@
-//! A hash set implemented over `HashMap<T, ()>` (`collections`).
+// A hash set implemented over `HashMap<T, ()>` (`collections`).
 
 package collections
 

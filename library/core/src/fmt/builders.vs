@@ -1,5 +1,5 @@
-//! Helpers for `Debug` impls (Rust's `fmt::builders`): `debugStruct`,
-//! `debugTuple` and `debugList`, with `{:#?}` printing one entry per line.
+// Helpers for `Debug` impls (Rust's `fmt::builders`): `debugStruct`,
+// `debugTuple` and `debugList`, with `{:#?}` printing one entry per line.
 
 package fmt
 

@@ -1,5 +1,4 @@
-//! String formatting (`alloc/fmt`, Rust's `alloc::fmt`).
-
+/// String formatting (`alloc/fmt`, Rust's `alloc::fmt`).
 package fmt
 
 import { FormatArguments, write as fmtWrite } from "core/fmt"

@@ -1,5 +1,5 @@
-//! In-memory streams: `pipe` (one way) and `duplex` (both ways), tokio's
-//! `simplex` and `duplex`, plus `copyBidirectional`.
+// In-memory streams: `pipe` (one way) and `duplex` (both ways), tokio's
+// `simplex` and `duplex`, plus `copyBidirectional`.
 
 package io
 
