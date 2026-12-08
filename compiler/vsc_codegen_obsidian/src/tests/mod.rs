@@ -3052,6 +3052,195 @@ async func main() -> Result<(), IoError> {
 }
 
 #[test]
+fn std_net_split_listener_incoming_and_connect_timeout() {
+    let src = r#"package main
+
+import { TcpListener, TcpStream, Listener } from "net"
+import { Reader, Writer, ErrorKind, Error as IoError } from "io"
+import { ByteBuffer } from "bytes"
+import { AsyncIterator } from "async_iter"
+import { pollFn } from "future"
+import { Pin } from "pin"
+import { Context, Poll } from "task"
+import { Duration } from "time"
+import { fromUtf8 } from "str"
+import "task"
+
+// Generic over `net.Listener`: works for TcpListener, &L, Box<L>, Arc<L>.
+async func acceptAndReply<L: Listener>(listener: &L, reply: &string) -> Result<bool, IoError> {
+    let _local = format("{}", listener.localAddress()?)
+    var (stream, peer) = listener.accept().await?
+    let peerText = format("{peer}")
+    var buf = ByteBuffer.new()
+    let n = stream.readBuf(&mut buf).await?
+    stream.writeAll(reply.asBytes()).await?
+    stream.writeAll(&buf[..n]).await?
+    stream.close().await?
+    Ok(!peerText.isEmpty())
+}
+
+async func nextViaAsyncIter<I: AsyncIterator + Unpin>(iter: &mut I) -> Option<I.Item> {
+    pollFn(func(cx: &mut Context) -> Poll<Option<I.Item>> {
+        I.pollNext(Pin.new(&mut *iter), cx)
+    }).await
+}
+
+async func main() -> Result<(), IoError> {
+    // 1. Generic Listener trait through `&TcpListener` and `Arc<TcpListener>`.
+    let listener = Arc.new(TcpListener.bind("127.0.0.1:0").await?)
+    let addr = listener.localAddress()?
+    let l1 = listener.clone()
+    let srv1 = task.spawn(async { acceptAndReply(&l1, "echo:").await.unwrap() })
+
+    // 2. Borrowed `split()`: concurrent read and write in the same task,
+    // and dropping WriteHalf does not shut down the stream.
+    var c1 = TcpStream.connectTimeout(addr, Duration.fromSecs(2)).await?
+    {
+        var (r, w) = c1.split()
+        let (sent, got) = task.join(
+            async {
+                w.writeAll("hi-split".asBytes()).await.unwrap()
+                w.close().await.unwrap()
+            },
+            async {
+                var out = String.new()
+                r.readText(&mut out).await.unwrap()
+                out
+            },
+        ).await
+        let _ = sent
+        println("split: {got} peer={}", srv1.await)
+    }
+
+    // Borrowed WriteHalf drop didn't close write on a fresh connection.
+    let l2 = listener.clone()
+    let srv2 = task.spawn(async {
+        var (s, _) = l2.accept().await.unwrap()
+        var out = String.new()
+        s.readText(&mut out).await.unwrap()
+        out
+    })
+    var c2 = TcpStream.connect(addr).await?
+    {
+        var (_r, w) = c2.split()
+        w.writeAll("part1+".asBytes()).await?
+    }
+    c2.writeAll("part2".asBytes()).await?
+    c2.close().await?
+    println("after borrowed drop: {}", srv2.await)
+
+    // 3. Owned `intoSplit()`: halves move to separate tasks, and dropping
+    // OwnedWriteHalf shuts down writing so the peer sees EOF.
+    let l3 = listener.clone()
+    let srv3 = task.spawn(async {
+        var (s, _) = l3.accept().await.unwrap()
+        var msg = String.new()
+        s.readText(&mut msg).await.unwrap()
+        s.writeAll("got:".asBytes()).await.unwrap()
+        s.writeAll(msg.asBytes()).await.unwrap()
+        s.close().await.unwrap()
+    })
+    let c3 = TcpStream.connect(addr).await?
+    var (r3, w3) = c3.intoSplit()
+    let writerTask = task.spawn(async {
+        w3.writeAll("owned".asBytes()).await.unwrap()
+        // drop w3 -> shuts down write half automatically
+    })
+    let readerTask = task.spawn(async {
+        var buf = ByteBuffer.new()
+        while r3.readBuf(&mut buf).await.unwrap() > 0 {}
+        String.from(fromUtf8(&buf).unwrap())
+    })
+    writerTask.await
+    println("intoSplit: {}", readerTask.await)
+    srv3.await
+
+    // 4. `reunite` on matching and mismatched halves.
+    let l4 = listener.clone()
+    let srv4 = task.spawn(async {
+        var (s1, _) = l4.accept().await.unwrap()
+        var (s2, _) = l4.accept().await.unwrap()
+        var m1 = String.new()
+        var m2 = String.new()
+        s1.readText(&mut m1).await.unwrap()
+        s2.readText(&mut m2).await.unwrap()
+        (m1, m2)
+    })
+    let a = TcpStream.connect(addr).await?
+    let b = TcpStream.connect(addr).await?
+    let (ra, wa) = a.intoSplit()
+    let (rb, wb) = b.intoSplit()
+    let err = ra.reunite(wb).unwrapErr()
+    println("mismatch: {err}")
+    var aBack = err.read.reunite(wa).unwrap()
+    var bBack = err.write.reunite(rb).unwrap()
+    aBack.writeAll("A".asBytes()).await?
+    aBack.close().await?
+    bBack.writeAll("B".asBytes()).await?
+    bBack.close().await?
+    let (m1, m2) = srv4.await
+    println("reunited: {m1} {m2}")
+
+    // 5. Async `incoming()` via both `.next().await` and `AsyncIterator`.
+    let l5 = TcpListener.bind("127.0.0.1:0").await?
+    let addr2 = l5.localAddress()?
+    let clients = task.spawn(async {
+        for tag in ["one", "two", "three"].iter() {
+            var s = TcpStream.connect(addr2).await.unwrap()
+            s.writeAll(tag.asBytes()).await.unwrap()
+            s.close().await.unwrap()
+        }
+    })
+    var inc = l5.incoming()
+    var seen: Vec<String> = Vec.new()
+    var i: uint = 0
+    while i < 2 {
+        var s = inc.next().await.unwrap()?
+        var t = String.new()
+        s.readText(&mut t).await?
+        seen.push(t)
+        i += 1
+    }
+    var s3 = nextViaAsyncIter(&mut inc).await.unwrap()?
+    var t3 = String.new()
+    s3.readText(&mut t3).await?
+    seen.push(t3)
+    clients.await
+    println("incoming: {:?}", seen)
+
+    // 6. `connectTimeout` edge cases: zero duration and refused.
+    println("zero: {:?}", TcpStream.connectTimeout(addr, Duration.zero()).await.unwrapErr().kind())
+    let dead = TcpListener.bind("127.0.0.1:0").await?
+    let deadAddr = dead.localAddress()?
+    drop(dead)
+    println("refused: {:?}", TcpStream.connectTimeout(deadAddr, Duration.fromSecs(2)).await.unwrapErr().kind())
+
+    // 7. `Arc.tryUnwrap`.
+    let x = Arc.new(42 as int32)
+    let y = x.clone()
+    let x = Arc.tryUnwrap(x).unwrapErr()
+    drop(y)
+    println("unwrap: {}", Arc.tryUnwrap(x).unwrap())
+    Ok(())
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_net_split_listener_incoming_and_connect_timeout");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(
+        stdout,
+        "split: echo:hi-split peer=true\n\
+         after borrowed drop: part1+part2\n\
+         intoSplit: got:owned\n\
+         mismatch: tried to reunite halves that are not from the same socket\n\
+         reunited: A B\n\
+         incoming: [\"one\", \"two\", \"three\"]\n\
+         zero: InvalidInput\n\
+         refused: ConnectionRefused\n\
+         unwrap: 42\n"
+    );
+}
+
+#[test]
 fn closures_through_fnmut_variant_methods_and_duration_debug() {
     let src = r#"package main
 

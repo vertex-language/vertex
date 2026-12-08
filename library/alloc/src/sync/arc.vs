@@ -3,6 +3,7 @@
 package sync
 
 import { Send, Sync, PhantomData } from "core/marker"
+import { Result } from "core/result"
 import { Clone } from "core/clone"
 import { Default } from "core/default"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering as CmpOrdering } from "core/cmp"
@@ -48,6 +49,18 @@ implement<T> Arc<T> {
     /// Returns `true` if the two `Arc`s point to the same allocation.
     public func ptrEq(a: &Arc<T>, b: &Arc<T>) -> bool {
         (a.ptr as uint) == (b.ptr as uint)
+    }
+
+    /// Returns the inner value if this `Arc` is the sole strong reference;
+    /// otherwise returns the `Arc` back in `Err`.
+    public func tryUnwrap(this: Arc<T>) -> Result<T, Arc<T>> {
+        if unsafe { (*this.ptr).strong.compareExchange(1, 0, Ordering.Acquire, Ordering.Relaxed) }.isErr() {
+            return Result.Err(this)
+        }
+        let ptr = this.ptr
+        forget(this)
+        let inner = Box.intoInner(unsafe { Box.fromRaw(ptr) })
+        Result.Ok(inner.data)
     }
 
     /// Returns a raw pointer to the inner value without consuming the `Arc`.

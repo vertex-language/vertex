@@ -8,7 +8,11 @@ import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { PartialEq, Eq } from "core/cmp"
 import { Iterator } from "core/iter"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { AsyncIterator } from "core/async_iter"
+import { Drop } from "core/ops"
+import { drop } from "core/mem"
+import { Error as CoreError } from "core/error"
+import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
 import { Duration } from "core/time"
 import { Error, ErrorKind, Result, BlockingReader, BlockingWriter, Reader, Writer, Slice, READ_CHUNK } from "std/io"
 import { ByteBuffer } from "std/bytes"
@@ -17,7 +21,8 @@ import { Future } from "core/future"
 import { Poll, Context } from "core/task"
 import { Unpin } from "core/marker"
 import { Vec } from "alloc/vec"
-import { Interest } from "std/task"
+import { Arc } from "alloc/sync"
+import { Interest, timeout as taskTimeout } from "std/task"
 import { Sleep, sleep } from "std/time"
 
 /// Which halves of a connection `shutdown` closes.
@@ -122,6 +127,19 @@ implement TcpStream {
     public async func connect<A: ToSocketAddresses>(to: A) -> Result<TcpStream> {
         let addrs = resolve(to).await?
         ConnectRace.new(addrs).await
+    }
+
+    /// Connects to an address `to` stands for, failing with `TimedOut` if it
+    /// hasn't connected within `timeout`. A zero duration is an `InvalidInput`
+    /// error.
+    public async func connectTimeout<A: ToSocketAddresses>(to: A, timeout: Duration) -> Result<TcpStream> {
+        if timeout.isZero() {
+            return CoreResult.Err(Error.fromStatic(ErrorKind.InvalidInput, "cannot set a 0 duration timeout"))
+        }
+        match taskTimeout(timeout, TcpStream.connect(to)).await {
+            CoreResult.Ok(r) => r
+            CoreResult.Err(_) => CoreResult.Err(Error.fromKind(ErrorKind.TimedOut))
+        }
     }
 
     /// Reads some bytes, waiting until there are some; 0 means the peer
@@ -261,6 +279,24 @@ implement TcpStream {
     /// A second handle to the same connection.
     public func tryClone(&self) -> Result<TcpStream> { CoreResult.Ok(TcpStream { socket: self.socket.tryClone()? }) }
 
+    /// Splits the stream into borrowed reading and writing halves that can be
+    /// used concurrently in the same task (tokio's `split`). Dropping the
+    /// write half does not shut down the connection.
+    public func split<a>(&a mut self) -> (ReadHalf<a>, WriteHalf<a>) {
+        (ReadHalf { stream: self }, WriteHalf { stream: self })
+    }
+
+    /// Splits the stream into owned reading and writing halves that can move
+    /// to different tasks (tokio's `into_split`). Dropping the write half
+    /// shuts down writing unless it is reunited or forgotten.
+    public func intoSplit(self) -> (OwnedReadHalf, OwnedWriteHalf) {
+        let shared = Arc.new(self)
+        (
+            OwnedReadHalf { stream: shared.clone() },
+            OwnedWriteHalf { stream: shared, shutdownOnDrop: true },
+        )
+    }
+
     /// The file descriptor, still owned by the stream.
     public func asRawFd(&self) -> c_int { self.socket.fd() }
 }
@@ -338,6 +374,172 @@ implement Debug for TcpStream {
     func fmt(&self, f: &mut Formatter) -> FmtResult { debugSocket("TcpStream", &self.socket, true, f) }
 }
 
+/// The borrowed reading half from `TcpStream.split`.
+public struct ReadHalf<a> {
+    stream: &a TcpStream
+}
+
+/// The borrowed writing half from `TcpStream.split`.
+public struct WriteHalf<a> {
+    stream: &a TcpStream
+}
+
+implement<a> ReadHalf<a> {
+    /// Reads without taking the bytes out of the receive queue.
+    public async func peek(&self, buf: &mut [uint8]) -> Result<uint> { self.stream.peek(buf).await }
+    public func localAddress(&self) -> Result<SocketAddress> { self.stream.localAddress() }
+    public func remoteAddress(&self) -> Result<SocketAddress> { self.stream.remoteAddress() }
+}
+
+implement<a> WriteHalf<a> {
+    public func localAddress(&self) -> Result<SocketAddress> { self.stream.localAddress() }
+    public func remoteAddress(&self) -> Result<SocketAddress> { self.stream.remoteAddress() }
+}
+
+implement<a> Reader for ReadHalf<a> {
+    async func read(&mut self, buf: &mut [uint8]) -> Result<uint> { self.stream.socket.recvAsync(buf, 0).await }
+
+    async func readBuf(&mut self, buf: &mut ByteBuffer) -> Result<uint> {
+        if buf.spareCapacity() == 0 {
+            buf.reserve(READ_CHUNK)
+        }
+        let n = self.stream.socket.recvAsync(unsafe { buf.spareCapacityMut() }, 0).await?
+        unsafe { buf.advanceMut(n) }
+        CoreResult.Ok(n)
+    }
+}
+
+implement<a> Writer for WriteHalf<a> {
+    async func write(&mut self, buf: &[uint8]) -> Result<uint> { self.stream.socket.sendAsync(buf).await }
+    async func writeVectored(&mut self, bufs: &[Slice]) -> Result<uint> { self.stream.socket.writevAsync(bufs).await }
+    async func flush(&mut self) -> Result<()> { CoreResult.Ok(()) }
+    async func close(&mut self) -> Result<()> { self.stream.socket.shutdown(shutdownHow(Shutdown.Write)) }
+}
+
+implement<a> Debug for ReadHalf<a> {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { debugSocket("ReadHalf", &self.stream.socket, true, f) }
+}
+
+implement<a> Debug for WriteHalf<a> {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { debugSocket("WriteHalf", &self.stream.socket, true, f) }
+}
+
+/// Returned by `reunite` when the two halves did not come from the same
+/// `TcpStream`. Both halves are returned inside the error so neither is lost.
+public struct ReuniteError {
+    public read: OwnedReadHalf
+    public write: OwnedWriteHalf
+}
+
+implement Display for ReuniteError {
+    func fmt(&self, f: &mut Formatter) -> FmtResult {
+        f.writeStr("tried to reunite halves that are not from the same socket")
+    }
+}
+
+implement Debug for ReuniteError {
+    func fmt(&self, f: &mut Formatter) -> FmtResult {
+        f.debugStruct("ReuniteError")
+            .field("read", &self.read)
+            .field("write", &self.write)
+            .finish()
+    }
+}
+
+implement CoreError for ReuniteError {}
+
+/// The owned reading half from `TcpStream.intoSplit`.
+public struct OwnedReadHalf {
+    stream: Arc<TcpStream>
+}
+
+/// The owned writing half from `TcpStream.intoSplit`. Dropping it shuts down
+/// writing (`Shutdown.Write`) unless it is reunited or `forget`ten.
+public struct OwnedWriteHalf {
+    stream: Arc<TcpStream>
+    shutdownOnDrop: bool
+}
+
+func reuniteHalves(read: OwnedReadHalf, var write: OwnedWriteHalf) -> CoreResult<TcpStream, ReuniteError> {
+    if !Arc.ptrEq(&read.stream, &write.stream) {
+        return CoreResult.Err(ReuniteError { read, write })
+    }
+    write.shutdownOnDrop = false
+    drop(write)
+    match Arc.tryUnwrap(read.stream) {
+        CoreResult.Ok(s) => CoreResult.Ok(s)
+        CoreResult.Err(_) => panic("TcpStream split halves still referenced")
+    }
+}
+
+implement OwnedReadHalf {
+    /// Reads without taking the bytes out of the receive queue.
+    public async func peek(&self, buf: &mut [uint8]) -> Result<uint> { self.stream.peek(buf).await }
+    public func localAddress(&self) -> Result<SocketAddress> { self.stream.localAddress() }
+    public func remoteAddress(&self) -> Result<SocketAddress> { self.stream.remoteAddress() }
+
+    /// Puts the two halves back into the original `TcpStream`. Fails with
+    /// `ReuniteError` if they came from different streams.
+    public func reunite(self, write: OwnedWriteHalf) -> CoreResult<TcpStream, ReuniteError> {
+        reuniteHalves(self, write)
+    }
+}
+
+implement OwnedWriteHalf {
+    public func localAddress(&self) -> Result<SocketAddress> { self.stream.localAddress() }
+    public func remoteAddress(&self) -> Result<SocketAddress> { self.stream.remoteAddress() }
+
+    /// Drops this half without shutting down writing on the socket.
+    public func forget(var self) {
+        self.shutdownOnDrop = false
+    }
+
+    /// Puts the two halves back into the original `TcpStream`. Fails with
+    /// `ReuniteError` if they came from different streams.
+    public func reunite(self, read: OwnedReadHalf) -> CoreResult<TcpStream, ReuniteError> {
+        reuniteHalves(read, self)
+    }
+}
+
+implement Drop for OwnedWriteHalf {
+    func drop(&mut self) {
+        if self.shutdownOnDrop {
+            let _ = self.stream.shutdown(Shutdown.Write)
+        }
+    }
+}
+
+implement Reader for OwnedReadHalf {
+    async func read(&mut self, buf: &mut [uint8]) -> Result<uint> { self.stream.socket.recvAsync(buf, 0).await }
+
+    async func readBuf(&mut self, buf: &mut ByteBuffer) -> Result<uint> {
+        if buf.spareCapacity() == 0 {
+            buf.reserve(READ_CHUNK)
+        }
+        let n = self.stream.socket.recvAsync(unsafe { buf.spareCapacityMut() }, 0).await?
+        unsafe { buf.advanceMut(n) }
+        CoreResult.Ok(n)
+    }
+}
+
+implement Writer for OwnedWriteHalf {
+    async func write(&mut self, buf: &[uint8]) -> Result<uint> { self.stream.socket.sendAsync(buf).await }
+    async func writeVectored(&mut self, bufs: &[Slice]) -> Result<uint> { self.stream.socket.writevAsync(bufs).await }
+    async func flush(&mut self) -> Result<()> { CoreResult.Ok(()) }
+    async func close(&mut self) -> Result<()> {
+        self.shutdownOnDrop = false
+        self.stream.socket.shutdown(shutdownHow(Shutdown.Write))
+    }
+}
+
+implement Debug for OwnedReadHalf {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { debugSocket("OwnedReadHalf", &self.stream.socket, true, f) }
+}
+
+implement Debug for OwnedWriteHalf {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { debugSocket("OwnedWriteHalf", &self.stream.socket, true, f) }
+}
+
 /// A TCP socket that accepts connections.
 ///
 /// ```
@@ -401,6 +603,23 @@ implement TcpListener {
         CoreResult.Ok((TcpStream { socket }, addr))
     }
 
+    /// Polls for an incoming connection, registering `cx`'s waker if none is
+    /// waiting yet.
+    public func pollAccept(&self, cx: &mut Context) -> Poll<Result<(TcpStream, SocketAddress)>> {
+        let s = &self.socket
+        match s.readiness() {
+            CoreResult.Ok(r) => match r.pollIo(Interest.Read, cx, func() -> Result<(Socket, SocketAddress)> { s.tryAccept() }) {
+                Poll.Ready(CoreResult.Ok((socket, addr))) => Poll.Ready(CoreResult.Ok((TcpStream { socket }, addr)))
+                Poll.Ready(CoreResult.Err(e)) => Poll.Ready(CoreResult.Err(e))
+                Poll.Pending => Poll.Pending
+            }
+            CoreResult.Err(e) => Poll.Ready(CoreResult.Err(e))
+        }
+    }
+
+    /// An async stream of accepted connections (`AsyncIterator` plus `next().await`).
+    public func incoming<a>(&a self) -> Incoming<a> { Incoming { listener: self } }
+
     /// Accepted connections, forever (Rust's `incoming`).
     public func incomingBlocking<a>(&a self) -> IncomingBlocking<a> { IncomingBlocking { listener: self } }
 
@@ -417,8 +636,53 @@ implement TcpListener {
     public func asRawFd(&self) -> c_int { self.socket.fd() }
 }
 
+implement Listener for TcpListener {
+    type Stream = TcpStream
+    type Address = SocketAddress
+
+    async func accept(&self) -> Result<(TcpStream, SocketAddress)> { TcpListener.accept(self).await }
+    func localAddress(&self) -> Result<SocketAddress> { TcpListener.localAddress(self) }
+}
+
 implement Debug for TcpListener {
     func fmt(&self, f: &mut Formatter) -> FmtResult { debugSocket("TcpListener", &self.socket, false, f) }
+}
+
+/// The async stream from `TcpListener.incoming`. It never ends; each item is
+/// the next accepted connection or the error accepting it.
+public struct Incoming<a> {
+    listener: &a TcpListener
+}
+
+implement<a> Unpin for Incoming<a> {}
+
+implement<a> Incoming<a> {
+    /// Waits for the next accepted connection. Always returns `Some`.
+    public async func next(&mut self) -> Option<Result<TcpStream>> {
+        Option.Some(match self.listener.accept().await {
+            CoreResult.Ok((s, _)) => CoreResult.Ok(s)
+            CoreResult.Err(e) => CoreResult.Err(e)
+        })
+    }
+}
+
+implement<a> AsyncIterator for Incoming<a> {
+    type Item = Result<TcpStream>
+
+    func pollNext(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Option<Result<TcpStream>>> {
+        let this = unsafe { self.getUncheckedMut() }
+        match this.listener.pollAccept(cx) {
+            Poll.Ready(CoreResult.Ok((s, _))) => Poll.Ready(Option.Some(CoreResult.Ok(s)))
+            Poll.Ready(CoreResult.Err(e)) => Poll.Ready(Option.Some(CoreResult.Err(e)))
+            Poll.Pending => Poll.Pending
+        }
+    }
+}
+
+implement<a> Debug for Incoming<a> {
+    func fmt(&self, f: &mut Formatter) -> FmtResult {
+        f.debugStruct("Incoming").field("listener", &self.listener).finish()
+    }
 }
 
 /// The iterator from `TcpListener.incomingBlocking`. It never ends; each

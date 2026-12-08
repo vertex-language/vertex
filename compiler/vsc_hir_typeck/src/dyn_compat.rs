@@ -18,7 +18,7 @@ pub fn dyn_compatibility_violation(tcx: TyCtxt<'_>, trait_def: DefId) -> Option<
     let sized = tcx.lang_items().get(LangItem::Sized);
     for c in &traits {
         let Clause::Trait(t) = c else { continue };
-        if tcx.def_kind(t.def_id) != DefKind::Trait {
+        if t.self_ty() != tcx.types.self_param || tcx.def_kind(t.def_id) != DefKind::Trait {
             continue;
         }
         // `trait Foo: Sized`.

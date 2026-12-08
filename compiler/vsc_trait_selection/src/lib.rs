@@ -42,9 +42,10 @@ impl<'tcx> ParamEnv<'tcx> {
     }
 }
 
-/// Adds what each `T: Trait` implies through the trait's supertraits:
-/// `F: Fn(A)` gives `F: FnMut(A)` and `F: FnOnce(A)` (rustc's
-/// `elaborate`).
+/// Adds what each `T: Trait` implies through the trait's supertraits and
+/// associated type bounds: `F: Fn(A)` gives `F: FnMut(A)` and `F: FnOnce(A)`,
+/// and `L: Listener` gives `<L as Listener>.Stream: Reader + Writer + Send`
+/// (rustc's `elaborate`).
 pub fn elaborate<'tcx>(tcx: TyCtxt<'tcx>, clauses: &mut Vec<Clause<'tcx>>) {
     let mut i = 0;
     while i < clauses.len() && clauses.len() < 512 {
@@ -55,6 +56,16 @@ pub fn elaborate<'tcx>(tcx: TyCtxt<'tcx>, clauses: &mut Vec<Clause<'tcx>>) {
                     let c = tcx.erase_regions_clause(tcx.instantiate_clause(*c, t.args));
                     if !clauses.contains(&c) {
                         clauses.push(c);
+                    }
+                }
+                for item in tcx.associated_items(t.def_id) {
+                    if item.kind == AssocKind::Type && tcx.generics_of(item.def_id).own_params.is_empty() {
+                        for (c, _) in tcx.predicates_of(item.def_id).predicates {
+                            let c = tcx.erase_regions_clause(tcx.instantiate_clause(*c, t.args));
+                            if !clauses.contains(&c) {
+                                clauses.push(c);
+                            }
+                        }
                     }
                 }
             }

@@ -2077,18 +2077,30 @@ async func main() -> io.Result<()> {
 
 | Blocking | Async |
 | --- | --- |
-| `TcpListener.bindBlocking`, `acceptBlocking` | `TcpListener.bind`, `accept` |
-| `TcpStream.connectBlocking` | `TcpStream.connect` |
+| `TcpListener.bindBlocking`, `acceptBlocking`, `incomingBlocking` | `TcpListener.bind`, `accept`, `incoming` |
+| `TcpStream.connectBlocking`, `connectTimeoutBlocking` | `TcpStream.connect`, `connectTimeout` |
 | `readBlocking`, `writeBlocking`, `peekBlocking` | `read`, `readExact`, `write`, `writeAll`, `peek` |
 | `UdpSocket.bindBlocking`, `connectBlocking` | `UdpSocket.bind`, `connect` |
 | `sendBlocking`, `recvBlocking`, `sendToBlocking`, `recvFromBlocking` | `send`, `recv`, `sendTo`, `recvFrom`, `peekFrom` |
 | `net.resolveBlocking` | `net.resolve` |
 
 `TcpStream.connect` races the addresses a name resolves to (RFC 8305): IPv6 and IPv4 take turns, a new attempt starts every 250 ms or as
-soon as one fails, and the first to connect wins. For a deadline, wrap any
-call in `task.timeout`. The async calls take `&self`, so tasks can share a
-stream through an `Arc`, one reading while another writes. `Readiness` in
-`task` is the reactor's public face (tokio's `AsyncFd`) for other
+soon as one fails, and the first to connect wins. `TcpStream.connectTimeout`
+bounds the connect with an `io.ErrorKind.TimedOut`; for any other call, wrap it
+in `task.timeout`.
+
+`stream.split()` returns borrowed `(ReadHalf, WriteHalf)` handles for concurrent
+reading and writing in one task; `stream.intoSplit()` returns owned
+`(OwnedReadHalf, OwnedWriteHalf)` handles that can move to separate tasks, shut
+down writing when the write half drops (unless `forget`ten), and can be put back
+together with `reunite`. The async socket methods also take `&self`, so tasks
+can share a stream through an `Arc`.
+
+`net.Listener` (`accept`, `localAddress`, with `type Stream: io.Reader + io.Writer + Send` and `type Address: Display + Send`) is implemented for
+`TcpListener` (and `&L`, `Box<L>`, `Arc<L>`), so servers can accept connections
+generically across TCP, Unix sockets and TLS. `listener.incoming()` yields an
+async stream implementing `core.async_iter.AsyncIterator` (with `.next().await`).
+`Readiness` in `task` is the reactor's public face (tokio's `AsyncFd`) for other
 non-blocking descriptors.
 
 ---
