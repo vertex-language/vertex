@@ -2909,6 +2909,149 @@ async func main() -> Result<(), IoError> {
 }
 
 #[test]
+fn std_fs_async_file_and_seek() {
+    let src = r#"package main
+
+import { File, OpenOptions } from "fs"
+import { Reader, Writer, Seek, SeekFrom, BlockingReader, BlockingSeek, Error as IoError } from "io"
+import { ByteBuffer } from "bytes"
+import { Either, ready } from "future"
+import { fromUtf8 } from "str"
+import "fs"
+import "io"
+import "task"
+
+async func main() -> Result<(), IoError> {
+    let dir = "/tmp/vertex_std_fs_async_file_test"
+    let _ = fs.removeDirAll(dir).await
+    fs.createDirAll(dir).await?
+    let path = "/tmp/vertex_std_fs_async_file_test/a.txt"
+
+    var f = File.create(path).await?
+    f.writeAll("hello, async file\n".asBytes()).await?
+    f.writeText("second line\n").await?
+    f.flush().await?
+    f.syncAll().await?
+    println("len {}", f.metadata().await?.len())
+    f.close().await?
+
+    var r = File.open(path).await?
+    var head: [uint8; 5] = [0; 5]
+    r.readExact(&mut head).await?
+    println("{:?}", fromUtf8(&head).unwrap())
+    println("pos {}", r.streamPosition().await?)
+    r.seek(SeekFrom.End(-5)).await?
+    var tail = String.new()
+    r.readText(&mut tail).await?
+    println("tail {tail:?}")
+    r.rewind().await?
+    var buf = ByteBuffer.new()
+    while r.readBuf(&mut buf).await? > 0 {}
+    print("{}", fromUtf8(&buf).unwrap())
+
+    // Cancelled reads are safe: their bytes come back from the next read,
+    // and writing after a partial drain rewinds over unread bytes.
+    var opts = OpenOptions.new()
+    var rw = opts.read(true).write(true).open(path).await?
+    var cancelBuf: [uint8; 7] = [0; 7]
+    let afterCancel = match task.select(rw.read(&mut cancelBuf), ready(())).await {
+        Either.Left(res) => {
+            let n = res?
+            String.from(fromUtf8(&cancelBuf[..n]).unwrap())
+        }
+        Either.Right(()) => {
+            var nextBuf: [uint8; 7] = [0; 7]
+            let n = rw.read(&mut nextBuf).await?
+            String.from(fromUtf8(&nextBuf[..n]).unwrap())
+        }
+    }
+    println("after drop: {afterCancel:?}")
+
+    // Partial drain of read-ahead, then write at the logical position.
+    rw.rewind().await?
+    var ten: [uint8; 10] = [0; 10]
+    match task.select(rw.read(&mut ten), ready(())).await {
+        Either.Left(res) => {
+            let _ = res?
+            rw.seek(SeekFrom.Start(7)).await?
+        }
+        Either.Right(()) => {
+            var seven: [uint8; 7] = [0; 7]
+            rw.readExact(&mut seven).await?
+        }
+    }
+    rw.writeAll("XX".asBytes()).await?
+    println("pos {}", rw.streamPosition().await?)
+    rw.setLen(12).await?
+    drop(rw)
+    println("{:?}", fs.readText(path).await?)
+
+    // Dropping a File with an in-flight cancelled read keeps the fd alive
+    // until the blocking-pool job finishes; File is also Send.
+    var f2 = File.open(path).await?
+    var discard: [uint8; 12] = [0; 12]
+    let _ = task.select(f2.read(&mut discard), ready(())).await
+    drop(f2)
+
+    let pathOwned = String.from(path)
+    let copied = task.spawn(async {
+        var srcFile = File.open(pathOwned.asStr()).await.unwrap()
+        var dstFile = File.create("/tmp/vertex_std_fs_async_file_test/copy.txt").await.unwrap()
+        var dynSrc: Box<dyn Reader> = Box.new(srcFile)
+        io.copy(&mut dynSrc, &mut dstFile).await.unwrap()
+    }).await
+    println("copied {copied}")
+
+    // `Seek` works through `dyn Seek` too.
+    let seekFile: File = File.open(path).await?
+    var seeker: Box<dyn Seek> = Box.new(seekFile)
+    println("dyn seek {}", seeker.seek(SeekFrom.End(-2)).await?)
+
+    // Blocking reads and seeks on the same File type.
+    var b = File.openBlocking(path)?
+    var bb: [uint8; 3] = [0; 3]
+    b.readExactBlocking(&mut bb)?
+    println("{:?} {}", bb, b.streamPositionBlocking()?)
+
+    // Async free functions.
+    println("{} {} {}", fs.exists(path).await, fs.isFile(path).await, fs.isDir(dir).await)
+    fs.removeFile("/tmp/vertex_std_fs_async_file_test/copy.txt").await?
+    fs.copy(path, "/tmp/vertex_std_fs_async_file_test/b.txt").await?
+    fs.rename("/tmp/vertex_std_fs_async_file_test/b.txt", "/tmp/vertex_std_fs_async_file_test/c.txt").await?
+    var names: Vec<String> = Vec.new()
+    for e in fs.readDir(dir).await? { names.push(String.from(e.fileName())) }
+    names.sort()
+    println("{:?}", names)
+    println("{:?}", File.open("/tmp/vertex_std_fs_async_file_test/missing").await.unwrapErr().kind())
+    fs.removeDirAll(dir).await?
+    println("gone {}", !fs.exists(dir).await)
+    Ok(())
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_fs_async_file_and_seek");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(
+        stdout,
+        "len 30\n\
+         \"hello\"\n\
+         pos 5\n\
+         tail \"line\\n\"\n\
+         hello, async file\n\
+         second line\n\
+         after drop: \"hello, \"\n\
+         pos 9\n\
+         \"hello, XXync\"\n\
+         copied 12\n\
+         dyn seek 10\n\
+         [104, 101, 108] 3\n\
+         true true true\n\
+         [\"a.txt\", \"c.txt\"]\n\
+         NotFound\n\
+         gone true\n"
+    );
+}
+
+#[test]
 fn closures_through_fnmut_variant_methods_and_duration_debug() {
     let src = r#"package main
 

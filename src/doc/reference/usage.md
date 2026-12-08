@@ -1838,15 +1838,18 @@ async func relay<R: Reader, W: Writer>(r: &mut R, w: &mut W) -> io.Result<uint64
 | --- | --- | --- |
 | `Reader` | `read` | `readExact`, `readToEnd`, `readText`, `readBuf`, `take`, `chain` |
 | `Writer` | `write`, `flush`, `close` | `writeVectored`, `writeAll`, `writeText` |
+| `Seek` | `seek` | `rewind`, `streamPosition` |
 
 `close` flushes and ends the stream: a TCP stream sends FIN, and TLS sends
 `close_notify`. It's on the trait because `drop` can't wait. `writeVectored`
-takes `io.Slice` buffers and is one `writev` on a socket.
+takes `io.Slice` buffers and is one `writev` on a socket. `Seek` (and
+`BlockingSeek`) move a stream's position with `io.SeekFrom` (`Start`, `End`,
+`Current`).
 
-They're implemented for `TcpStream` and `&TcpStream`, a byte slice (reading
-takes bytes off its front), `Vec<uint8>` (writing appends), and `io.stdin()`,
-`io.stdout()` and `io.stderr()`, which run on the blocking pool. No `Unpin`
-bound is needed.
+They're implemented for `TcpStream` and `&TcpStream`, `fs.File` (also `Seek`
+and `BlockingSeek`), a byte slice (reading takes bytes off its front),
+`Vec<uint8>` (writing appends), and `io.stdin()`, `io.stdout()` and
+`io.stderr()`, which run on the blocking pool. No `Unpin` bound is needed.
 
 Both traits also work as `dyn Reader` and `dyn Writer`, which Rust can't do
 with `async fn` in a trait. Calling an `async func` through `dyn` returns
@@ -1935,6 +1938,36 @@ full. A socket reads straight into the spare capacity. `Bytes` is a
 `Reader`, and `ByteBuffer` a `Writer`. `Debug` prints a byte string,
 `b"GET / HTTP/1.1\r\n"`. `slice` takes any range, through `ops.RangeBounds`
 as in Rust.
+
+### Files
+
+`fs` runs its async calls on the blocking pool (as tokio's `fs` does); the
+blocking forms end in `Blocking`. `fs.File` implements `Reader`, `Writer`,
+`Seek`, and their `Blocking…` traits, plus `open`, `create`, `createNew`,
+`OpenOptions.open`, `setLen`, `syncAll` and `metadata`.
+
+```vertex
+import { File } from "fs"
+import { Reader, Writer, Seek, SeekFrom } from "io"
+
+var f = File.create("notes.txt").await?
+f.writeText("hello\n").await?
+f.syncAll().await?
+
+var r = File.open("notes.txt").await?
+r.seek(SeekFrom.Start(2)).await?
+var tail = String.new()
+r.readText(&mut tail).await?
+```
+
+Dropping an in-flight async call on a `File` is safe: the descriptor stays open
+until the blocking-pool job finishes, and the next call waits for it. Bytes
+fetched by a dropped read are kept for the next read (and rewound over before a
+write or seek), and an error from a dropped write is reported by the next call
+or `flush`. Free functions (`readText`, `readBytes`, `writeText`, `writeBytes`,
+`exists`, `metadata`, `isFile`, `isDir`, `createDir`, `createDirAll`,
+`removeFile`, `removeDir`, `removeDirAll`, `readDir`, `rename`, `copy`) all
+have both async and `…Blocking` forms.
 
 ---
 

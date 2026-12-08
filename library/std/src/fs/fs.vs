@@ -1,9 +1,8 @@
 //! Filesystem manipulation operations (`std/fs`).
 //!
-//! Blocking operations carry the `Blocking` suffix per Vertex's stdlib
-//! conventions (`readTextBlocking`, `writeTextBlocking`, `File.openBlocking`, …).
-//! Async wrappers (`readText`, `writeText`, …) are provided once the `task`
-//! runtime is wired in.
+//! The async calls have the plain names (`fs.readText`, `File.open`,
+//! `file.read`) and run on the blocking pool, as tokio's `fs` does; the
+//! blocking forms end in `Blocking` (`fs.readTextBlocking`).
 
 package fs
 
@@ -17,11 +16,17 @@ import { fromUtf8 } from "core/str"
 import { Vec } from "alloc/vec"
 import { String } from "alloc/string"
 import {
-    Error, ErrorKind, Result, BlockingReader, BlockingWriter,
+    Error, ErrorKind, Result, BlockingReader, BlockingWriter, Reader, Writer,
+    Seek, BlockingSeek, SeekFrom,
     cStringBytes, cStrToString, copyBlocking as ioCopyBlocking,
 } from "std/io"
 import { Path } from "std/path"
-import { spawnBlocking } from "std/task"
+import { spawnBlocking, blockOn, TaskHandle } from "std/task"
+import { Arc } from "alloc/sync"
+import { ByteBuffer } from "std/bytes"
+import { min } from "core/cmp"
+import { FnOnce } from "core/ops"
+import { Send } from "core/marker"
 
 @cfg(not(any(target_os = "linux", target_os = "android")))
 const O_RDONLY: c_int = 0
@@ -53,6 +58,10 @@ const O_TRUNC: c_int = 512
 @cfg(any(target_os = "linux", target_os = "android"))
 const O_APPEND: c_int = 1024
 
+const SEEK_SET: c_int = 0
+const SEEK_CUR: c_int = 1
+const SEEK_END: c_int = 2
+
 const S_IFMT: uint32 = 0xF000
 const S_IFDIR: uint32 = 0x4000
 const S_IFREG: uint32 = 0x8000
@@ -67,11 +76,14 @@ unsafe extern "C" {
     func read(fd: c_int, buf: *mut uint8, count: uint) -> int
     func write(fd: c_int, buf: *const uint8, count: uint) -> int
     func fsync(fd: c_int) -> c_int
+    func lseek(fd: c_int, offset: int64, whence: c_int) -> int64
+    func ftruncate(fd: c_int, len: int64) -> c_int
     func access(path: *const uint8, mode: c_int) -> c_int
     func mkdir(path: *const uint8, mode: uint32) -> c_int
     func unlink(path: *const uint8) -> c_int
     func rmdir(path: *const uint8) -> c_int
-    func rename(oldPath: *const uint8, newPath: *const uint8) -> c_int
+    @linkName("rename")
+    func renamePath(oldPath: *const uint8, newPath: *const uint8) -> c_int
     func stat(path: *const uint8, buf: *mut uint8) -> c_int
     func fstat(fd: c_int, buf: *mut uint8) -> c_int
     func opendir(path: *const uint8) -> *mut uint8
@@ -162,7 +174,7 @@ implement Debug for Metadata {
     }
 }
 
-/// An entry returned by `readDirBlocking`.
+/// An entry returned by `readDir` or `readDirBlocking`.
 public struct DirEntry {
     path: Path
     name: string
@@ -214,6 +226,7 @@ implement Debug for DirEntry {
 }
 
 /// Options and flags configuring how a `File` is opened.
+@derive(Clone, Copy, Debug)
 public struct OpenOptions {
     readFlag: bool
     writeFlag: bool
@@ -241,6 +254,14 @@ implement OpenOptions {
     public func truncate(&mut self, v: bool) -> &mut OpenOptions { self.truncateFlag = v; self }
     public func create(&mut self, v: bool) -> &mut OpenOptions { self.createFlag = v; self }
     public func createNew(&mut self, v: bool) -> &mut OpenOptions { self.createNewFlag = v; self }
+
+    /// Opens a file at `path` with the configured options, on the blocking
+    /// pool.
+    public async func open(&self, path: &string) -> Result<File> {
+        let opts = *self
+        let owned = String.from(path)
+        spawnBlocking(func() -> Result<File> { opts.openBlocking(owned.asStr()) }).await
+    }
 
     /// Opens a file at `path` with the configured options.
     public func openBlocking(&self, path: &string) -> Result<File> {
@@ -270,23 +291,80 @@ implement OpenOptions {
         if fd < 0 {
             CoreResult.Err(Error.lastOsError())
         } else {
-            CoreResult.Ok(File { fd })
+            CoreResult.Ok(File.fromRaw(fd))
         }
     }
 }
 
-/// An open file handle on the filesystem. Automatically closed on drop.
+/// The descriptor. Blocking-pool jobs hold it too, so a file whose async
+/// call was dropped mid-way stays open until that job ends.
+struct Fd {
+    raw: c_int
+}
+
+implement Drop for Fd {
+    func drop(&mut self) {
+        let _ = unsafe { close(self.raw) }
+    }
+}
+
+/// What an async call's job on the blocking pool produced.
+enum Done {
+    Read(Result<Vec<uint8>>)
+    Wrote(Result<()>)
+    Moved(Result<uint64>)
+    Finished(Result<()>)
+    Stat(Result<Metadata>)
+}
+
+/// The most one async read or write moves per call (as tokio's).
+const MAX_BUF: uint = 2 * 1024 * 1024
+
+/// An open file, closed when dropped. Its async calls (`read`, `write`,
+/// `seek`, …) run on the blocking pool; the `…Blocking` forms run on the
+/// caller's thread.
+///
+/// A dropped async call is safe: its job finishes on the pool, and the next
+/// call on the file waits for it, so a read's bytes come back from the next
+/// read rather than being lost.
 public struct File {
-    fd: c_int
+    fd: Arc<Fd>
+    /// The job of an async call whose future was dropped.
+    pending: Option<TaskHandle<Done>>
+    /// What a dropped read fetched, for the next read.
+    ahead: ByteBuffer
 }
 
 implement Debug for File {
     func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.debugStruct("File").field("fd", &self.fd).finish()
+        f.debugStruct("File").field("fd", &self.fd.raw).finish()
     }
 }
 
 implement File {
+    func fromRaw(raw: c_int) -> File {
+        File { fd: Arc.new(Fd { raw }), pending: Option.None, ahead: ByteBuffer.new() }
+    }
+
+    /// Opens a file in read-only mode.
+    public async func open(path: &string) -> Result<File> {
+        var opts = OpenOptions.new()
+        opts.read(true).open(path).await
+    }
+
+    /// Opens a file in write-only mode, creating it if it doesn't exist and
+    /// truncating it if it does.
+    public async func create(path: &string) -> Result<File> {
+        var opts = OpenOptions.new()
+        opts.write(true).create(true).truncate(true).open(path).await
+    }
+
+    /// Creates a new file in read-write mode, failing if it already exists.
+    public async func createNew(path: &string) -> Result<File> {
+        var opts = OpenOptions.new()
+        opts.read(true).write(true).createNew(true).open(path).await
+    }
+
     /// Opens a file in read-only mode.
     public func openBlocking(path: &string) -> Result<File> {
         var opts = OpenOptions.new()
@@ -311,31 +389,275 @@ implement File {
     }
 
     /// Returns the raw POSIX file descriptor.
-    public func asRawFd(&self) -> c_int { self.fd }
+    public func asRawFd(&self) -> c_int { self.fd.raw }
+
+    /// Runs `job` on the blocking pool. If this call is dropped, the job
+    /// stays in `pending` for the next call to collect.
+    async func run<F: FnOnce() -> Done + Send + static>(&mut self, job: F) -> Done {
+        self.pending = Option.Some(spawnBlocking(job))
+        let done = match &mut self.pending {
+            Option.Some(h) => h.await
+            Option.None => panic("no pending job")
+        }
+        self.pending = Option.None
+        done
+    }
+
+    /// Waits for the job of a dropped call, keeping what a read fetched.
+    /// A dropped write's error is returned here.
+    async func settle(&mut self) -> Result<()> {
+        let done = match &mut self.pending {
+            Option.Some(h) => h.await
+            Option.None => return CoreResult.Ok(())
+        }
+        self.pending = Option.None
+        self.keep(done)
+    }
+
+    func settleBlocking(&mut self) -> Result<()> {
+        match self.pending.take() {
+            Option.Some(h) => self.keep(blockOn(h))
+            Option.None => CoreResult.Ok(())
+        }
+    }
+
+    func keep(&mut self, done: Done) -> Result<()> {
+        match done {
+            Done.Read(CoreResult.Ok(v)) => {
+                self.ahead = ByteBuffer.fromVec(v)
+                CoreResult.Ok(())
+            }
+            Done.Wrote(CoreResult.Err(e)) => CoreResult.Err(e)
+            _ => CoreResult.Ok(())
+        }
+    }
+
+    /// How many bytes were read ahead but not returned, so a write or seek
+    /// can move back over them; forgets them.
+    func takeAhead(&mut self) -> int64 {
+        let n = self.ahead.len() as int64
+        self.ahead.clear()
+        n
+    }
+
+    /// Moves to `pos` and returns the new position from the start.
+    public async func seek(&mut self, pos: SeekFrom) -> Result<uint64> {
+        self.settle().await?
+        let back = self.takeAhead()
+        let fd = self.fd.clone()
+        match self.run(func() -> Done { Done.Moved(seekFd(fd.raw, pos, back)) }).await {
+            Done.Moved(r) => r
+            _ => panic("unexpected job result")
+        }
+    }
+
+    /// Moves to `pos` and returns the new position from the start.
+    public func seekBlocking(&mut self, pos: SeekFrom) -> Result<uint64> {
+        self.settleBlocking()?
+        let back = self.takeAhead()
+        seekFd(self.fd.raw, pos, back)
+    }
+
+    /// Truncates or extends the file to `len` bytes (`ftruncate`). The
+    /// position doesn't move.
+    public async func setLen(&mut self, len: uint64) -> Result<()> {
+        self.settle().await?
+        let back = self.takeAhead()
+        let fd = self.fd.clone()
+        match self.run(func() -> Done { Done.Finished(setLenFd(fd.raw, len, back)) }).await {
+            Done.Finished(r) => r
+            _ => panic("unexpected job result")
+        }
+    }
+
+    /// Truncates or extends the file to `len` bytes (`ftruncate`).
+    public func setLenBlocking(&mut self, len: uint64) -> Result<()> {
+        self.settleBlocking()?
+        let back = self.takeAhead()
+        setLenFd(self.fd.raw, len, back)
+    }
+
+    /// Writes everything to disk (`fsync`).
+    public async func syncAll(&mut self) -> Result<()> {
+        self.settle().await?
+        let fd = self.fd.clone()
+        match self.run(func() -> Done { Done.Finished(syncFd(fd.raw)) }).await {
+            Done.Finished(r) => r
+            _ => panic("unexpected job result")
+        }
+    }
 
     /// Synchronizes all OS-internal metadata and data to disk (`fsync`).
     public func syncAllBlocking(&self) -> Result<()> {
-        if unsafe { fsync(self.fd) } < 0 {
-            CoreResult.Err(Error.lastOsError())
-        } else {
-            CoreResult.Ok(())
+        syncFd(self.fd.raw)
+    }
+
+    /// The file's metadata.
+    public async func metadata(&mut self) -> Result<Metadata> {
+        self.settle().await?
+        let fd = self.fd.clone()
+        match self.run(func() -> Done { Done.Stat(statFd(fd.raw)) }).await {
+            Done.Stat(r) => r
+            _ => panic("unexpected job result")
         }
     }
 
     /// Queries metadata about the underlying file.
     public func metadataBlocking(&self) -> Result<Metadata> {
-        var buf: [uint8; 160] = [0; 160]
-        if unsafe { fstat(self.fd, buf.asMutPtr()) } < 0 {
-            CoreResult.Err(Error.lastOsError())
-        } else {
-            CoreResult.Ok(decodeStatBuf(&buf))
+        statFd(self.fd.raw)
+    }
+}
+
+func readFd(fd: c_int, len: uint) -> Result<Vec<uint8>> {
+    var v: Vec<uint8> = Vec.withCapacity(len)
+    loop {
+        let n = unsafe { read(fd, v.asMutPtr(), len) }
+        if n >= 0 {
+            unsafe { v.setLen(n as uint) }
+            return CoreResult.Ok(v)
+        }
+        let e = Error.lastOsError()
+        if e.kind() != ErrorKind.Interrupted {
+            return CoreResult.Err(e)
         }
     }
 }
 
+/// Moves back over `back` bytes read ahead, then writes all of `bytes`.
+func writeAllFd(fd: c_int, back: int64, bytes: &[uint8]) -> Result<()> {
+    if back > 0 {
+        seekFd(fd, SeekFrom.Current(0), back)?
+    }
+    var done: uint = 0
+    while done < bytes.len() {
+        let n = unsafe { write(fd, bytes.asPtr().add(done), bytes.len() - done) }
+        if n < 0 {
+            let e = Error.lastOsError()
+            if e.kind() == ErrorKind.Interrupted {
+                continue
+            }
+            return CoreResult.Err(e)
+        }
+        if n == 0 {
+            return CoreResult.Err(Error.fromStatic(ErrorKind.WriteZero, "failed to write whole buffer"))
+        }
+        done += n as uint
+    }
+    CoreResult.Ok(())
+}
+
+/// `lseek`, counting `Current` from `back` bytes before the descriptor's
+/// position (bytes read ahead that the caller hasn't seen).
+func seekFd(fd: c_int, pos: SeekFrom, back: int64) -> Result<uint64> {
+    let (offset, whence) = match pos {
+        SeekFrom.Start(n) => (n as int64, SEEK_SET)
+        SeekFrom.End(n) => (n, SEEK_END)
+        SeekFrom.Current(n) => (n - back, SEEK_CUR)
+    }
+    let r = unsafe { lseek(fd, offset, whence) }
+    if r < 0 {
+        CoreResult.Err(Error.lastOsError())
+    } else {
+        CoreResult.Ok(r as uint64)
+    }
+}
+
+func setLenFd(fd: c_int, len: uint64, back: int64) -> Result<()> {
+    if back > 0 {
+        seekFd(fd, SeekFrom.Current(0), back)?
+    }
+    if unsafe { ftruncate(fd, len as int64) } < 0 {
+        CoreResult.Err(Error.lastOsError())
+    } else {
+        CoreResult.Ok(())
+    }
+}
+
+func syncFd(fd: c_int) -> Result<()> {
+    if unsafe { fsync(fd) } < 0 {
+        CoreResult.Err(Error.lastOsError())
+    } else {
+        CoreResult.Ok(())
+    }
+}
+
+func statFd(fd: c_int) -> Result<Metadata> {
+    var buf: [uint8; 160] = [0; 160]
+    if unsafe { fstat(fd, buf.asMutPtr()) } < 0 {
+        CoreResult.Err(Error.lastOsError())
+    } else {
+        CoreResult.Ok(decodeStatBuf(&buf))
+    }
+}
+
+implement Reader for File {
+    async func read(&mut self, buf: &mut [uint8]) -> Result<uint> {
+        self.settle().await?
+        if !self.ahead.isEmpty() {
+            let n = min(buf.len(), self.ahead.len())
+            buf[..n].copyFromSlice(&self.ahead[..n])
+            self.ahead.advance(n)
+            return CoreResult.Ok(n)
+        }
+        if buf.len() == 0 {
+            return CoreResult.Ok(0)
+        }
+        let len = min(buf.len(), MAX_BUF)
+        let fd = self.fd.clone()
+        match self.run(func() -> Done { Done.Read(readFd(fd.raw, len)) }).await {
+            Done.Read(CoreResult.Ok(v)) => {
+                buf[..v.len()].copyFromSlice(v.asSlice())
+                CoreResult.Ok(v.len())
+            }
+            Done.Read(CoreResult.Err(e)) => CoreResult.Err(e)
+            _ => panic("unexpected job result")
+        }
+    }
+}
+
+implement Writer for File {
+    async func write(&mut self, buf: &[uint8]) -> Result<uint> {
+        self.settle().await?
+        let back = self.takeAhead()
+        let n = min(buf.len(), MAX_BUF)
+        if n == 0 && back == 0 {
+            return CoreResult.Ok(0)
+        }
+        var owned: Vec<uint8> = Vec.withCapacity(n)
+        owned.extendFromSlice(&buf[..n])
+        let fd = self.fd.clone()
+        match self.run(func() -> Done { Done.Wrote(writeAllFd(fd.raw, back, owned.asSlice())) }).await {
+            Done.Wrote(CoreResult.Ok(())) => CoreResult.Ok(n)
+            Done.Wrote(CoreResult.Err(e)) => CoreResult.Err(e)
+            _ => panic("unexpected job result")
+        }
+    }
+
+    /// Waits for any write a dropped call left running.
+    async func flush(&mut self) -> Result<()> { self.settle().await }
+
+    /// Same as `flush`: a file has no half-close. Dropping it closes it.
+    async func close(&mut self) -> Result<()> { self.settle().await }
+}
+
+implement Seek for File {
+    async func seek(&mut self, pos: SeekFrom) -> Result<uint64> { File.seek(self, pos).await }
+}
+
+implement BlockingSeek for File {
+    func seekBlocking(&mut self, pos: SeekFrom) -> Result<uint64> { File.seekBlocking(self, pos) }
+}
+
 implement BlockingReader for File {
     func readBlocking(&mut self, buf: &mut [uint8]) -> Result<uint> {
-        let n = unsafe { read(self.fd, buf.asMutPtr(), buf.len()) }
+        self.settleBlocking()?
+        if !self.ahead.isEmpty() {
+            let n = min(buf.len(), self.ahead.len())
+            buf[..n].copyFromSlice(&self.ahead[..n])
+            self.ahead.advance(n)
+            return CoreResult.Ok(n)
+        }
+        let n = unsafe { read(self.fd.raw, buf.asMutPtr(), buf.len()) }
         if n < 0 {
             CoreResult.Err(Error.lastOsError())
         } else {
@@ -346,7 +668,12 @@ implement BlockingReader for File {
 
 implement BlockingWriter for File {
     func writeBlocking(&mut self, buf: &[uint8]) -> Result<uint> {
-        let n = unsafe { write(self.fd, buf.asPtr(), buf.len()) }
+        self.settleBlocking()?
+        let back = self.takeAhead()
+        if back > 0 {
+            seekFd(self.fd.raw, SeekFrom.Current(0), back)?
+        }
+        let n = unsafe { write(self.fd.raw, buf.asPtr(), buf.len()) }
         if n < 0 {
             CoreResult.Err(Error.lastOsError())
         } else {
@@ -355,16 +682,7 @@ implement BlockingWriter for File {
     }
 
     func flushBlocking(&mut self) -> Result<()> {
-        CoreResult.Ok(())
-    }
-}
-
-implement Drop for File {
-    func drop(&mut self) {
-        if self.fd >= 0 {
-            let _ = unsafe { close(self.fd) }
-            self.fd = -1
-        }
+        self.settleBlocking()
     }
 }
 
@@ -505,7 +823,7 @@ public func removeDirAllBlocking(path: &string) -> Result<()> {
 public func renameBlocking(from: &string, to: &string) -> Result<()> {
     let cfrom = cStringBytes(from)
     let cto = cStringBytes(to)
-    if unsafe { rename(cfrom.asPtr(), cto.asPtr()) } < 0 {
+    if unsafe { renamePath(cfrom.asPtr(), cto.asPtr()) } < 0 {
         CoreResult.Err(Error.lastOsError())
     } else {
         CoreResult.Ok(())
@@ -569,4 +887,78 @@ public async func writeText(path: &string, text: &string) -> Result<()> {
     let ownedPath = String.from(path)
     let ownedText = String.from(text)
     spawnBlocking(func() -> Result<()> { writeTextBlocking(ownedPath.asStr(), ownedText.asStr()) }).await
+}
+
+/// Returns `true` if `path` exists on the filesystem.
+public async func exists(path: &string) -> bool {
+    let owned = String.from(path)
+    spawnBlocking(func() -> bool { existsBlocking(owned.asStr()) }).await
+}
+
+/// Queries metadata for `path`.
+public async func metadata(path: &string) -> Result<Metadata> {
+    let owned = String.from(path)
+    spawnBlocking(func() -> Result<Metadata> { metadataBlocking(owned.asStr()) }).await
+}
+
+/// Returns `true` if `path` exists and is a regular file.
+public async func isFile(path: &string) -> bool {
+    let owned = String.from(path)
+    spawnBlocking(func() -> bool { isFileBlocking(owned.asStr()) }).await
+}
+
+/// Returns `true` if `path` exists and is a directory.
+public async func isDir(path: &string) -> bool {
+    let owned = String.from(path)
+    spawnBlocking(func() -> bool { isDirBlocking(owned.asStr()) }).await
+}
+
+/// Creates a new, empty directory at `path`.
+public async func createDir(path: &string) -> Result<()> {
+    let owned = String.from(path)
+    spawnBlocking(func() -> Result<()> { createDirBlocking(owned.asStr()) }).await
+}
+
+/// Creates a directory and any missing parents.
+public async func createDirAll(path: &string) -> Result<()> {
+    let owned = String.from(path)
+    spawnBlocking(func() -> Result<()> { createDirAllBlocking(owned.asStr()) }).await
+}
+
+/// Removes a file.
+public async func removeFile(path: &string) -> Result<()> {
+    let owned = String.from(path)
+    spawnBlocking(func() -> Result<()> { removeFileBlocking(owned.asStr()) }).await
+}
+
+/// Removes an empty directory.
+public async func removeDir(path: &string) -> Result<()> {
+    let owned = String.from(path)
+    spawnBlocking(func() -> Result<()> { removeDirBlocking(owned.asStr()) }).await
+}
+
+/// Removes a directory and everything in it.
+public async func removeDirAll(path: &string) -> Result<()> {
+    let owned = String.from(path)
+    spawnBlocking(func() -> Result<()> { removeDirAllBlocking(owned.asStr()) }).await
+}
+
+/// Lists the entries in a directory (without `.` and `..`).
+public async func readDir(path: &string) -> Result<Vec<DirEntry>> {
+    let owned = String.from(path)
+    spawnBlocking(func() -> Result<Vec<DirEntry>> { readDirBlocking(owned.asStr()) }).await
+}
+
+/// Renames a file or directory.
+public async func rename(from: &string, to: &string) -> Result<()> {
+    let ownedFrom = String.from(from)
+    let ownedTo = String.from(to)
+    spawnBlocking(func() -> Result<()> { renameBlocking(ownedFrom.asStr(), ownedTo.asStr()) }).await
+}
+
+/// Copies a file's contents to another, returning how many bytes it copied.
+public async func copy(from: &string, to: &string) -> Result<uint64> {
+    let ownedFrom = String.from(from)
+    let ownedTo = String.from(to)
+    spawnBlocking(func() -> Result<uint64> { copyBlocking(ownedFrom.asStr(), ownedTo.asStr()) }).await
 }
