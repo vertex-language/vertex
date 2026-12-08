@@ -168,7 +168,13 @@ implement ByteBuffer {
         }
     }
 
-    public func clear(&mut self) { self.len = 0 }
+    public func clear(&mut self) {
+        self.len = 0
+        if !self.shared.isNull() && isUnique(self.shared) {
+            self.off = 0
+            self.cap = allocated(self.shared)
+        }
+    }
 
     /// Drops the first `n` bytes.
     public func advance(&mut self, n: uint) {
@@ -179,6 +185,10 @@ implement ByteBuffer {
         self.off += n
         self.len = len - n
         self.cap -= n
+        if self.len == 0 && !self.shared.isNull() && isUnique(self.shared) {
+            self.off = 0
+            self.cap = allocated(self.shared)
+        }
     }
 
     /// Splits off and returns the first `at` bytes; this keeps the rest
