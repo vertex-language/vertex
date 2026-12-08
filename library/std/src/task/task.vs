@@ -23,7 +23,7 @@ import { Duration } from "core/time"
 import { Sleep, sleep } from "std/time"
 import { Arc } from "alloc/sync"
 import { Deque } from "alloc/collections"
-import { AtomicUint } from "core/sync/atomic"
+import { AtomicUint, Ordering } from "core/sync/atomic"
 import { Mutex, Condition } from "std/sync"
 
 struct Parker {
@@ -98,11 +98,7 @@ public func blockOn<F: Future>(var fut: F) -> F.Output {
     let parker = Parker.new()
     let waker = makeParkerWaker(Clone.clone(&parker))
     var cx = Context.fromWaker(&waker)
-    let local = Arc.new(LocalQueue {
-        tasks: Mutex.new(Deque.new()),
-        parker: Clone.clone(&parker),
-        closed: AtomicUint.new(0),
-    })
+    let local = LocalQueue.forBlockOn(Clone.clone(&parker))
     let prev = enterLocal(&local)
     loop {
         let pinned = unsafe { Pin.newUnchecked(&mut fut) }
@@ -117,6 +113,85 @@ public func blockOn<F: Future>(var fut: F) -> F.Output {
         // unparks it.
         runLocalTasks(&local)
         parker.park()
+    }
+}
+
+struct LocalRootWake {
+    notified: AtomicUint
+    reactor: Arc<Reactor>
+}
+
+unsafe implement Send for LocalRootWake {}
+unsafe implement Sync for LocalRootWake {}
+
+unsafe func localRootClone(data: *const ()) -> RawWaker {
+    unsafe { Arc<LocalRootWake>.incrementStrongOpaque(data) }
+    RawWaker.new(data, &LOCAL_ROOT_VTABLE)
+}
+
+unsafe func localRootWake(data: *const ()) {
+    let rw = unsafe { Arc<LocalRootWake>.fromRawOpaque(data) }
+    rw.notified.store(1, Ordering.SeqCst)
+    wakeSpecificReactor(&*rw.reactor)
+}
+
+unsafe func localRootWakeByRef(data: *const ()) {
+    unsafe { Arc<LocalRootWake>.incrementStrongOpaque(data) }
+    let rw = unsafe { Arc<LocalRootWake>.fromRawOpaque(data) }
+    rw.notified.store(1, Ordering.SeqCst)
+    wakeSpecificReactor(&*rw.reactor)
+}
+
+unsafe func localRootDrop(data: *const ()) {
+    let _rw = unsafe { Arc<LocalRootWake>.fromRawOpaque(data) }
+}
+
+static LOCAL_ROOT_VTABLE: RawWakerVTable = RawWakerVTable {
+    clone: localRootClone,
+    wake: localRootWake,
+    wakeByRef: localRootWakeByRef,
+    drop: localRootDrop,
+}
+
+/// Runs `fut` and any `task.spawnLocal` tasks it spawns on the current thread
+/// with an isolated thread-local I/O reactor (`kqueue` / `epoll`).
+///
+/// Async sockets created or first polled inside `runLocal` register on this
+/// thread's private reactor, keeping connections pinned to one core with zero
+/// cross-thread hops, zero work-stealing, and zero shared reactor contention.
+public func runLocal<F: Future>(var fut: F) -> F.Output {
+    if onWorker() {
+        panic("`task.runLocal` can't run inside a shared runtime worker; spawn an OS thread")
+    }
+    let localReactor = Reactor.newLocal()
+    let rootWake = Arc.new(LocalRootWake {
+        notified: AtomicUint.new(1),
+        reactor: Clone.clone(&localReactor),
+    })
+    let waker = unsafe {
+        Waker.fromRaw(RawWaker.new(Arc.intoRawOpaque(Clone.clone(&rootWake)), &LOCAL_ROOT_VTABLE))
+    }
+    var cx = Context.fromWaker(&waker)
+    let local = LocalQueue.forRunLocal(Clone.clone(&localReactor))
+    let prevReactor = enterLocalReactor(&localReactor)
+    let prevLocal = enterLocal(&local)
+    loop {
+        if rootWake.notified.swap(0, Ordering.AcqRel) != 0 {
+            let pinned = unsafe { Pin.newUnchecked(&mut fut) }
+            match F.poll(pinned, &mut cx) {
+                Poll.Ready(val) => {
+                    leaveLocal(&local, prevLocal)
+                    leaveLocalReactor(prevReactor)
+                    return val
+                }
+                Poll.Pending => {}
+            }
+        }
+        runLocalTasks(&local)
+        if rootWake.notified.load(Ordering.Acquire) != 0 {
+            continue
+        }
+        pollLocalReactor(&localReactor, &local, &rootWake.notified)
     }
 }
 

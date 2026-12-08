@@ -569,12 +569,27 @@ func listenOn(addr: &SocketAddress) -> Result<TcpListener> {
     CoreResult.Ok(TcpListener { socket })
 }
 
+func listenReusePortOn(addr: &SocketAddress) -> Result<TcpListener> {
+    let socket = Socket.new(addr, SOCK_STREAM)?
+    socket.setFlag(SOL_SOCKET, SO_REUSEADDR, true)?
+    socket.setFlag(SOL_SOCKET, SO_REUSEPORT, true)?
+    socket.bind(addr)?
+    socket.listen(BACKLOG)?
+    CoreResult.Ok(TcpListener { socket })
+}
+
 implement TcpListener {
     /// Listens on the first address `to` stands for that can be bound.
     /// `":port"` binds every interface; port 0 picks a free port, which
     /// `localAddress` reports.
     public func bindBlocking<A: ToSocketAddresses>(to: A) -> Result<TcpListener> {
         eachAddress(to, listenOn)
+    }
+
+    /// Like `bindBlocking`, setting `SO_REUSEPORT` before `bind` so multiple
+    /// listeners (e.g. thread-per-core workers on Linux) can share one port.
+    public func bindReusePortBlocking<A: ToSocketAddresses>(to: A) -> Result<TcpListener> {
+        eachAddress(to, listenReusePortOn)
     }
 
     /// `bindBlocking`, with a name looked up on the blocking pool.
@@ -588,6 +603,11 @@ implement TcpListener {
     /// ```
     public async func bind<A: ToSocketAddresses>(to: A) -> Result<TcpListener> {
         tryEach(&resolve(to).await?, listenOn)
+    }
+
+    /// Async counterpart to `bindReusePortBlocking`.
+    public async func bindReusePort<A: ToSocketAddresses>(to: A) -> Result<TcpListener> {
+        tryEach(&resolve(to).await?, listenReusePortOn)
     }
 
     /// Waits for a connection; returns it and the peer's address.

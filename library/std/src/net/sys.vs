@@ -66,6 +66,10 @@ package const SO_REUSEADDR: c_int = 4
 @cfg(any(target_os = "linux", target_os = "android"))
 package const SO_REUSEADDR: c_int = 2
 @cfg(not(any(target_os = "linux", target_os = "android")))
+package const SO_REUSEPORT: c_int = 512
+@cfg(any(target_os = "linux", target_os = "android"))
+package const SO_REUSEPORT: c_int = 15
+@cfg(not(any(target_os = "linux", target_os = "android")))
 package const SO_KEEPALIVE: c_int = 8
 @cfg(any(target_os = "linux", target_os = "android"))
 package const SO_KEEPALIVE: c_int = 9

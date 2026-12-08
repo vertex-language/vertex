@@ -624,12 +624,18 @@ func spawnUnit<F: Future<Output = ()> + Send>(fut: F) {
 // Local tasks (`spawnLocal`)
 // ---------------------------------------------------------------------------
 
-/// The tasks pinned to one `blockOn` thread. Wakers on any thread push
-/// here and unpark that thread.
+/// The tasks pinned to one `blockOn` or `runLocal` thread.
+///
+/// Same-thread wakes push/pop directly from `fastTasks` with zero mutexes and
+/// zero atomics; cross-thread wakes push to `remoteTasks` and wake either the
+/// `blockOn` `Parker` or the `runLocal` thread-local reactor.
 struct LocalQueue {
-    tasks: Mutex<Deque<Arc<TaskCell>>>
-    parker: Arc<Parker>
-    /// Set when the `blockOn` returns: later wake-ups drop the task.
+    fastTasks: UnsafeCell<Deque<Arc<TaskCell>>>
+    remoteTasks: Mutex<Deque<Arc<TaskCell>>>
+    hasRemote: AtomicUint
+    parker: Option<Arc<Parker>>
+    reactor: Option<Arc<Reactor>>
+    /// Set when `blockOn` / `runLocal` returns: later wake-ups drop the task.
     closed: AtomicUint
 }
 
@@ -637,20 +643,83 @@ unsafe implement Send for LocalQueue {}
 unsafe implement Sync for LocalQueue {}
 
 implement LocalQueue {
+    func forBlockOn(parker: Arc<Parker>) -> Arc<LocalQueue> {
+        Arc.new(LocalQueue {
+            fastTasks: UnsafeCell.new(Deque.new()),
+            remoteTasks: Mutex.new(Deque.new()),
+            hasRemote: AtomicUint.new(0),
+            parker: Option.Some(parker),
+            reactor: Option.None,
+            closed: AtomicUint.new(0),
+        })
+    }
+
+    func forRunLocal(reactor: Arc<Reactor>) -> Arc<LocalQueue> {
+        Arc.new(LocalQueue {
+            fastTasks: UnsafeCell.new(Deque.new()),
+            remoteTasks: Mutex.new(Deque.new()),
+            hasRemote: AtomicUint.new(0),
+            parker: Option.None,
+            reactor: Option.Some(reactor),
+            closed: AtomicUint.new(0),
+        })
+    }
+
+    func isOnOwner(&self) -> bool {
+        unsafe { LOCAL_QUEUE == (self as *const LocalQueue as uint) }
+    }
+
     func push(&self, task: Arc<TaskCell>) {
         if self.closed.load(Ordering.Acquire) != 0 {
             return
         }
-        self.tasks.lock().pushBack(task)
-        self.parker.unpark()
+        if self.isOnOwner() {
+            unsafe { (*self.fastTasks.get()).pushBack(task) }
+            return
+        }
+        {
+            var q = self.remoteTasks.lock()
+            q.pushBack(task)
+            self.hasRemote.store(1, Ordering.SeqCst)
+        }
+        match &self.reactor {
+            Option.Some(r) => wakeSpecificReactor(&**r)
+            Option.None => {
+                match &self.parker {
+                    Option.Some(p) => p.unpark()
+                    Option.None => {}
+                }
+            }
+        }
     }
 
     func pop(&self) -> Option<Arc<TaskCell>> {
-        self.tasks.lock().popFront()
+        let fast = unsafe { (*self.fastTasks.get()).popFront() }
+        if fast.isSome() {
+            return fast
+        }
+        if self.hasRemote.load(Ordering.Acquire) == 0 {
+            return Option.None
+        }
+        let batch = {
+            var q = self.remoteTasks.lock()
+            self.hasRemote.store(0, Ordering.Release)
+            take(&mut *q)
+        }
+        var fastRef = unsafe { &mut *self.fastTasks.get() }
+        *fastRef = batch
+        fastRef.popFront()
+    }
+
+    func hasWork(&self) -> bool {
+        if unsafe { !(*self.fastTasks.get()).isEmpty() } {
+            return true
+        }
+        self.hasRemote.load(Ordering.SeqCst) != 0
     }
 }
 
-/// This thread's local queue, as an `Arc` raw pointer; 0 outside `blockOn`.
+/// This thread's local queue, as an `Arc` raw pointer; 0 outside `blockOn`/`runLocal`.
 @threadLocal
 static var LOCAL_QUEUE: uint = 0
 
@@ -670,8 +739,10 @@ func leaveLocal(q: &Arc<LocalQueue>, prev: uint) {
         let _arc: Arc<LocalQueue> = unsafe { Arc.fromRawOpaque(mine as *const ()) }
     }
     q.closed.store(1, Ordering.Release)
-    let rest = take(&mut *q.tasks.lock())
-    drop(rest)
+    let fastRest = unsafe { take(&mut *q.fastTasks.get()) }
+    drop(fastRest)
+    let remoteRest = take(&mut *q.remoteTasks.lock())
+    drop(remoteRest)
 }
 
 /// Runs every local task that's ready.
@@ -684,12 +755,12 @@ func runLocalTasks(q: &LocalQueue) {
     }
 }
 
-/// Puts a future on this thread's local queue. Panics outside `blockOn`.
+/// Puts a future on this thread's local queue. Panics outside `blockOn` / `runLocal`.
 @trackCaller
 func spawnLocalUnit<F: Future<Output = ()>>(fut: F) {
     let raw = unsafe { LOCAL_QUEUE }
     if raw == 0 {
-        panic("`task.spawnLocal` needs `task.blockOn` (or `async func main`) running on this thread")
+        panic("`task.spawnLocal` needs `task.blockOn` or `task.runLocal` running on this thread")
     }
     let arc: Arc<LocalQueue> = unsafe { Arc.fromRawOpaque(raw as *const ()) }
     let q = arc.clone()

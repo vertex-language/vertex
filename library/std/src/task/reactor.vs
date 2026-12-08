@@ -30,6 +30,10 @@ import { Mutex } from "std/sync"
 import { yieldNow as threadYield } from "std/thread"
 import { Error, ErrorKind, Result } from "std/io"
 
+unsafe extern "C" {
+    func close(fd: c_int) -> c_int
+}
+
 /// Which way an operation waits: for the descriptor to be readable or
 /// writable.
 @derive(Clone, Copy, PartialEq, Eq, Debug)
@@ -212,12 +216,65 @@ struct Reactor {
     incomingDrops: Mutex<Vec<uint>>
 }
 
+unsafe implement Send for Reactor {}
+unsafe implement Sync for Reactor {}
+
+implement Drop for Reactor {
+    func drop(&mut self) {
+        drainDeferredDrops(self)
+        if self.poller >= 0 {
+            let _ = unsafe { close(self.poller) }
+        }
+        if self.wakeFd >= 0 {
+            let _ = unsafe { close(self.wakeFd) }
+        }
+    }
+}
+
+implement Reactor {
+    /// Creates an isolated per-thread reactor (its own `kqueue` or `epoll` fd)
+    /// for `task.runLocal`.
+    func newLocal() -> Arc<Reactor> {
+        let (poller, wakeFd) = newPoller()
+        if poller < 0 {
+            let e = Error.lastOsError()
+            panic("failed to create local I/O reactor: {e}")
+        }
+        Arc.new(Reactor {
+            poller,
+            wakeFd,
+            sleeping: AtomicUint.new(0),
+            hasDrops: AtomicUint.new(0),
+            incomingDrops: Mutex.new(Vec.new()),
+        })
+    }
+}
+
 const UNINIT: uint = 0
 const STARTING: uint = 1
 const READY: uint = 2
 
 static REACTOR_STATE: AtomicUint = AtomicUint.new(0)
 static REACTOR_PTR: AtomicUint = AtomicUint.new(0)
+
+/// This thread's dedicated local reactor (`Arc<Reactor>` raw pointer) while
+/// inside `task.runLocal`, or `0` to use the process-wide reactor.
+@threadLocal
+static var LOCAL_REACTOR: uint = 0
+
+func enterLocalReactor(r: &Arc<Reactor>) -> uint {
+    let prev = unsafe { LOCAL_REACTOR }
+    unsafe { LOCAL_REACTOR = Arc.intoRawOpaque(Clone.clone(r)) as uint }
+    prev
+}
+
+func leaveLocalReactor(prev: uint) {
+    let mine = unsafe { LOCAL_REACTOR }
+    unsafe { LOCAL_REACTOR = prev }
+    if mine != 0 {
+        let _arc: Arc<Reactor> = unsafe { Arc.fromRawOpaque(mine as *const ()) }
+    }
+}
 
 func reactorStarted() -> bool {
     REACTOR_STATE.load(Ordering.Acquire) == READY
@@ -261,16 +318,55 @@ func startReactor() {
     }
 }
 
-/// Wakes a worker currently blocked inside `kevent` / `epoll_wait`, if any.
+/// Wakes a specific reactor (global or thread-local) if its driver thread is
+/// currently blocked inside `kevent` / `epoll_wait`.
+func wakeSpecificReactor(r: &Reactor) {
+    if r.sleeping.load(Ordering.SeqCst) != 0 {
+        if r.sleeping.compareExchange(1, 0, Ordering.AcqRel, Ordering.Relaxed).isOk() {
+            triggerWake(r.poller, r.wakeFd)
+        }
+    }
+}
+
+/// Wakes a worker currently blocked inside the process-wide `kevent`/`epoll_wait`.
 func wakeReactor() {
     if REACTOR_STATE.load(Ordering.Acquire) != READY {
         return
     }
     let r = unsafe { &*(REACTOR_PTR.load(Ordering.Acquire) as *const Reactor) }
-    if r.sleeping.load(Ordering.SeqCst) != 0 {
-        if r.sleeping.compareExchange(1, 0, Ordering.AcqRel, Ordering.Relaxed).isOk() {
-            triggerWake(r.poller, r.wakeFd)
+    wakeSpecificReactor(r)
+}
+
+/// Drives one blocking iteration of a thread-local reactor inside `task.runLocal`.
+func pollLocalReactor(r: &Reactor, local: &LocalQueue, rootNotified: &AtomicUint) {
+    drainDeferredDrops(r)
+    r.sleeping.store(1, Ordering.SeqCst)
+    if rootNotified.load(Ordering.SeqCst) != 0 || local.hasWork() {
+        r.sleeping.store(0, Ordering.Release)
+        return
+    }
+
+    var events: [uint8; 4096] = [0; 4096]
+    let n = waitEvents(r.poller, &mut events, true)
+    r.sleeping.store(0, Ordering.Release)
+    if n < 0 {
+        let e = Error.lastOsError()
+        if e.kind() != ErrorKind.Interrupted {
+            panic("the local I/O reactor failed: {e}")
         }
+        return
+    }
+
+    var i: uint = 0
+    while i < n as uint {
+        let (token, bits) = decodeEvent(&events, i)
+        if token == WAKE_TOKEN {
+            drainWake(r.wakeFd)
+        } else if token != 0 && bits != 0 {
+            let entry = unsafe { &*(token as uint as *const IoEntry) }
+            entry.setReady(bits)
+        }
+        i += 1
     }
 }
 
@@ -643,12 +739,26 @@ public struct Readiness {
     entry: Arc<IoEntry>
     /// Reactor-owned raw `Arc<IoEntry>` pointer placed in `udata` / `epoll.data`.
     reactorRaw: uint
+    /// Thread-local reactor this descriptor belongs to (`None` = process-wide).
+    localReactor: Option<Arc<Reactor>>
 }
 
 implement Readiness {
-    /// Registers `fd`, which must be in non-blocking mode.
+    /// Registers `fd`, which must be in non-blocking mode, on the current
+    /// thread-local reactor (when inside `task.runLocal`) or on std's
+    /// process-wide reactor.
     public func register(fd: c_int) -> Result<Readiness> {
-        let r = reactor()
+        let localPtr = unsafe { LOCAL_REACTOR }
+        let localReactor: Option<Arc<Reactor>> = if localPtr != 0 {
+            unsafe { Arc<Reactor>.incrementStrongOpaque(localPtr as *const ()) }
+            Option.Some(unsafe { Arc.fromRawOpaque(localPtr as *const ()) })
+        } else {
+            Option.None
+        }
+        let poller = match &localReactor {
+            Option.Some(r) => r.poller
+            Option.None => reactor().poller
+        }
         let entry = Arc.new(IoEntry {
             fd,
             // Assume ready: the first attempt finds out.
@@ -659,12 +769,19 @@ implement Readiness {
             writeWakers: WakerSlot.new(),
         })
         let reactorRaw = Arc.intoRawOpaque(Clone.clone(&entry)) as uint
-        if addFd(r.poller, fd, reactorRaw as uint64) < 0 {
+        if addFd(poller, fd, reactorRaw as uint64) < 0 {
             let e = Error.lastOsError()
             let _reclaim: Arc<IoEntry> = unsafe { Arc.fromRawOpaque(reactorRaw as *const ()) }
             return CoreResult.Err(e)
         }
-        CoreResult.Ok(Readiness { entry, reactorRaw })
+        CoreResult.Ok(Readiness { entry, reactorRaw, localReactor })
+    }
+
+    func owner(&self) -> &Reactor {
+        match &self.localReactor {
+            Option.Some(r) => &**r
+            Option.None => reactor()
+        }
     }
 
     /// The registered descriptor.
@@ -681,7 +798,7 @@ implement Readiness {
             if (s & want) == 0 {
                 if interest == Interest.Write && e.writeReg.load(Ordering.Acquire) == 0 {
                     if e.writeReg.compareExchange(0, 1, Ordering.AcqRel, Ordering.Acquire).isOk() {
-                        addWriteFd(reactor().poller, e.fd, self.reactorRaw as uint64)
+                        addWriteFd(self.owner().poller, e.fd, self.reactorRaw as uint64)
                     }
                 }
                 e.wait(interest, cx.waker())
@@ -711,7 +828,7 @@ implement Readiness {
 
 implement Drop for Readiness {
     func drop(&mut self) {
-        let r = reactor()
+        let r = self.owner()
         self.entry.closed.store(1, Ordering.Release)
         let hasWrite = self.entry.writeReg.load(Ordering.Acquire) != 0
         removeFd(r.poller, self.entry.fd, hasWrite)
