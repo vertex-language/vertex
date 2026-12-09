@@ -3,6 +3,7 @@ package ptr
 
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
+import { PartialEq, Eq } from "core/cmp"
 import { Option } from "core/option"
 import {
     copy as intrinsicCopy,
@@ -392,3 +393,23 @@ implement<T> *mut T {
         (self as *const T).alignOffset(align)
     }
 }
+
+implement<T> Clone for *const T {
+    func clone(&self) -> *const T { *self }
+}
+
+implement<T> Clone for *mut T {
+    func clone(&self) -> *mut T { *self }
+}
+
+implement<T> PartialEq for *const T {
+    func eq(&self, other: &*const T) -> bool { (*self as uint) == (*other as uint) }
+}
+
+implement<T> Eq for *const T {}
+
+implement<T> PartialEq for *mut T {
+    func eq(&self, other: &*mut T) -> bool { (*self as uint) == (*other as uint) }
+}
+
+implement<T> Eq for *mut T {}

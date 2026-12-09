@@ -205,7 +205,9 @@ fn collect_drop_glue<'tcx>(
                 let inner_ty = args[0].expect_ty();
                 if let TyKind::Adt(inner_adt, inner_args) = *inner_ty.kind() {
                     if let Some(dtor) = inner_adt.destructor(tcx) {
-                        enqueue(tcx, MonoItem::Fn(Instance::new_raw(dtor, inner_args)), visited, worklist);
+                        let dtor_inst = Instance::try_resolve(tcx, dtor, inner_args)
+                            .unwrap_or_else(|| Instance::new_raw(dtor, inner_args));
+                        enqueue(tcx, MonoItem::Fn(dtor_inst), visited, worklist);
                     }
                     for field in &inner_adt.non_enum_variant().fields {
                         let fty = normalize_drop_ty(tcx, field.ty(tcx, inner_args));
@@ -228,7 +230,9 @@ fn collect_drop_glue<'tcx>(
                 return;
             }
             if let Some(dtor) = adt.destructor(tcx) {
-                enqueue(tcx, MonoItem::Fn(Instance::new_raw(dtor, args)), visited, worklist);
+                let dtor_inst = Instance::try_resolve(tcx, dtor, args)
+                    .unwrap_or_else(|| Instance::new_raw(dtor, args));
+                enqueue(tcx, MonoItem::Fn(dtor_inst), visited, worklist);
             }
             for variant in adt.variants() {
                 for field in &variant.fields {

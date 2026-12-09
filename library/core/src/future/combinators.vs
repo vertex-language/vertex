@@ -166,6 +166,75 @@ public func tryJoin2<T1, T2, E, A: Future<Output = Result<T1, E>>, B: Future<Out
     }
 }
 
+/// Polls three fallible futures concurrently; stops at the first error.
+public struct TryJoin3<A: Future, B: Future, C: Future> {
+    a: MaybeDone<A>
+    b: MaybeDone<B>
+    c: MaybeDone<C>
+}
+
+/// Polls `m` and, if it finished with an error, takes the error out.
+func pollTryDone<T, E, F: Future<Output = Result<T, E>>>(m: &mut MaybeDone<F>, cx: &mut Context) -> (bool, Option<E>) {
+    let done = MaybeDone.pollDone(unsafe { Pin.newUnchecked(&mut *m) }, cx)
+    if done {
+        if let MaybeDone.Done(Result.Err(_)) = &*m {
+            match MaybeDone.takeOutput(unsafe { Pin.newUnchecked(&mut *m) }) {
+                Result.Err(e) => return (true, Option.Some(e))
+                Result.Ok(_) => {}
+            }
+        }
+    }
+    (done, Option.None)
+}
+
+/// Takes the `Ok` value out of a finished, successful `MaybeDone`.
+func takeOk<T, E, F: Future<Output = Result<T, E>>>(m: &mut MaybeDone<F>) -> T {
+    match MaybeDone.takeOutput(unsafe { Pin.newUnchecked(&mut *m) }) {
+        Result.Ok(v) => v
+        Result.Err(_) => panicMsg("`tryJoin3` took an error as a value")
+    }
+}
+
+implement<T1, T2, T3, E, A: Future<Output = Result<T1, E>>, B: Future<Output = Result<T2, E>>, C: Future<Output = Result<T3, E>>> Future for TryJoin3<A, B, C> {
+    type Output = Result<(T1, T2, T3), E>
+
+    func poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Result<(T1, T2, T3), E>> {
+        let this = unsafe { self.getUncheckedMut() }
+        let (aDone, aErr) = pollTryDone(&mut this.a, &mut *cx)
+        if let Option.Some(e) = aErr {
+            return Poll.Ready(Result.Err(e))
+        }
+        let (bDone, bErr) = pollTryDone(&mut this.b, &mut *cx)
+        if let Option.Some(e) = bErr {
+            return Poll.Ready(Result.Err(e))
+        }
+        let (cDone, cErr) = pollTryDone(&mut this.c, &mut *cx)
+        if let Option.Some(e) = cErr {
+            return Poll.Ready(Result.Err(e))
+        }
+        if aDone && bDone && cDone {
+            let aVal = takeOk(&mut this.a)
+            let bVal = takeOk(&mut this.b)
+            let cVal = takeOk(&mut this.c)
+            Poll.Ready(Result.Ok((aVal, bVal, cVal)))
+        } else {
+            Poll.Pending
+        }
+    }
+}
+
+public func tryJoin3<T1, T2, T3, E, A: Future<Output = Result<T1, E>>, B: Future<Output = Result<T2, E>>, C: Future<Output = Result<T3, E>>>(
+    a: A,
+    b: B,
+    c: C
+) -> TryJoin3<A, B, C> {
+    TryJoin3 {
+        a: MaybeDone.Future(a),
+        b: MaybeDone.Future(b),
+        c: MaybeDone.Future(c)
+    }
+}
+
 /// Output of `select2`: whichever future completed first.
 public enum Either<L, R> {
     Left(L)

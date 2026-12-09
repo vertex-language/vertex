@@ -129,6 +129,21 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             let v1 = self.load(ObsType::Prim(t1), p1, align);
             return ObsVal::Pair(v0.as_scalar(), v1.as_scalar());
         }
+        if let ObsType::Array { elem, count } = ty
+            && (2..=4).contains(&count)
+        {
+            let stride = ObsType::Prim(elem).byte_size();
+            let mut vals = [ObsScalar::Undef(elem); 4];
+            for i in 0..count {
+                let pi = self.ptradd(ptr, i * stride);
+                vals[i as usize] = self.load(ObsType::Prim(elem), pi, align).as_scalar();
+            }
+            return if count == 2 {
+                ObsVal::Pair(vals[0], vals[1])
+            } else {
+                ObsVal::Multi(vals, count as u8)
+            };
+        }
         let ir_ty = ty.as_ir_type();
         if let ObsVal::Scalar(ObsScalar::StackSlot { slot_val, offset }) = ptr
             && let Ok(off16) = i16::try_from(offset)
@@ -150,6 +165,15 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             let off1 = ObsType::Prim(s0.ty()).byte_size();
             let p1 = self.ptradd(ptr, off1);
             self.store(ObsVal::Scalar(s1), p1, align);
+            return;
+        }
+        if let ObsVal::Multi(vals, count) = val {
+            let mut off = 0u64;
+            for i in 0..(count as usize) {
+                let pi = self.ptradd(ptr, off);
+                self.store(ObsVal::Scalar(vals[i]), pi, align);
+                off += ObsType::Prim(vals[i].ty()).byte_size();
+            }
             return;
         }
         let val_ty = val.as_scalar().ty();

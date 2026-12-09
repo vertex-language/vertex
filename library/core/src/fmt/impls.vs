@@ -240,6 +240,18 @@ implement<T> Pointer for *mut T {
     }
 }
 
+implement<T> Debug for *const T {
+    func fmt(&self, f: &mut Formatter) -> Result {
+        fmtPointer(*self as uint, f)
+    }
+}
+
+implement<T> Debug for *mut T {
+    func fmt(&self, f: &mut Formatter) -> Result {
+        fmtPointer(*self as uint, f)
+    }
+}
+
 implement<a, T> Pointer for &a T {
     func fmt(&self, f: &mut Formatter) -> Result {
         fmtPointer(*self as *const T as uint, f)

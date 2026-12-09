@@ -92,6 +92,8 @@ pub enum ObsVal {
     Scalar(ObsScalar),
     /// Two-scalar aggregate (used for 2-register `Pair` returns and `const_struct` pairs).
     Pair(ObsScalar, ObsScalar),
+    /// 3- or 4-scalar homogeneous aggregate (e.g. ARM64 HFA3/HFA4 such as `CGRect`).
+    Multi([ObsScalar; 4], u8),
 }
 
 impl ObsVal {
@@ -129,6 +131,7 @@ impl ObsVal {
         match self {
             Self::Scalar(s) => s,
             Self::Pair(a, _) => a,
+            Self::Multi(vals, _) => vals[0],
         }
     }
 
@@ -137,6 +140,7 @@ impl ObsVal {
         match self {
             Self::Scalar(s) => ObsType::Prim(s.ty()),
             Self::Pair(a, b) => ObsType::Pair(a.ty(), b.ty()),
+            Self::Multi(vals, count) => ObsType::Array { elem: vals[0].ty(), count: count as u64 },
         }
     }
 

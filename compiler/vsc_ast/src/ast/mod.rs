@@ -220,6 +220,47 @@ impl Attribute {
             _ => Err((self.span, "expected `@runtime(threads = N)`")),
         }
     }
+
+    /// Parses `@link(name = "...", kind = "...")` or `@link(name = "...")`.
+    /// Returns `Some((name, kind))` when valid.
+    pub fn parse_link_attr(&self) -> Option<(String, Option<String>)> {
+        if self.name() != Some(vsc_span::sym::link) {
+            return None;
+        }
+        let AttrKind::Normal(n) = &self.kind else { return None };
+        let AttrArgs::Delimited(d) = &n.args else { return None };
+        let mut name: Option<String> = None;
+        let mut kind: Option<String> = None;
+        let mut i = 0;
+        let toks = d.tokens.as_slice();
+        while i + 2 < toks.len() {
+            if let (
+                TokenTree::Token(k),
+                TokenTree::Token(eq),
+                TokenTree::Token(val),
+            ) = (&toks[i], &toks[i + 1], &toks[i + 2])
+                && let token::TokenKind::Ident(key_sym, _) = k.kind
+                && matches!(eq.kind, token::TokenKind::Eq)
+                && let token::TokenKind::Literal(lit) = val.kind
+                && matches!(lit.kind, token::LitKind::Str | token::LitKind::StrRaw(_))
+            {
+                match key_sym.as_str() {
+                    "name" => name = Some(lit.symbol.as_str().to_string()),
+                    "kind" => kind = Some(lit.symbol.as_str().to_string()),
+                    _ => {}
+                }
+                i += 3;
+                if i < toks.len()
+                    && matches!(toks[i], TokenTree::Token(ref t) if matches!(t.kind, token::TokenKind::Comma))
+                {
+                    i += 1;
+                }
+                continue;
+            }
+            i += 1;
+        }
+        name.map(|n| (n, kind))
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -187,10 +187,11 @@ fn codegen_drop_glue<'tcx>(
     let bb = Builder::append_block(cx, llfn, "entry");
     let mut bx = Builder::build(cx, llfn, bb);
 
-    let Some(ty) = opt_ty else {
+    let Some(raw_ty) = opt_ty else {
         bx.ret_void();
         return;
     };
+    let ty = cx.tcx.reveal_opaque(cx.tcx.erase_regions(raw_ty));
     if !cx.tcx.needs_drop_raw(ty) {
         bx.ret_void();
         return;
@@ -229,6 +230,7 @@ fn codegen_drop_glue<'tcx>(
         return;
     };
     let layout = cx.layout_of(ty);
+    let ty = layout.ty;
     let target_place = PlaceRef::new_sized(target_ptr, layout);
 
     match *ty.kind() {

@@ -423,6 +423,11 @@ pub fn emit_abi_call<'a, 'tcx>(
                         llargs.push(ObsVal::Scalar(a));
                         llargs.push(ObsVal::Scalar(b));
                     }
+                    ObsVal::Multi(vals, count) => {
+                        for s in &vals[..(count as usize)] {
+                            llargs.push(ObsVal::Scalar(*s));
+                        }
+                    }
                     other => llargs.push(other),
                 }
             }
@@ -595,6 +600,18 @@ pub fn unpack_abi_args_into_places<'a, 'tcx>(
                         let p1 = bx.cx.get_param(llfn, ll_idx + 1);
                         ll_idx += 2;
                         bx.store(ObsVal::Pair(p0.as_scalar(), p1.as_scalar()), tmp, align);
+                    }
+                    crate::value::ObsType::Array { elem, count } if (2..=4).contains(&count) => {
+                        let mut vals = [crate::value::ObsScalar::Undef(elem); 4];
+                        for i in 0..(count as usize) {
+                            vals[i] = bx.cx.get_param(llfn, ll_idx + i as u32).as_scalar();
+                        }
+                        ll_idx += count as u32;
+                        if count == 2 {
+                            bx.store(ObsVal::Pair(vals[0], vals[1]), tmp, align);
+                        } else {
+                            bx.store(ObsVal::Multi(vals, count as u8), tmp, align);
+                        }
                     }
                     _ => {
                         let param = bx.cx.get_param(llfn, ll_idx);

@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 pub use crate::back::write::{CompiledModule, CompiledModules, ModuleKind};
 use vsc_middle::ty::{EntryFnType, TyCtxt};
-use vsc_session::config::{CrateType, NativeLib, OutputFilenames, OutputType};
+use vsc_session::config::{CrateType, NativeLib, NativeLibKind, OutputFilenames, OutputType};
 use vsc_span::Symbol;
 use vsc_span::def_id::DefId;
 
@@ -46,11 +46,27 @@ pub struct CrateInfo {
 
 impl CrateInfo {
     pub fn new(tcx: TyCtxt<'_>) -> Self {
+        let mut used_libraries = tcx.options.libs.clone();
+        for (local, _) in tcx.defs.iter_enumerated() {
+            for attr in tcx.owner_attrs(local) {
+                if let Some((name, kind_str)) = attr.parse_link_attr() {
+                    let kind = match kind_str.as_deref() {
+                        Some("framework") => NativeLibKind::Framework,
+                        Some("dylib") => NativeLibKind::Dylib,
+                        Some("static") => NativeLibKind::Static { bundle: None, whole_archive: None },
+                        _ => NativeLibKind::Unspecified,
+                    };
+                    if !used_libraries.iter().any(|l| l.name == name && l.kind == kind) {
+                        used_libraries.push(NativeLib { name, kind });
+                    }
+                }
+            }
+        }
         Self {
             local_crate_name: tcx.crate_name,
             crate_types: tcx.options.effective_crate_types(),
             entry_fn: tcx.entry_fn(()),
-            used_libraries: tcx.options.libs.clone(),
+            used_libraries,
         }
     }
 }

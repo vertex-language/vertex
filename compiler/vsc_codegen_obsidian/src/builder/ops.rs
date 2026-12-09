@@ -32,6 +32,19 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                             param_idx += 1;
                         }
                     }
+                    ObsVal::Multi(vals, count) => {
+                        for s in &vals[..(count as usize)] {
+                            let mut v = materialize_scalar(func, *s);
+                            if let Some(&expected_ty) = sig.params.get(param_idx) {
+                                let actual_ty = func.value_type(v);
+                                if actual_ty != expected_ty {
+                                    v = coerce_value_to_type(func, v, actual_ty, expected_ty);
+                                }
+                            }
+                            arg_vals.push(v);
+                            param_idx += 1;
+                        }
+                    }
                     ObsVal::Scalar(s) => {
                         let mut v = materialize_scalar(func, s);
                         if let Some(&expected_ty) = sig.params.get(param_idx) {
@@ -68,9 +81,18 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                             let v = func.call(sym, &arg_vals, *ret_ty);
                             ObsVal::ssa(v, *ret_ty)
                         }
-                        [r0, r1, ..] => {
+                        [r0, r1] => {
                             let (v0, v1) = func.call_pair(sym, &arg_vals, *r0, *r1);
                             ObsVal::Pair(ObsScalar::Ssa(v0, *r0), ObsScalar::Ssa(v1, *r1))
+                        }
+                        rets => {
+                            let vs = func.call_multi(sym, &arg_vals, rets);
+                            let mut arr = [ObsScalar::Undef(rets[0]); 4];
+                            let n = vs.len().min(4);
+                            for i in 0..n {
+                                arr[i] = ObsScalar::Ssa(vs[i], rets[i]);
+                            }
+                            ObsVal::Multi(arr, n as u8)
                         }
                     }
                 }
@@ -107,10 +129,19 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                             let v = func.call_indirect(callee_ptr, &arg_vals, *ret_ty);
                             ObsVal::ssa(v, *ret_ty)
                         }
-                        [r0, r1, ..] => {
+                        [r0, r1] => {
                             let (v0, v1) =
                                 func.call_indirect_pair(callee_ptr, &arg_vals, *r0, *r1);
                             ObsVal::Pair(ObsScalar::Ssa(v0, *r0), ObsScalar::Ssa(v1, *r1))
+                        }
+                        rets => {
+                            let vs = func.call_indirect_multi(callee_ptr, &arg_vals, rets);
+                            let mut arr = [ObsScalar::Undef(rets[0]); 4];
+                            let n = vs.len().min(4);
+                            for i in 0..n {
+                                arr[i] = ObsScalar::Ssa(vs[i], rets[i]);
+                            }
+                            ObsVal::Multi(arr, n as u8)
                         }
                     }
                 }
@@ -200,6 +231,13 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 let v0 = materialize_scalar(func, s0);
                 let v1 = materialize_scalar(func, s1);
                 func.ret(&[v0, v1]);
+            }
+            ObsVal::Multi(vals, count) => {
+                let raw: Vec<ir::Value> = vals[..(count as usize)]
+                    .iter()
+                    .map(|&s| materialize_scalar(func, s))
+                    .collect();
+                func.ret(&raw);
             }
         });
     }

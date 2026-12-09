@@ -151,8 +151,8 @@ impl<'tcx> CodegenCx<'tcx> {
             ObsType::Array { elem, count } => {
                 if count == 0 {
                     Vec::new()
-                } else if count == 1 {
-                    vec![elem]
+                } else if count <= 4 {
+                    vec![elem; count as usize]
                 } else {
                     vec![ir::Type::I64, ir::Type::I64]
                 }
