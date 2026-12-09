@@ -807,7 +807,10 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                 }
                 let builtin = match self.call_builtin_op(def, args, &vals)? {
                     Some(v) => Some(v),
-                    None => self.call_intrinsic(def, args, &vals)?,
+                    None => match self.call_intrinsic(def, args, &vals)? {
+                        Some(v) => Some(v),
+                        None => self.call_libm(def, &vals)?,
+                    },
                 };
                 if let Some(v) = builtin {
                     self.write(&dest, v)?;

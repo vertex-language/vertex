@@ -189,7 +189,7 @@ impl<'a, 'tcx> Validator<'a, 'tcx> {
                         }
                         for (i, t) in fields.iter().zip(&tys) {
                             let ft = tcx.erase_regions(tcx.instantiate(tcx.type_of(v.fields[*i].did), args));
-                            if !same(ft, *t) {
+                            if !same(ft, *t) && !contains_alias(ft) && !contains_alias(*t) {
                                 self.err(format!("{at}: field {i} given `{}`, wants `{}`", tcx.ty_to_string(*t), tcx.ty_to_string(ft)));
                             }
                         }
@@ -211,7 +211,7 @@ impl<'a, 'tcx> Validator<'a, 'tcx> {
                 if let StatementKind::Assign(a) = &st.kind {
                     let pt = self.place_ty(&a.0, &at);
                     let rt = self.rvalue_ty(&a.1, pt, &at);
-                    if !same(pt, rt) && !matches!(rt.kind(), TyKind::Never) {
+                    if !same(pt, rt) && !matches!(rt.kind(), TyKind::Never) && !contains_alias(pt) && !contains_alias(rt) {
                         self.err(format!("{at}: assigning `{}` to a place of type `{}`", tcx.ty_to_string(rt), tcx.ty_to_string(pt)));
                     }
                 }

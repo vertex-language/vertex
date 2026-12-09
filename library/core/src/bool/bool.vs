@@ -1,15 +1,19 @@
-/// Boolean utilities (`core/bool`).
+// Methods of `bool` (Rust's `bool.rs`).
+
 package bool
 
 import { Option } from "core/option"
 import { FnOnce } from "core/ops"
 
-/// Returns `Option.Some(t)` if `cond` is `true`, or `Option.None` otherwise.
-public func thenSome<T>(cond: bool, t: T) -> Option<T> {
-    if cond { Option.Some(t) } else { Option.None }
-}
+implement bool {
+    /// `Option.Some(t)` if `self` is `true`, `Option.None` otherwise. `t` is
+    /// evaluated either way; `then` evaluates lazily.
+    public func thenSome<T>(self, t: T) -> Option<T> {
+        if self { Option.Some(t) } else { Option.None }
+    }
 
-/// Returns `Option.Some(f())` if `cond` is `true`, or `Option.None` otherwise.
-public func then<T, F: FnOnce() -> T>(cond: bool, f: F) -> Option<T> {
-    if cond { Option.Some(f()) } else { Option.None }
+    /// `Option.Some(f())` if `self` is `true`, `Option.None` otherwise.
+    public func then<T, F: FnOnce() -> T>(self, f: F) -> Option<T> {
+        if self { Option.Some(f()) } else { Option.None }
+    }
 }

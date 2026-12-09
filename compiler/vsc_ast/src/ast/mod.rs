@@ -151,6 +151,26 @@ impl Attribute {
     pub fn is_doc_comment(&self) -> bool {
         matches!(self.kind, AttrKind::DocComment(..))
     }
+
+    /// The string argument of `@name("text")` or `@name = "text"`.
+    pub fn value_str(&self) -> Option<Symbol> {
+        let AttrKind::Normal(n) = &self.kind else { return None };
+        let is_str = |lit: &token::Lit| matches!(lit.kind, token::LitKind::Str | token::LitKind::StrRaw(_));
+        match &n.args {
+            AttrArgs::Eq { expr, .. } => match &expr.kind {
+                ExprKind::Lit(lit) if is_str(lit) => Some(lit.symbol),
+                _ => None,
+            },
+            AttrArgs::Delimited(d) => match d.tokens.as_slice() {
+                [TokenTree::Token(t)] => match t.kind {
+                    token::TokenKind::Literal(lit) if is_str(&lit) => Some(lit.symbol),
+                    _ => None,
+                },
+                _ => None,
+            },
+            AttrArgs::Empty => None,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

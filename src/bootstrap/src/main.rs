@@ -6,8 +6,11 @@
 //!
 //! ```text
 //! ./x build                 build the compiler and tools
-//! ./x test                  tidy, unit tests, then tests/ui and the pairs
+//! ./x test                  tidy, unit tests, tests/ui and the pairs, then
+//!                           the library tests
 //! ./x test tests/ui [FILTER] [--bless]
+//! ./x test library [FILTER] the library tests: `library/coretests`, built
+//!                           by the back end and run natively
 //! ./x test tests/ui pairs --bless   rerun tests/rust with rustc
 //! ./x check                 cargo check
 //! ./x fmt                   rustfmt the workspace
@@ -60,15 +63,19 @@ fn test(root: &Path, args: &[String]) -> bool {
     let bless = args.iter().any(|a| a == "--bless");
     let rest: Vec<&String> = args.iter().filter(|a| *a != "--bless").collect();
     let only_ui = rest.first().is_some_and(|a| a.trim_end_matches('/') == "tests/ui");
-    let filters: Vec<String> = rest.iter().skip(usize::from(only_ui)).map(|s| s.to_string()).collect();
+    let only_library = rest.first().is_some_and(|a| a.trim_end_matches('/') == "library");
+    let filters: Vec<String> = rest.iter().skip(usize::from(only_ui || only_library)).map(|s| s.to_string()).collect();
 
     if !cargo(root, &["build", "-q", "-p", "vsc", "-p", "compiletest", "-p", "vertex"]) {
         return false;
     }
+    let target = root.join("target/debug");
+    if only_library {
+        return library_tests(root, &target, &filters);
+    }
     if !only_ui && !(tidy(root) && cargo(root, &["test", "-q", "--workspace"])) {
         return false;
     }
-    let target = root.join("target/debug");
     let mut cmd = Command::new(target.join("compiletest"));
     cmd.arg("--vsc").arg(target.join("vsc")).arg("--root").arg(root);
     if bless {
@@ -76,5 +83,21 @@ fn test(root: &Path, args: &[String]) -> bool {
     }
     cmd.args(&filters);
     println!("$ compiletest tests/ui");
-    cmd.status().is_ok_and(|s| s.success())
+    if !cmd.status().is_ok_and(|s| s.success()) {
+        return false;
+    }
+    only_ui || library_tests(root, &target, &[])
+}
+
+/// Runs `library/coretests` (Rust's `library/coretests`) with `vertex test`:
+/// `core` compiled by the back end, where `tests/ui` runs in the MIR
+/// interpreter.
+fn library_tests(root: &Path, target: &Path, filters: &[String]) -> bool {
+    println!("$ vertex test (library/coretests)");
+    Command::new(target.join("vertex"))
+        .arg("test")
+        .args(filters)
+        .current_dir(root.join("library/coretests"))
+        .status()
+        .is_ok_and(|s| s.success())
 }

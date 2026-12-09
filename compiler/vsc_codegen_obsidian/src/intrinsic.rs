@@ -466,6 +466,35 @@ fn codegen_named_intrinsic<'a, 'tcx>(
             bx.call_panic_abort("explicit abort");
             true
         }
+        "type_id" => {
+            let ty = fn_args.iter().find_map(|a| match a {
+                vsc_middle::ty::GenericArg::Type(t) => Some(*t),
+                _ => None,
+            });
+            if let Some(ty) = ty {
+                let id = bx.cx.tcx.type_id_hash(ty);
+                let v = bx.cx.const_uint_big(bx.cx.type_i128(), id);
+                bx.store_operand(OperandValue::Immediate(v), dest);
+                return true;
+            }
+            false
+        }
+        "discriminant_value" => {
+            let ty = fn_args.iter().find_map(|a| match a {
+                vsc_middle::ty::GenericArg::Type(t) => Some(*t),
+                _ => None,
+            });
+            if let (Some(ty), Some(arg)) = (ty, args.first())
+                && let OperandValue::Immediate(ptr) = arg.val
+            {
+                let layout = bx.cx.layout_of(ty);
+                let place = PlaceRef::new_sized(ptr, layout);
+                let val = bx.codegen_discriminant(place, dest.layout);
+                bx.store_operand(val, dest);
+                return true;
+            }
+            false
+        }
         "type_name" => {
             let ty = fn_args.iter().find_map(|a| match a {
                 vsc_middle::ty::GenericArg::Type(t) => Some(*t),

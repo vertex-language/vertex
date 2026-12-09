@@ -116,10 +116,10 @@ fn imports_are_per_file() {
 #[test]
 fn missing_crates() {
     let (_, errors) = one(
-        "package main\nimport \"fs\"\nimport \"http\"\nimport \"@acme/web\"\nimport \"./nothere\"\nimport \"../up\"\nimport \"std/io\"\n",
+        "package main\nimport \"signal\"\nimport \"http\"\nimport \"@acme/web\"\nimport \"./nothere\"\nimport \"../up\"\nimport \"std/io\"\n",
     );
-    assert!(errors.contains("error[E0463]: can't find package `fs`"), "{errors}");
-    assert!(errors.contains("`fs` is part of the standard library, which vsc can't build yet"), "{errors}");
+    assert!(errors.contains("error[E0463]: can't find package `signal`"), "{errors}");
+    assert!(errors.contains("`signal` is part of the standard library, which vsc can't build yet"), "{errors}");
     assert!(errors.contains("error[E0463]: can't find package `http`"), "{errors}");
     assert!(errors.contains("add `http` to `[dependencies]` in `vs.mod`"), "{errors}");
     assert!(errors.contains("error[E0463]: can't find package `@acme/web`"), "{errors}");

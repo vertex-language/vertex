@@ -218,6 +218,30 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                     self.option(Some(Value::Int(*start)))
                 }
             }
+            "type_id" => {
+                let Some(ty) = ty_arg(0) else {
+                    return self.ub("`type_id` missing type argument");
+                };
+                let id = self.tcx.type_id_hash(ty);
+                Value::Int(Int::from_bits(id, 128, false))
+            }
+            "discriminant_value" => {
+                let Some(ty) = ty_arg(0) else {
+                    return self.ub("`discriminant_value` missing type argument");
+                };
+                let bits: u128 = if let Some(arg) = vals.first() {
+                    let loc = self.deref_value(arg)?;
+                    let v = self.read(&loc)?;
+                    if let (TyKind::Adt(adt, _), Value::Adt { variant, .. }) = (ty.kind(), v) {
+                        vsc_mir_build::builder::discriminant_value(self.tcx, *adt, variant) as u128
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
+                Value::Int(Int::from_bits(bits, 64, false))
+            }
             "size_of" => {
                 let Some(ty) = ty_arg(0) else {
                     return self.ub("`size_of` missing type argument");
@@ -441,6 +465,34 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                 Value::F64(f) => Value::F64(f.round_ties_even()),
                 _ => return self.ub("`roundevenf64` on non-float64"),
             },
+            // Reinterpreting one scalar as another of the same size
+            // (`float64.toBits`); anything else is beyond this memory model.
+            "transmute" => {
+                let bits = match vals[0] {
+                    Value::Int(i) => Some((i.bits, i.size)),
+                    Value::F32(f) => Some((f.to_bits() as u128, 32)),
+                    Value::F64(f) => Some((f.to_bits() as u128, 64)),
+                    Value::Char(c) => Some((c as u128, 32)),
+                    Value::Bool(b) => Some((b as u128, 8)),
+                    _ => None,
+                };
+                let dst = last_ty.unwrap_or(self.tcx.types.error);
+                let dst_size = match *dst.kind() {
+                    ty::TyKind::Float(ty::FloatTy::F32) | ty::TyKind::Char => Some(32),
+                    ty::TyKind::Float(ty::FloatTy::F64) => Some(64),
+                    ty::TyKind::Bool => Some(8),
+                    _ => self.int_size(dst).map(|(size, _)| size),
+                };
+                match (bits, dst_size) {
+                    (Some((bits, size)), Some(d)) if size == d => {
+                        if matches!(dst.kind(), ty::TyKind::Char) && char::from_u32(bits as u32).is_none() {
+                            return self.ub("transmuting an invalid `char`");
+                        }
+                        self.scalar(bits, dst)
+                    }
+                    _ => return self.unsupported("`transmute` other than between scalars of one size"),
+                }
+            }
             other => {
                 let _ = ty_arg;
                 return self.unsupported(format!("the intrinsic `{other}`"));
@@ -490,6 +542,85 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
             }
             _ => return Ok(None),
         }))
+    }
+
+    /// The C math library functions `std`'s float methods call (`sin`,
+    /// `pow`, ...), by link name: `None` if `def` isn't one.
+    pub fn call_libm(&mut self, def: DefId, vals: &[Value<'tcx>]) -> InterpResult<Option<Value<'tcx>>> {
+        let tcx = self.tcx;
+        if !tcx.opt_parent(def).is_some_and(|p| tcx.def_kind(p) == DefKind::ForeignMod) {
+            return Ok(None);
+        }
+        let name = tcx.codegen_fn_attrs(def).symbol_name.unwrap_or_else(|| tcx.item_name(def));
+        let name = name.as_str();
+        // No function below ends in `f` but for its `float32` form.
+        let (base, f32) = match name.strip_suffix('f') {
+            Some(b) => (b, true),
+            None => (name, false),
+        };
+        let mut xs = [0f64; 3];
+        for (i, v) in vals.iter().enumerate().take(3) {
+            xs[i] = match *v {
+                Value::F64(x) => x,
+                Value::F32(x) => x as f64,
+                _ => return Ok(None),
+            };
+        }
+        let [x, a, b] = xs;
+        // An `f32` function computes in `f32`, as the C library's does.
+        let r32 = |g: fn(f32) -> f32| g(x as f32) as f64;
+        let r = match (base, f32) {
+            ("fma", false) => x.mul_add(a, b),
+            ("fma", true) => (x as f32).mul_add(a as f32, b as f32) as f64,
+            ("pow", false) => x.powf(a),
+            ("pow", true) => (x as f32).powf(a as f32) as f64,
+            ("hypot", false) => x.hypot(a),
+            ("hypot", true) => (x as f32).hypot(a as f32) as f64,
+            ("atan2", false) => x.atan2(a),
+            ("atan2", true) => (x as f32).atan2(a as f32) as f64,
+            ("exp", false) => x.exp(),
+            ("exp", true) => r32(f32::exp),
+            ("exp2", false) => x.exp2(),
+            ("exp2", true) => r32(f32::exp2),
+            ("expm1", false) => x.exp_m1(),
+            ("expm1", true) => r32(f32::exp_m1),
+            ("log", false) => x.ln(),
+            ("log", true) => r32(f32::ln),
+            ("log2", false) => x.log2(),
+            ("log2", true) => r32(f32::log2),
+            ("log10", false) => x.log10(),
+            ("log10", true) => r32(f32::log10),
+            ("log1p", false) => x.ln_1p(),
+            ("log1p", true) => r32(f32::ln_1p),
+            ("cbrt", false) => x.cbrt(),
+            ("cbrt", true) => r32(f32::cbrt),
+            ("sin", false) => x.sin(),
+            ("sin", true) => r32(f32::sin),
+            ("cos", false) => x.cos(),
+            ("cos", true) => r32(f32::cos),
+            ("tan", false) => x.tan(),
+            ("tan", true) => r32(f32::tan),
+            ("asin", false) => x.asin(),
+            ("asin", true) => r32(f32::asin),
+            ("acos", false) => x.acos(),
+            ("acos", true) => r32(f32::acos),
+            ("atan", false) => x.atan(),
+            ("atan", true) => r32(f32::atan),
+            ("sinh", false) => x.sinh(),
+            ("sinh", true) => r32(f32::sinh),
+            ("cosh", false) => x.cosh(),
+            ("cosh", true) => r32(f32::cosh),
+            ("tanh", false) => x.tanh(),
+            ("tanh", true) => r32(f32::tanh),
+            ("asinh", false) => x.asinh(),
+            ("asinh", true) => r32(f32::asinh),
+            ("acosh", false) => x.acosh(),
+            ("acosh", true) => r32(f32::acosh),
+            ("atanh", false) => x.atanh(),
+            ("atanh", true) => r32(f32::atanh),
+            _ => return Ok(None),
+        };
+        Ok(Some(if f32 { Value::F32(r as f32) } else { Value::F64(r) }))
     }
 
     /// The operator traits' methods for the primitive types, which the

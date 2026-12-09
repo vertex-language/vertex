@@ -199,7 +199,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 TokenKind::Ident(name, _) => {
-                    let ok_keyword = [kw::Mut, kw::Const, kw::Dyn, kw::Impl, kw::Func, kw::As, kw::SelfUpper, kw::Underscore, kw::For, kw::Unsafe, kw::Extern];
+                    let ok_keyword = [kw::Mut, kw::Const, kw::Dyn, kw::Impl, kw::Func, kw::As, kw::SelfUpper, kw::Underscore, kw::For, kw::Unsafe, kw::Extern, kw::Static];
                     if !t.is_non_keyword_ident() && !ok_keyword.contains(name) {
                         return false;
                     }

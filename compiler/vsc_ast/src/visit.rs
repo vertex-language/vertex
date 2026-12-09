@@ -802,6 +802,10 @@ pub fn walk_builtin<'a, V: Visitor<'a>>(v: &mut V, b: &'a BuiltinCall) {
     };
     match &b.kind {
         BuiltinKind::Print { args, .. } | BuiltinKind::Format(args) => walk_format_args(v, args),
+        BuiltinKind::Write { dest, args, .. } => {
+            v.visit_expr(dest);
+            walk_format_args(v, args);
+        }
         BuiltinKind::Panic(f) | BuiltinKind::Todo(f) | BuiltinKind::Unreachable(f) => fmt(v, f),
         BuiltinKind::Assert { cond, msg } => {
             v.visit_expr(cond);

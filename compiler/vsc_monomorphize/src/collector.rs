@@ -187,12 +187,18 @@ fn collect_instance<'tcx>(
     }
 }
 
+fn normalize_drop_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Ty<'tcx> {
+    let ty = tcx.reveal_opaque(tcx.erase_regions(ty));
+    tcx.layout_of(ty).map(|l| l.ty).unwrap_or(ty)
+}
+
 fn collect_drop_glue<'tcx>(
     tcx: TyCtxt<'tcx>,
     ty: Ty<'tcx>,
     visited: &mut FxHashSet<MonoItem<'tcx>>,
     worklist: &mut VecDeque<MonoItem<'tcx>>,
 ) {
+    let ty = normalize_drop_ty(tcx, ty);
     match *ty.kind() {
         TyKind::Adt(adt, args) => {
             if tcx.is_lang_item(adt.did(), LangItem::Class) && args.len() == 1 {
@@ -202,7 +208,7 @@ fn collect_drop_glue<'tcx>(
                         enqueue(tcx, MonoItem::Fn(Instance::new_raw(dtor, inner_args)), visited, worklist);
                     }
                     for field in &inner_adt.non_enum_variant().fields {
-                        let fty = field.ty(tcx, inner_args);
+                        let fty = normalize_drop_ty(tcx, field.ty(tcx, inner_args));
                         if tcx.needs_drop_raw(fty) {
                             enqueue(
                                 tcx,
@@ -226,7 +232,7 @@ fn collect_drop_glue<'tcx>(
             }
             for variant in adt.variants() {
                 for field in &variant.fields {
-                    let fty = field.ty(tcx, args);
+                    let fty = normalize_drop_ty(tcx, field.ty(tcx, args));
                     if tcx.needs_drop_raw(fty) {
                         enqueue(
                             tcx,
@@ -240,6 +246,7 @@ fn collect_drop_glue<'tcx>(
         }
         TyKind::Tuple(elems) => {
             for &e in elems {
+                let e = normalize_drop_ty(tcx, e);
                 if tcx.needs_drop_raw(e) {
                     enqueue(
                         tcx,
@@ -251,6 +258,7 @@ fn collect_drop_glue<'tcx>(
             }
         }
         TyKind::Array(elem, _) | TyKind::Slice(elem) => {
+            let elem = normalize_drop_ty(tcx, elem);
             if tcx.needs_drop_raw(elem) {
                 enqueue(
                     tcx,
@@ -262,7 +270,7 @@ fn collect_drop_glue<'tcx>(
         }
         TyKind::Closure(def_id, args) => {
             for &upvar in tcx.closure_upvars(def_id) {
-                let uty = tcx.erase_regions(tcx.instantiate(upvar, args));
+                let uty = normalize_drop_ty(tcx, tcx.instantiate(upvar, args));
                 if tcx.needs_drop_raw(uty) {
                     enqueue(
                         tcx,
@@ -278,7 +286,7 @@ fn collect_drop_glue<'tcx>(
             let coro = tcx.coroutine_layout(def_id);
             for vfields in &coro.variant_fields {
                 for &raw_ty in vfields {
-                    let fty = tcx.reveal_opaque(tcx.erase_regions(tcx.instantiate(raw_ty, parent_args)));
+                    let fty = normalize_drop_ty(tcx, tcx.instantiate(raw_ty, parent_args));
                     if tcx.needs_drop_raw(fty) {
                         enqueue(
                             tcx,
@@ -341,7 +349,7 @@ fn collect_body<'tcx>(
             }
             TerminatorKind::Drop { place, .. } => {
                 let raw_ty = place_ty(tcx, body, place);
-                let mono_ty = tcx.reveal_opaque(instance.instantiate_ty(tcx, raw_ty));
+                let mono_ty = normalize_drop_ty(tcx, instance.instantiate_ty(tcx, raw_ty));
                 if tcx.needs_drop_raw(mono_ty) {
                     let glue = Instance::resolve_drop_in_place(tcx, mono_ty);
                     enqueue(tcx, MonoItem::Fn(glue), visited, worklist);

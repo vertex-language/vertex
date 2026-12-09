@@ -23,7 +23,7 @@ fn expand(body: &str) -> (Vec<ExprKind>, String) {
         id: vsc_ast::DUMMY_NODE_ID,
         span: vsc_span::DUMMY_SP,
     };
-    crate::expand_builtins(&psess, &mut krate);
+    crate::expand_builtins(&psess, &mut krate, true);
     let ItemKind::Fn(f) = &krate.root.files[0].items[0].kind else { panic!() };
     let exprs = f
         .body

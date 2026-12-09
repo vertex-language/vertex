@@ -29,6 +29,7 @@ mod expr;
 mod method;
 mod op;
 mod pat;
+mod unused;
 mod upvar;
 
 #[cfg(test)]
@@ -104,7 +105,11 @@ fn typeck<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> TypeckResults<'tcx> {
             fcx.check_fn_body(body, &[], ty);
         }
     }
-    fcx.finish()
+    let results = fcx.finish();
+    if !results.tainted_by_errors {
+        unused::check_body(tcx, body, &results);
+    }
+    results
 }
 
 /// What a breakable expression (`loop`, a labeled block) collects from its

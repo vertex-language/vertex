@@ -5,12 +5,15 @@ import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { Default } from "core/default"
 import { Ordering, PartialEq, Eq, PartialOrd, Ord } from "core/cmp"
+import { Hash, Hasher } from "core/hash"
 import { Infallible, From } from "core/convert"
-import { ControlFlow, FromResidual, Try, FnOnce } from "core/ops"
+import { ControlFlow, FromResidual, Try, FnOnce, Deref, DerefMut } from "core/ops"
 import { Option } from "core/option"
 import { Debug } from "core/fmt"
+import { unreachableUnchecked } from "core/hint"
 
 /// `Result` is a type that represents either success (`Ok`) or failure (`Err`).
+@mustUse("this `Result` may be an `Err` variant, which should be handled")
 public enum Result<T, E> {
     Ok(T)
     Err(E)
@@ -70,6 +73,50 @@ implement<T, E> Result<T, E> {
         }
     }
 
+    public func asDeref(&self) -> Result<&<T as Deref>.Target, &E> where T: Deref {
+        match self {
+            Result.Ok(x) => Result.Ok(x.deref())
+            Result.Err(e) => Result.Err(e)
+        }
+    }
+
+    public func asDerefMut(&mut self) -> Result<&mut <T as Deref>.Target, &mut E> where T: DerefMut {
+        match self {
+            Result.Ok(x) => Result.Ok(x.derefMut())
+            Result.Err(e) => Result.Err(e)
+        }
+    }
+
+    public func inspect<F: for<a> FnOnce(&a T)>(self, f: F) -> Result<T, E> {
+        if let Result.Ok(x) = &self {
+            f(x)
+        }
+        self
+    }
+
+    public func inspectErr<F: for<a> FnOnce(&a E)>(self, f: F) -> Result<T, E> {
+        if let Result.Err(e) = &self {
+            f(e)
+        }
+        self
+    }
+
+    /// Returns the contained `Ok` value without checking that the value is not an `Err`.
+    public unsafe func unwrapUnchecked(self) -> T {
+        match self {
+            Result.Ok(t) => t
+            Result.Err(_) => unsafe { unreachableUnchecked() }
+        }
+    }
+
+    /// Returns the contained `Err` value without checking that the value is not an `Ok`.
+    public unsafe func unwrapErrUnchecked(self) -> E {
+        match self {
+            Result.Ok(_) => unsafe { unreachableUnchecked() }
+            Result.Err(e) => e
+        }
+    }
+
     public func map<U, F: FnOnce(T) -> U>(self, op: F) -> Result<U, E> {
         match self {
             Result.Ok(t) => Result.Ok(op(t))
@@ -88,6 +135,13 @@ implement<T, E> Result<T, E> {
         match self {
             Result.Ok(t) => f(t)
             Result.Err(e) => default(e)
+        }
+    }
+
+    public func mapOrDefault<U: Default, F: FnOnce(T) -> U>(self, f: F) -> U {
+        match self {
+            Result.Ok(t) => f(t)
+            Result.Err(_) => U.default()
         }
     }
 
@@ -171,6 +225,26 @@ implement<T: Debug, E> Result<T, E> {
             Result.Err(e) => e
         }
     }
+
+    /// The `Err` value; panics with `msg` and the `Ok` value otherwise.
+    @trackCaller
+    public func expectErr(self, msg: &string) -> E {
+        match self {
+            Result.Ok(t) => panic("{msg}: {t:?}")
+            Result.Err(e) => e
+        }
+    }
+}
+
+implement<T, E> Result<Option<T>, E> {
+    /// Transposes a `Result` of an `Option` into an `Option` of a `Result`.
+    public func transpose(self) -> Option<Result<T, E>> {
+        match self {
+            Result.Ok(Option.Some(x)) => Option.Some(Result.Ok(x))
+            Result.Ok(Option.None) => Option.None
+            Result.Err(e) => Option.Some(Result.Err(e))
+        }
+    }
 }
 
 implement<T: Default, E> Result<T, E> {
@@ -231,6 +305,10 @@ implement<T, E> Try for Result<T, E> {
     type Output = T
     type Residual = Result<Infallible, E>
 
+    func fromOutput(output: T) -> Result<T, E> {
+        Result.Ok(output)
+    }
+
     func branch(self) -> ControlFlow<Result<Infallible, E>, T> {
         match self {
             Result.Ok(v) => ControlFlow.Continue(v)
@@ -245,6 +323,21 @@ implement<T, E, F: From<E>> FromResidual<Result<Infallible, E>> for Result<T, F>
             Result.Err(F.from(e))
         } else {
             loop {}
+        }
+    }
+}
+
+implement<T: Hash, E: Hash> Hash for Result<T, E> {
+    func hash<H: Hasher>(&self, state: &mut H) {
+        match self {
+            Result.Ok(v) => {
+                state.writeU8(0)
+                v.hash(state)
+            }
+            Result.Err(e) => {
+                state.writeU8(1)
+                e.hash(state)
+            }
         }
     }
 }

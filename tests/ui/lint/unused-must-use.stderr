@@ -1,0 +1,46 @@
+warning: unused `Handle` that must be used
+  --> $DIR/unused-must-use.vs:26:5
+   |
+26 |     open() //~ WARN unused `Handle` that must be used
+   |     ^^^^^^
+   |
+   = note: this `Handle` must be closed
+help: use `let _ = ...` to ignore the resulting value
+   |
+26 |     let _ = open() //~ WARN unused `Handle` that must be used
+   |     ++++++++
+
+warning: unused `Token` that must be used
+  --> $DIR/unused-must-use.vs:27:5
+   |
+27 |     token() //~ WARN unused `Token` that must be used
+   |     ^^^^^^^
+help: use `let _ = ...` to ignore the resulting value
+   |
+27 |     let _ = token() //~ WARN unused `Token` that must be used
+   |     ++++++++
+
+warning: unused return value of `total` that must be used
+  --> $DIR/unused-must-use.vs:28:5
+   |
+28 |     total(1, 2) //~ WARN unused return value of `total` that must be used
+   |     ^^^^^^^^^^^
+   |
+   = note: the sum is the point
+help: use `let _ = ...` to ignore the resulting value
+   |
+28 |     let _ = total(1, 2) //~ WARN unused return value of `total` that must be used
+   |     ++++++++
+
+warning: unused function literal that must be used
+  --> $DIR/unused-must-use.vs:29:5
+   |
+29 |     (func(x: int32) -> int32 { x }) //~ WARN unused function literal that must be used
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: function literals are lazy and do nothing unless called
+help: use `let _ = ...` to ignore the resulting value
+   |
+29 |     let _ = (func(x: int32) -> int32 { x }) //~ WARN unused function literal that must be used
+   |     ++++++++
+

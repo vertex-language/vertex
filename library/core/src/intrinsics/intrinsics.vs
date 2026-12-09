@@ -24,6 +24,9 @@ public func needsDrop<T>() -> bool { loop {} }
 @intrinsic("transmute")
 public unsafe func transmute<Src, Dst>(src: Src) -> Dst { loop {} }
 
+@intrinsic("discriminant_value")
+public func discriminantValue<T>(v: &T) -> uint64 { 0 }
+
 @intrinsic("black_box")
 public func blackBox<T>(dummy: T) -> T { loop {} }
 

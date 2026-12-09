@@ -298,8 +298,10 @@ Rust: [keywords.md](https://doc.rust-lang.org/reference/keywords.html)
     | `union`
 
 @root BUILTIN_NAMES ->
-      `print` | `println` | `eprint` | `eprintln` | `format` | `vec`
-    | `assert` | `assertEq` | `panic` | `todo` | `unreachable`
+      `print` | `println` | `eprint` | `eprintln` | `format` | `writeln` | `vec`
+    | `assert` | `assertEq` | `assertNe` | `panic` | `todo` | `unreachable`
+    | `debugAssert` | `debugAssertEq` | `debugAssertNe` | `dbg`
+    | `stringify` | `includeStr` | `includeBytes` | `compileError`
     | `asm` | `nakedAsm` | `globalAsm`
     | `never` | `cstring`
     | `c_char` | `c_schar` | `c_uchar` | `c_short` | `c_ushort`
@@ -311,6 +313,7 @@ Rust: [keywords.md](https://doc.rust-lang.org/reference/keywords.html)
 
 - Changed `WEAK_KEYWORDS` (exceptions 1, 12, 13): Adds `from` (for `import … from "…"`). `'static` is replaced by `static` (already a strict keyword), and `macro_rules` goes with user macros.
 - Added `BUILTIN_NAMES` (exceptions 2, 11, 12): Built-in names. They are reserved and can't be redeclared, unlike Go's built-ins.
+- `write` and `concat` are built-ins without being reserved, since `write` is a common method name and slices have a `concat` method: `write(f, "…", args)` is the built-in only when its second argument is a string literal, and `concat(…)` only when every argument is a literal.
 
 ### Identifiers
 
@@ -1405,7 +1408,7 @@ VecExpression -> `vec` `[` ArrayElements? `]`
 **Changes from Rust:**
 
 - Changed `ExpressionWithoutBlockNoAttrs` (exceptions 12, 14): `ClosureExpression` → `FunctionLiteral`. `MacroInvocation` → `BuiltinExpression`.
-- Added `BuiltinExpression` (exception 12): Built-ins with their own argument syntax. The others (`println`, `format`, `assert`, `panic`, …) are ordinary calls.
+- Added `BuiltinExpression` (exception 12): Built-ins with their own argument syntax. The others (`println`, `format`, `assert`, `panic`, …) are ordinary calls. `write` is a built-in only when its second argument is a string literal (`write(f, "{x}")`), so functions named `write` (`ptr.write`) keep the name.
 - Added `VecExpression` (exception 12): Rust's `vec![…]` without the `!`, keeping its brackets.
 
 *Expression precedence* (strongest first, unchanged from Rust)

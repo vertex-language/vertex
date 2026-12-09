@@ -96,7 +96,7 @@ implement Path {
         match s.rfind("/") {
             Option.None => Option.Some("")
             Option.Some(0) => Option.Some("/")
-            Option.Some(idx) => Option.Some(s.slice(0, idx))
+            Option.Some(idx) => Option.Some(&s[..idx])
         }
     }
 
@@ -121,7 +121,7 @@ implement Path {
         match s.rfind("/") {
             Option.None => Option.Some(s)
             Option.Some(idx) => {
-                let tail = s.slice(idx + 1, s.len())
+                let tail = &s[idx + 1..]
                 if tail.isEmpty() || tail == "." || tail == ".." {
                     Option.None
                 } else {
@@ -141,7 +141,7 @@ implement Path {
                         if idx == 0 {
                             Option.Some(name)
                         } else {
-                            Option.Some(name.slice(0, idx))
+                            Option.Some(&name[..idx])
                         }
                     }
                     Option.None => Option.Some(name)
@@ -160,7 +160,7 @@ implement Path {
                         if idx == 0 || idx + 1 >= name.len() {
                             Option.None
                         } else {
-                            Option.Some(name.slice(idx + 1, name.len()))
+                            Option.Some(&name[idx + 1..])
                         }
                     }
                     Option.None => Option.None
@@ -211,7 +211,7 @@ func trimTrailingSlashes<a>(s: &a string) -> &a string {
     while end > 1 && bytes[end - 1] == 47 {
         end -= 1
     }
-    s.slice(0, end)
+    &s[..end]
 }
 
 implement Default for Path {

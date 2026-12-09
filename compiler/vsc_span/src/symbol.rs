@@ -129,6 +129,7 @@ symbols! {
         eprint,
         eprintln,
         format,
+        writeln,
         vec,
         assert,
         assertEq,
@@ -139,6 +140,14 @@ symbols! {
         asm,
         nakedAsm,
         globalAsm,
+        debugAssert,
+        debugAssertEq,
+        debugAssertNe,
+        dbg,
+        stringify,
+        includeStr,
+        includeBytes,
+        compileError,
         never,
         cstring,
         c_char,
@@ -156,6 +165,13 @@ symbols! {
         c_double,
         c_void,
         // End of built-in names.
+
+        // `write` is a built-in only as `write(dest, "…", …)`, and not
+        // reserved: it is also the name of ordinary functions (`ptr.write`).
+        write,
+        // Like `write`: a built-in only when every argument is a literal
+        // (`concat("v", 2)`), since slices have a `concat` method.
+        concat,
 
         // Primitive type names (exception 2).
         bool,

@@ -302,6 +302,8 @@ pub enum BuiltinKind {
     Print { newline: bool, stderr: bool, args: P<FormatArgs> },
     /// `format(…)`: a `string`.
     Format(P<FormatArgs>),
+    /// `write(dest, "…", …)`, or `writeln` when `newline`: `dest.writeFmt(…)`.
+    Write { dest: P<Expr>, newline: bool, args: P<FormatArgs> },
     Panic(Option<P<FormatArgs>>),
     Todo(Option<P<FormatArgs>>),
     Unreachable(Option<P<FormatArgs>>),
@@ -318,6 +320,8 @@ impl BuiltinKind {
             BuiltinKind::Print { newline: false, stderr: true, .. } => "eprint",
             BuiltinKind::Print { newline: true, stderr: true, .. } => "eprintln",
             BuiltinKind::Format(_) => "format",
+            BuiltinKind::Write { newline: false, .. } => "write",
+            BuiltinKind::Write { newline: true, .. } => "writeln",
             BuiltinKind::Panic(_) => "panic",
             BuiltinKind::Todo(_) => "todo",
             BuiltinKind::Unreachable(_) => "unreachable",

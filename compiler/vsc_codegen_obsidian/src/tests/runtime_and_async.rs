@@ -222,14 +222,11 @@ import { Ordering, min, max, clamp, Reverse, Ord } from "cmp"
 import { sizeOf, alignOf, swap, replace } from "mem"
 import { NonNull, copyNonoverlapping, writeBytes } from "ptr"
 import { Cell } from "cell"
-import { NonZeroUint32, countOnesU32, leadingZerosU32, trailingZerosU32, swapBytesU32, rotateLeftU32Val, sqrtF64, absF64 } from "num"
+import { NonZeroUint32 } from "num"
 import { Ordering as MemOrder, AtomicInt64, fence } from "sync/atomic"
-import { isAsciiDigit, toAsciiUppercase } from "ascii"
 import { Duration } from "time"
 import { Hasher, Hash, FnvHasher } from "hash"
 import { len as sliceLen, first, last } from "slice"
-import { thenSome } from "bool"
-import { lenUtf8, toDigit } from "char"
 import { blackBox, spinLoop } from "hint"
 
 func divide(a: int64, b: int64) -> Option<int64> {
@@ -282,16 +279,17 @@ func main() -> int32 {
     let casOk = atom.compareExchange(15, 42, MemOrder.SeqCst, MemOrder.Acquire).isOk()
     fence(MemOrder.SeqCst)
     if oldAtom == 10 && casOk && atom.load(MemOrder.Acquire) == 42 { score += 1 }
-    // num bit & math intrinsics
+    // num bit & math methods
+    let rotl: uint32 = 0x80000001
     if NonZeroUint32.new(0).isNone()
         && NonZeroUint32.new(7).unwrap().get() == 7
-        && countOnesU32(0b1101) == 3
-        && leadingZerosU32(1) == 31
-        && trailingZerosU32(8) == 3
-        && swapBytesU32(0x11223344) == 0x44332211
-        && rotateLeftU32Val(0x80000001, 1) == 0x00000003
-        && sqrtF64(16.0) == 4.0
-        && absF64(-2.5) == 2.5
+        && (0b1101 as uint32).countOnes() == 3
+        && (1 as uint32).leadingZeros() == 31
+        && (8 as uint32).trailingZeros() == 3
+        && (0x11223344 as uint32).swapBytes() == 0x44332211
+        && rotl.rotateLeft(1) == 0x00000003
+        && (16.0 as float64).sqrt() == 4.0
+        && (-2.5 as float64).abs() == 2.5
     {
         score += 1
     }
@@ -302,16 +300,16 @@ func main() -> int32 {
     hv.hash(&mut hasher)
     let nums: [int64; 3] = [11, 22, 33]
     spinLoop()
-    if isAsciiDigit(57)
-        && toAsciiUppercase(97) == 65
+    if (57 as uint8).isAsciiDigit()
+        && (97 as uint8).toAsciiUppercase() == 65
         && d.asSecs() == 2
         && hasher.finish() != 0
         && sliceLen(&nums) == 3
         && *first(&nums).unwrap() == 11
         && *last(&nums).unwrap() == 33
-        && thenSome(true, 5).unwrap() == 5
-        && lenUtf8('Z') == 1
-        && toDigit('a', 16).unwrap() == 10
+        && true.thenSome(5).unwrap() == 5
+        && 'Z'.lenUtf8() == 1
+        && 'a'.toDigit(16).unwrap() == 10
         && blackBox(9) == 9
     {
         score += 1

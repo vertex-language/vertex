@@ -4,17 +4,21 @@
 package string
 
 import { Vec } from "alloc/vec"
+import { Cow } from "alloc/borrow"
 import { Clone } from "core/clone"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
 import { Default } from "core/default"
-import { Display, Debug, Formatter, Write, Result as FmtResult, encodeUtf8 } from "core/fmt"
+import { Display, Debug, Formatter, Write, Result as FmtResult } from "core/fmt"
 import { Hash, Hasher } from "core/hash"
-import { Iterator, IntoIterator, FromIterator } from "core/iter"
-import { Deref, Add, AddAssign } from "core/ops"
+import { Iterator, IntoIterator, FromIterator, Extend } from "core/iter"
+import { Deref, Add, AddAssign, FnMut } from "core/ops"
 import { Option } from "core/option"
 import { transmute } from "core/mem"
 import { fromRawParts } from "core/slice"
-import { Str, fromUtf8Unchecked } from "core/str"
+import { Str, Utf8Error, fromUtf8 as strFromUtf8, fromUtf8Unchecked } from "core/str"
+import { Result } from "core/result"
+import { Error } from "core/error"
+import { copy, copyNonoverlapping } from "core/ptr"
 
 /// A UTF-8–encoded, growable string (Vertex's `string`).
 @lang("String")
@@ -89,53 +93,243 @@ implement String {
     /// Appends the given `char` to the end of this `String`.
     public func push(&mut self, ch: char) {
         var buf: [uint8; 4] = [0, 0, 0, 0]
-        let n = encodeUtf8(ch, &mut buf)
-        let slice = unsafe { fromRawParts(buf.asPtr(), n) }
-        self.vec.extendFromSlice(slice)
+        self.vec.extendFromSlice(ch.encodeUtf8(&mut buf).asBytes())
     }
 
-    /// Removes the last character from the string buffer and returns it.
+    /// Removes the last char and returns it.
     public func pop(&mut self) -> Option<char> {
-        let len = self.vec.len()
-        if len == 0 {
-            return Option.None
-        }
-        var start = len - 1
-        while start > 0 && (self.vec[start] & 0xC0) == 0x80 {
-            start -= 1
-        }
-        let first = self.vec[start] as uint32
-        let code = if first < 0x80 {
-            first
-        } else if first < 0xE0 {
-            let b1 = (self.vec[start + 1] & 0x3F) as uint32
-            ((first & 0x1F) << 6) | b1
-        } else if first < 0xF0 {
-            let b1 = (self.vec[start + 1] & 0x3F) as uint32
-            let b2 = (self.vec[start + 2] & 0x3F) as uint32
-            ((first & 0x0F) << 12) | (b1 << 6) | b2
-        } else {
-            let b1 = (self.vec[start + 1] & 0x3F) as uint32
-            let b2 = (self.vec[start + 2] & 0x3F) as uint32
-            let b3 = (self.vec[start + 3] & 0x3F) as uint32
-            ((first & 0x07) << 18) | (b1 << 12) | (b2 << 6) | b3
-        }
-        self.vec.truncate(start)
-        // Safety: `code` was decoded from valid UTF-8.
-        let ch: char = unsafe { transmute<uint32, char>(code) }
-        Option.Some(ch)
+        let c = self.asStr().chars().nextBack()?
+        let n = self.len() - c.lenUtf8()
+        self.vec.truncate(n)
+        Option.Some(c)
     }
 
-    /// Truncates this `String`, removing all contents.
+    /// Empties the string, keeping its capacity.
     public func clear(&mut self) {
         self.vec.clear()
     }
 
-    /// Shortens this `String` to the specified byte length.
+    /// Shortens the string to `newLen` bytes; nothing happens if it is no
+    /// longer. Panics if `newLen` isn't a char boundary.
+    @trackCaller
     public func truncate(&mut self, newLen: uint) {
-        self.vec.truncate(newLen)
+        if newLen < self.len() {
+            assert(self.asStr().isCharBoundary(newLen), "assertion failed: self.is_char_boundary(new_len)")
+            self.vec.truncate(newLen)
+        }
+    }
+
+    /// Inserts `ch` at byte `idx`. Panics if `idx` isn't a char boundary.
+    @trackCaller
+    public func insert(&mut self, idx: uint, ch: char) {
+        var buf: [uint8; 4] = [0, 0, 0, 0]
+        self.insertStr(idx, ch.encodeUtf8(&mut buf))
+    }
+
+    /// Inserts `s` at byte `idx`. Panics if `idx` isn't a char boundary.
+    @trackCaller
+    public func insertStr(&mut self, idx: uint, s: &string) {
+        assert(self.asStr().isCharBoundary(idx), "assertion failed: self.is_char_boundary(idx)")
+        let len = self.len()
+        let n = s.len()
+        self.vec.reserve(n)
+        unsafe {
+            let p = self.vec.asMutPtr()
+            copy(p.add(idx) as *const uint8, p.add(idx + n), len - idx)
+            copyNonoverlapping(s.asPtr(), p.add(idx), n)
+            self.vec.setLen(len + n)
+        }
+    }
+
+    /// Removes the char at byte `idx` and returns it. Panics if `idx` isn't
+    /// the start of a char.
+    @trackCaller
+    public func remove(&mut self, idx: uint) -> char {
+        let c = match (&self.asStr()[idx..]).chars().next() {
+            Option.Some(c) => c
+            Option.None => panic("cannot remove a char from the end of a string")
+        }
+        let n = c.lenUtf8()
+        let len = self.len()
+        unsafe {
+            let p = self.vec.asMutPtr()
+            copy(p.add(idx + n) as *const uint8, p.add(idx), len - idx - n)
+            self.vec.setLen(len - n)
+        }
+        c
+    }
+
+    /// Keeps only the chars for which `f` holds.
+    public func retain<F: FnMut(char) -> bool>(&mut self, var f: F) {
+        let len = self.len()
+        var read: uint = 0
+        var write: uint = 0
+        while read < len {
+            let c = (&self.asStr()[read..len]).chars().next().unwrap()
+            let n = c.lenUtf8()
+            if f(c) {
+                if write != read {
+                    unsafe {
+                        let p = self.vec.asMutPtr()
+                        copy(p.add(read) as *const uint8, p.add(write), n)
+                    }
+                }
+                write += n
+            }
+            read += n
+        }
+        unsafe { self.vec.setLen(write) }
+    }
+
+    /// Splits the string at byte `at`: `self` keeps `[0, at)` and the rest
+    /// is returned. Panics if `at` isn't a char boundary.
+    @trackCaller
+    public func splitOff(&mut self, at: uint) -> String {
+        assert(self.asStr().isCharBoundary(at), "assertion failed: self.is_char_boundary(at)")
+        let other = String.from(&self.asStr()[at..])
+        self.vec.truncate(at)
+        other
+    }
+
+    /// Uppercases the ASCII letters in place.
+    public func makeAsciiUppercase(&mut self) {
+        self.vec.asMutSlice().makeAsciiUppercase()
+    }
+
+    /// Lowercases the ASCII letters in place.
+    public func makeAsciiLowercase(&mut self) {
+        self.vec.asMutSlice().makeAsciiLowercase()
+    }
+
+    /// `bytes` as a string, if they are valid UTF-8; else an error that gives
+    /// the bytes back.
+    public func fromUtf8(bytes: Vec<uint8>) -> Result<String, FromUtf8Error> {
+        match strFromUtf8(bytes.asSlice()) {
+            Result.Ok(_) => Result.Ok(String { vec: bytes })
+            Result.Err(error) => Result.Err(FromUtf8Error { bytes, error })
+        }
+    }
+
+    /// Decodes a UTF-8 byte slice into a `Cow<a, Str>`, replacing invalid
+    /// sequences with `char.REPLACEMENT_CHARACTER` (`U+FFFD`).
+    public func fromUtf8Lossy<a>(v: &a [uint8]) -> Cow<a, Str> {
+        var chunks = v.utf8Chunks()
+        let first = match chunks.next() {
+            Option.Some(c) => c
+            Option.None => return Cow.Borrowed("")
+        }
+        if first.invalid().isEmpty() {
+            return Cow.Borrowed(first.valid())
+        }
+        var out = String.withCapacity(v.len())
+        out.pushStr(first.valid())
+        out.push(char.REPLACEMENT_CHARACTER)
+        while let Option.Some(c) = chunks.next() {
+            out.pushStr(c.valid())
+            if !c.invalid().isEmpty() {
+                out.push(char.REPLACEMENT_CHARACTER)
+            }
+        }
+        Cow.Owned(out)
+    }
+
+    /// The string of the UTF-16 units `v`, if they are valid.
+    public func fromUtf16(v: &[uint16]) -> Result<String, FromUtf16Error> {
+        var out = String.withCapacity(v.len())
+        for r in char.decodeUtf16(v.iter().copied()) {
+            match r {
+                Result.Ok(c) => out.push(c)
+                Result.Err(_) => return Result.Err(FromUtf16Error)
+            }
+        }
+        Result.Ok(out)
+    }
+
+    /// The string of the UTF-16 units `v`, with `char.REPLACEMENT_CHARACTER`
+    /// for each unpaired surrogate.
+    public func fromUtf16Lossy(v: &[uint16]) -> String {
+        var out = String.withCapacity(v.len())
+        for r in char.decodeUtf16(v.iter().copied()) {
+            out.push(match r {
+                Result.Ok(c) => c
+                Result.Err(_) => char.REPLACEMENT_CHARACTER
+            })
+        }
+        out
     }
 }
+
+/// Why `String.fromUtf8` failed, with the bytes it was given.
+public struct FromUtf8Error {
+    bytes: Vec<uint8>
+    error: Utf8Error
+}
+
+implement FromUtf8Error {
+    /// The bytes that weren't UTF-8.
+    public func asBytes(&self) -> &[uint8] {
+        self.bytes.asSlice()
+    }
+
+    /// The bytes that weren't UTF-8, given back.
+    public func intoBytes(self) -> Vec<uint8> {
+        self.bytes
+    }
+
+    /// Where the bytes stop being UTF-8.
+    public func utf8Error(&self) -> Utf8Error {
+        self.error
+    }
+}
+
+implement Clone for FromUtf8Error {
+    func clone(&self) -> FromUtf8Error {
+        FromUtf8Error { bytes: self.bytes.clone(), error: self.error }
+    }
+}
+
+implement PartialEq for FromUtf8Error {
+    func eq(&self, other: &FromUtf8Error) -> bool {
+        self.bytes == other.bytes && self.error == other.error
+    }
+}
+
+implement Eq for FromUtf8Error {}
+
+implement Debug for FromUtf8Error {
+    func fmt(&self, f: &mut Formatter) -> FmtResult {
+        f.writeStr("FromUtf8Error { bytes: ")?
+        Debug.fmt(&self.bytes, f)?
+        f.writeStr(", error: ")?
+        Debug.fmt(&self.error, f)?
+        f.writeStr(" }")
+    }
+}
+
+implement Display for FromUtf8Error {
+    func fmt(&self, f: &mut Formatter) -> FmtResult {
+        Display.fmt(&self.error, f)
+    }
+}
+
+implement Error for FromUtf8Error {}
+
+/// Why `String.fromUtf16` failed: an unpaired surrogate.
+public struct FromUtf16Error
+
+implement Debug for FromUtf16Error {
+    func fmt(&self, f: &mut Formatter) -> FmtResult {
+        f.writeStr("FromUtf16Error(())")
+    }
+}
+
+implement Display for FromUtf16Error {
+    func fmt(&self, f: &mut Formatter) -> FmtResult {
+        f.writeStr("invalid utf-16: lone surrogate found")
+    }
+}
+
+implement Error for FromUtf16Error {}
 
 implement Deref for String {
     type Target = Str
@@ -281,5 +475,35 @@ implement<a> FromIterator<&a string> for String {
             }
         }
         s
+    }
+}
+
+implement Extend<char> for String {
+    func extend<I: IntoIterator<Item = char>>(&mut self, iter: I)
+    where
+        <I as IntoIterator>.IntoIter: Iterator<Item = char>
+    {
+        var it = iter.intoIter()
+        loop {
+            match it.next() {
+                Option.Some(c) => self.push(c)
+                Option.None => break
+            }
+        }
+    }
+}
+
+implement<a> Extend<&a string> for String {
+    func extend<I: IntoIterator<Item = &a string>>(&mut self, iter: I)
+    where
+        <I as IntoIterator>.IntoIter: Iterator<Item = &a string>
+    {
+        var it = iter.intoIter()
+        loop {
+            match it.next() {
+                Option.Some(part) => self.pushStr(part)
+                Option.None => break
+            }
+        }
     }
 }

@@ -43,6 +43,18 @@ impl LoweringContext<'_> {
                 let args = self.lower_format_args(args, false);
                 return self.call_kind(span, LangItem::Format, vec![args]);
             }
+            B::Write { dest, newline, args } => {
+                // `dest.writeFmt(args)`, as Rust's `write!` expands.
+                let receiver = self.lower_expr(dest);
+                let args = self.lower_format_args(args, *newline);
+                let seg = hir::PathSegment {
+                    ident: Ident::new(Symbol::intern("writeFmt"), b.name_span),
+                    hir_id: self.next_id(),
+                    res: hir::def::Res::Err,
+                    args: None,
+                };
+                return hir::ExprKind::MethodCall(Box::new(seg), Box::new(receiver), vec![args], span);
+            }
             B::Panic(msg) => match msg {
                 Some(fa) => self.lower_format_args(fa, false),
                 None => self.format_args_const(span, "explicit panic"),

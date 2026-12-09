@@ -9,6 +9,7 @@ import { Deref, DerefMut } from "core/ops"
 import { NonNull } from "core/ptr"
 
 /// A future represents an asynchronous computation.
+@mustUse("futures do nothing unless you `.await` or poll them")
 @lang("future")
 public trait Future {
     /// The type of value produced on completion.

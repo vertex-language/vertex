@@ -8,10 +8,14 @@ package fmt
 
 import { Copy, PhantomData } from "core/marker"
 import { Clone } from "core/clone"
+import { Default } from "core/default"
+import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
+import { Hash, Hasher } from "core/hash"
 import { Option } from "core/option"
 import { Result as CoreResult } from "core/result"
 import { fromRawParts } from "core/slice"
 import { fromUtf8Unchecked } from "core/str"
+import { Fn } from "core/ops"
 
 /// The error type which is returned from formatting a message into a stream.
 public struct Error
@@ -19,6 +23,30 @@ public struct Error
 implement Copy for Error {}
 implement Clone for Error {
     func clone(&self) -> Error { Error }
+}
+implement Default for Error {
+    func default() -> Error { Error }
+}
+implement PartialEq for Error {
+    func eq(&self, _other: &Error) -> bool { true }
+}
+implement Eq for Error {}
+implement PartialOrd for Error {
+    func partialCmp(&self, _other: &Error) -> Option<Ordering> { Option.Some(Ordering.Equal) }
+}
+implement Ord for Error {
+    func cmp(&self, _other: &Error) -> Ordering { Ordering.Equal }
+}
+implement Hash for Error {
+    func hash<H: Hasher>(&self, _state: &mut H) {}
+}
+implement Debug for Error {
+    func fmt(&self, f: &mut Formatter) -> Result { f.writeStr("Error") }
+}
+implement Display for Error {
+    func fmt(&self, f: &mut Formatter) -> Result {
+        f.writeStr("an error occurred when formatting an argument")
+    }
 }
 
 /// The type returned by formatter methods.
@@ -32,8 +60,7 @@ public trait Write {
     /// Writes a `char` into this writer.
     func writeChar(&mut self, c: char) -> Result {
         var buf: [uint8; 4] = [0, 0, 0, 0]
-        let n = encodeUtf8(c, &mut buf)
-        self.writeStr(unsafe { fromUtf8Unchecked(fromRawParts(buf.asPtr(), n)) })
+        self.writeStr(c.encodeUtf8(&mut buf))
     }
 
     /// Writes formatted arguments into this writer (`write(w, "…", …)`).
@@ -43,34 +70,32 @@ public trait Write {
     }
 }
 
-/// Writes `c` as UTF-8 into `buf`, returning the number of bytes.
-public func encodeUtf8(c: char, buf: &mut [uint8; 4]) -> uint {
-    let code = c as uint32
-    if code < 0x80 {
-        buf[0] = code as uint8
-        1
-    } else if code < 0x800 {
-        buf[0] = (0xC0 | (code >> 6)) as uint8
-        buf[1] = (0x80 | (code & 0x3F)) as uint8
-        2
-    } else if code < 0x10000 {
-        buf[0] = (0xE0 | (code >> 12)) as uint8
-        buf[1] = (0x80 | ((code >> 6) & 0x3F)) as uint8
-        buf[2] = (0x80 | (code & 0x3F)) as uint8
-        3
-    } else {
-        buf[0] = (0xF0 | (code >> 18)) as uint8
-        buf[1] = (0x80 | ((code >> 12) & 0x3F)) as uint8
-        buf[2] = (0x80 | ((code >> 6) & 0x3F)) as uint8
-        buf[3] = (0x80 | (code & 0x3F)) as uint8
-        4
-    }
-}
-
 /// Writes `args` into `out` (Rust's `fmt::write`).
 public func write<W: Write>(out: &mut W, args: FormatArguments) -> Result {
     var f = Formatter.new(out)
     f.run(args)
+}
+
+/// Wrapper returned by `fmt.fromFn`: formats by calling `f`.
+public struct FromFn<F> {
+    f: F
+}
+
+/// Creates a `Display` + `Debug` adapter from a closure `func(&mut Formatter) -> fmt.Result`.
+public func fromFn<F: for<a, b> Fn(&a mut Formatter<b>) -> Result>(f: F) -> FromFn<F> {
+    FromFn { f }
+}
+
+implement<F: for<a, b> Fn(&a mut Formatter<b>) -> Result> Display for FromFn<F> {
+    func fmt(&self, f: &mut Formatter) -> Result {
+        (self.f)(f)
+    }
+}
+
+implement<F: for<a, b> Fn(&a mut Formatter<b>) -> Result> Debug for FromFn<F> {
+    func fmt(&self, f: &mut Formatter) -> Result {
+        (self.f)(f)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -205,8 +230,7 @@ implement<a> Formatter<a> {
     /// Writes a `char` with no padding.
     public func writeChar(&mut self, c: char) -> Result {
         var buf: [uint8; 4] = [0, 0, 0, 0]
-        let n = encodeUtf8(c, &mut buf)
-        self.writeStr(unsafe { fromUtf8Unchecked(fromRawParts(buf.asPtr(), n)) })
+        self.writeStr(c.encodeUtf8(&mut buf))
     }
 
     /// Writes formatted arguments, with their own options.

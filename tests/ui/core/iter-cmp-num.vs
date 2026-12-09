@@ -4,12 +4,9 @@
 import { Option } from "option"
 import { Iterator, empty, repeat } from "iter"
 import { sizeOf, alignOf, needsDrop } from "mem"
-import { NonZeroUint32, Wrapping, Saturating, countOnesU32, leadingZerosU32, trailingZerosU32, swapBytesU32, rotateLeftU32Val, isPowerOfTwoU32, sqrtF64, absF64, floorF64, ceilF64 } from "num"
-import { isAsciiDigit, isAsciiAlphabetic, toAsciiUppercase, toAsciiLowercase, eqIgnoreAsciiCase } from "ascii"
+import { NonZeroUint32, Wrapping, Saturating } from "num"
 import { Duration } from "time"
 import { Hasher, Hash, FnvHasher } from "hash"
-import { thenSome } from "bool"
-import { lenUtf8, toDigit } from "char"
 import { len as arrayLen } from "array"
 import { len as sliceLen, first, last, get, iter as sliceIter } from "slice"
 import { blackBox, spinLoop } from "hint"
@@ -73,28 +70,29 @@ func main() {
     assertEq(NonZeroUint32.new(9).unwrap().get(), 9)
     assertEq(Wrapping.new(5).intoInner(), 5)
     assertEq(Saturating.new(8).intoInner(), 8)
-    assertEq(countOnesU32(0b10110100), 4)
-    assertEq(leadingZerosU32(1), 31)
-    assertEq(trailingZerosU32(16), 4)
-    assertEq(swapBytesU32(0x12345678), 0x78563412)
-    assertEq(rotateLeftU32Val(0x80000001, 1), 0x00000003)
-    assert(isPowerOfTwoU32(64))
-    assert(!isPowerOfTwoU32(63))
-    assertEq(sqrtF64(9.0), 3.0)
-    assertEq(absF64(-4.5), 4.5)
-    assertEq(floorF64(3.7), 3.0)
-    assertEq(ceilF64(3.2), 4.0)
+    assertEq((0b10110100 as uint32).countOnes(), 4)
+    assertEq((1 as uint32).leadingZeros(), 31)
+    assertEq((16 as uint32).trailingZeros(), 4)
+    assertEq((0x12345678 as uint32).swapBytes(), 0x78563412)
+    let high: uint32 = 0x80000001
+    assertEq(high.rotateLeft(1), 0x00000003)
+    assert((64 as uint32).isPowerOfTwo())
+    assert(!(63 as uint32).isPowerOfTwo())
+    assertEq((9.0 as float64).sqrt(), 3.0)
+    assertEq((-4.5 as float64).abs(), 4.5)
+    assertEq((3.7 as float64).floor(), 3.0)
+    assertEq((3.2 as float64).ceil(), 4.0)
 
     // ASCII, char, bool
-    assert(isAsciiDigit(53))
-    assert(isAsciiAlphabetic(97))
-    assertEq(toAsciiUppercase(97), 65)
-    assertEq(toAsciiLowercase(90), 122)
-    assert(eqIgnoreAsciiCase(65, 97))
-    assertEq(thenSome(true, 11).unwrap(), 11)
-    assert(thenSome(false, 11).isNone())
-    assertEq(lenUtf8('A'), 1)
-    assertEq(toDigit('f', 16).unwrap(), 15)
+    assert((53 as uint8).isAsciiDigit())
+    assert((97 as uint8).isAsciiAlphabetic())
+    assertEq((97 as uint8).toAsciiUppercase(), 65)
+    assertEq((90 as uint8).toAsciiLowercase(), 122)
+    assert((65 as uint8).eqIgnoreAsciiCase(&97))
+    assertEq(true.thenSome(11).unwrap(), 11)
+    assert(false.thenSome(11).isNone())
+    assertEq('A'.lenUtf8(), 1)
+    assertEq('f'.toDigit(16).unwrap(), 15)
 
     // Time Duration
     let d1 = Duration.fromMillis(1500)

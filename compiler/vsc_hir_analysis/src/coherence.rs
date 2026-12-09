@@ -65,6 +65,16 @@ pub(crate) fn check(tcx: TyCtxt<'_>) {
             },
             TyKind::Adt(adt, _) => Some(ImplKey::Def(adt.did())),
             TyKind::Foreign(d) => Some(ImplKey::Def(d)),
+            // `implement dyn Trait`, in the crate that defines the trait
+            // (rustc allows it there, as for its own types).
+            TyKind::Dynamic(preds, _) => preds.iter().find_map(|p| match p {
+                ExistentialPredicate::Trait { def_id, .. }
+                    if def_id.as_local().is_some_and(|t| tcx.crate_name_of(t) == tcx.crate_name_of(local)) =>
+                {
+                    Some(ImplKey::Def(*def_id))
+                }
+                _ => None,
+            }),
             TyKind::Error => continue,
             _ if is_std_crate(tcx.crate_name_of(local)) => builtin_key(self_ty).map(ImplKey::Builtin),
             _ => None,

@@ -6,7 +6,8 @@ import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { Default } from "core/default"
 import { Debug, Formatter, Result as FmtResult } from "core/fmt"
-import { FnOnce } from "core/ops"
+import { Hash, Hasher } from "core/hash"
+import { FnOnce, FnMut } from "core/ops"
 
 /// An `Ordering` is the result of a comparison between two values.
 @lang("Ordering")
@@ -29,6 +30,17 @@ implement Debug for Ordering {
             Ordering.Equal => f.writeStr("Equal")
             Ordering.Greater => f.writeStr("Greater")
         }
+    }
+}
+
+implement Hash for Ordering {
+    func hash<H: Hasher>(&self, state: &mut H) {
+        let tag: int8 = match self {
+            Ordering.Less => -1
+            Ordering.Equal => 0
+            Ordering.Greater => 1
+        }
+        state.writeI8(tag)
     }
 }
 
@@ -367,6 +379,38 @@ public func min<T: Ord>(v1: T, v2: T) -> T {
 /// Compares and returns the maximum of two values.
 public func max<T: Ord>(v1: T, v2: T) -> T {
     match v1.cmp(&v2) {
+        Ordering.Less => v2
+        _ => v1
+    }
+}
+
+/// Returns the minimum of two values with respect to the specified comparison function.
+public func minBy<T, F: for<a> FnOnce(&a T, &a T) -> Ordering>(v1: T, v2: T, compare: F) -> T {
+    match compare(&v1, &v2) {
+        Ordering.Greater => v2
+        _ => v1
+    }
+}
+
+/// Returns the maximum of two values with respect to the specified comparison function.
+public func maxBy<T, F: for<a> FnOnce(&a T, &a T) -> Ordering>(v1: T, v2: T, compare: F) -> T {
+    match compare(&v1, &v2) {
+        Ordering.Less => v2
+        _ => v1
+    }
+}
+
+/// Returns the element that gives the minimum value from the specified function.
+public func minByKey<T, K: Ord, F: for<a> FnMut(&a T) -> K>(v1: T, v2: T, var f: F) -> T {
+    match f(&v1).cmp(&f(&v2)) {
+        Ordering.Greater => v2
+        _ => v1
+    }
+}
+
+/// Returns the element that gives the maximum value from the specified function.
+public func maxByKey<T, K: Ord, F: for<a> FnMut(&a T) -> K>(v1: T, v2: T, var f: F) -> T {
+    match f(&v1).cmp(&f(&v2)) {
         Ordering.Less => v2
         _ => v1
     }

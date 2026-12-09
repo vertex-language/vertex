@@ -7,9 +7,9 @@ import { PartialEq, Eq } from "core/cmp"
 import { Default } from "core/default"
 import { Debug, Formatter, Result as FmtResult } from "core/fmt"
 import { Hash, Hasher } from "core/hash"
-import { Iterator, IntoIterator, DoubleEndedIterator, ExactSizeIterator, FromIterator } from "core/iter"
+import { Iterator, IntoIterator, DoubleEndedIterator, ExactSizeIterator, FusedIterator, FromIterator, Extend } from "core/iter"
 import { ManuallyDrop, sizeOf, alignOf, needsDrop, forget } from "core/mem"
-import { Deref, DerefMut, Drop, Index, IndexMut } from "core/ops"
+import { Deref, DerefMut, Drop, Index, IndexMut, FnMut, Bound, RangeBounds } from "core/ops"
 import { Option } from "core/option"
 import { panicMsg } from "core/panicking"
 import { read as ptrRead, write as ptrWrite, copy as ptrCopy, copyNonoverlapping, dropInPlace } from "core/ptr"
@@ -227,6 +227,198 @@ implement<T> Vec<T> {
     public unsafe func setLen(&mut self, newLen: uint) {
         self.len = newLen
     }
+
+    /// Splits the collection into two at the given index.
+    ///
+    /// Returns a newly allocated vector containing the elements in `[at, len)`.
+    /// After the call, the original vector will be left containing `[0, at)`.
+    @trackCaller
+    public func splitOff(&mut self, at: uint) -> Vec<T> {
+        let len = self.len
+        if at > len {
+            panic("`at` split index (is {at}) should be <= len (is {len})")
+        }
+        let otherLen = len - at
+        var other: Vec<T> = Vec.withCapacity(otherLen)
+        if otherLen > 0 {
+            unsafe {
+                copyNonoverlapping(self.buf.ptr().add(at) as *const T, other.asMutPtr(), otherLen)
+                other.setLen(otherLen)
+            }
+        }
+        self.len = at
+        other
+    }
+
+    /// Retains only the elements specified by the predicate.
+    public func retain<F: for<a> FnMut(&a T) -> bool>(&mut self, var f: F) {
+        self.retainMut(func(x: &mut T) -> bool { f(&*x) })
+    }
+
+    /// Retains only the elements specified by the predicate, passing a mutable reference.
+    public func retainMut<F: for<a> FnMut(&a mut T) -> bool>(&mut self, var f: F) {
+        let len = self.len
+        let base = self.buf.ptr()
+        var readIdx: uint = 0
+        var writeIdx: uint = 0
+        while readIdx < len {
+            let keep = f(unsafe { &mut *base.add(readIdx) })
+            if keep {
+                if writeIdx != readIdx {
+                    unsafe {
+                        let val = ptrRead(base.add(readIdx) as *const T)
+                        ptrWrite(base.add(writeIdx), val)
+                    }
+                }
+                writeIdx += 1
+            } else {
+                unsafe { dropInPlace(base.add(readIdx)) }
+            }
+            readIdx += 1
+        }
+        self.len = writeIdx
+    }
+
+    /// Removes consecutive repeated elements in the vector according to `PartialEq`.
+    public func dedup(&mut self) where T: PartialEq {
+        self.dedupBy(func(a: &mut T, b: &mut T) -> bool { PartialEq.eq(&*a, &*b) })
+    }
+
+    /// Removes all but the first of consecutive elements in the vector that resolve to the same key.
+    public func dedupByKey<K: PartialEq, F: for<a> FnMut(&a mut T) -> K>(&mut self, var key: F) {
+        self.dedupBy(func(a: &mut T, b: &mut T) -> bool { key(a).eq(&key(b)) })
+    }
+
+    /// Removes all but the first of consecutive elements in the vector satisfying `sameBucket`.
+    /// Note: as in Rust, `sameBucket` receives `(candidate, kept)` where `candidate` is later in the vector.
+    public func dedupBy<F: for<a> FnMut(&a mut T, &a mut T) -> bool>(&mut self, var sameBucket: F) {
+        let len = self.len
+        if len <= 1 {
+            return
+        }
+        let base = self.buf.ptr()
+        var writeIdx: uint = 1
+        var readIdx: uint = 1
+        while readIdx < len {
+            let dup = unsafe {
+                let kept = &mut *base.add(writeIdx - 1)
+                let cand = &mut *base.add(readIdx)
+                sameBucket(cand, kept)
+            }
+            if dup {
+                unsafe { dropInPlace(base.add(readIdx)) }
+            } else {
+                if writeIdx != readIdx {
+                    unsafe {
+                        let val = ptrRead(base.add(readIdx) as *const T)
+                        ptrWrite(base.add(writeIdx), val)
+                    }
+                }
+                writeIdx += 1
+            }
+            readIdx += 1
+        }
+        self.len = writeIdx
+    }
+
+    /// Removes the specified range from the vector in bulk, returning all removed elements as an iterator.
+    @trackCaller
+    public func drain<a, R: RangeBounds<uint>>(&a mut self, range: R) -> Drain<a, T> {
+        let len = self.len
+        let start: uint = match range.startBound() {
+            Bound.Included(n) => *n
+            Bound.Excluded(n) => (*n).checkedAdd(1).expect("attempted to index slice from after maximum usize")
+            Bound.Unbounded => 0
+        }
+        let end: uint = match range.endBound() {
+            Bound.Included(n) => (*n).checkedAdd(1).expect("attempted to index slice up to maximum usize")
+            Bound.Excluded(n) => *n
+            Bound.Unbounded => len
+        }
+        if start > end {
+            panic("slice index starts at {start} but ends at {end}")
+        }
+        if end > len {
+            panic("range end index {end} out of range for slice of length {len}")
+        }
+        // Set len to `start` for leak-safety; Drain.drop restores the tail.
+        self.len = start
+        Drain {
+            vec: self,
+            tailStart: end,
+            tailLen: len - end,
+            pos: start,
+            end: end
+        }
+    }
+}
+
+/// A draining iterator for `Vec<T>`.
+public struct Drain<a, T> {
+    vec: &a mut Vec<T>
+    tailStart: uint
+    tailLen: uint
+    pos: uint
+    end: uint
+}
+
+implement<a, T> Iterator for Drain<a, T> {
+    type Item = T
+
+    func next(&mut self) -> Option<T> {
+        if self.pos < self.end {
+            let i = self.pos
+            self.pos = i + 1
+            Option.Some(unsafe { ptrRead(self.vec.buf.ptr().add(i) as *const T) })
+        } else {
+            Option.None
+        }
+    }
+
+    func sizeHint(&self) -> (uint, Option<uint>) {
+        let rem = self.end - self.pos
+        (rem, Option.Some(rem))
+    }
+}
+
+implement<a, T> DoubleEndedIterator for Drain<a, T> {
+    func nextBack(&mut self) -> Option<T> {
+        if self.pos < self.end {
+            let i = self.end - 1
+            self.end = i
+            Option.Some(unsafe { ptrRead(self.vec.buf.ptr().add(i) as *const T) })
+        } else {
+            Option.None
+        }
+    }
+}
+
+implement<a, T> ExactSizeIterator for Drain<a, T> {
+    func len(&self) -> uint {
+        self.end - self.pos
+    }
+}
+
+implement<a, T> FusedIterator for Drain<a, T> {}
+
+implement<a, T> Drop for Drain<a, T> {
+    func drop(&mut self) {
+        let base = self.vec.buf.ptr()
+        if needsDrop<T>() {
+            var i = self.pos
+            while i < self.end {
+                unsafe { dropInPlace(base.add(i)) }
+                i += 1
+            }
+        }
+        let start = self.vec.len
+        if self.tailLen > 0 && self.tailStart != start {
+            unsafe {
+                ptrCopy(base.add(self.tailStart) as *const T, base.add(start), self.tailLen)
+            }
+        }
+        self.vec.len = start + self.tailLen
+    }
 }
 
 implement<T> Deref for Vec<T> {
@@ -355,6 +547,11 @@ implement<T> Iterator for IntoIter<T> {
             Option.None
         }
     }
+
+    func sizeHint(&self) -> (uint, Option<uint>) {
+        let rem = self.end - self.pos
+        (rem, Option.Some(rem))
+    }
 }
 
 implement<T> DoubleEndedIterator for IntoIter<T> {
@@ -469,5 +666,20 @@ implement<T> FromIterator<T> for Vec<T> {
             }
         }
         v
+    }
+}
+
+implement<T> Extend<T> for Vec<T> {
+    func extend<I: IntoIterator<Item = T>>(&mut self, iter: I)
+    where
+        <I as IntoIterator>.IntoIter: Iterator<Item = T>
+    {
+        var it = iter.intoIter()
+        loop {
+            match it.next() {
+                Option.Some(x) => self.push(x)
+                Option.None => break
+            }
+        }
     }
 }

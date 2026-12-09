@@ -2,6 +2,11 @@
 package mem
 
 import { Default } from "core/default"
+import { Copy, PhantomData } from "core/marker"
+import { Clone } from "core/clone"
+import { PartialEq, Eq } from "core/cmp"
+import { Hash, Hasher } from "core/hash"
+import { Debug, Formatter, Result as FmtResult } from "core/fmt"
 import { Deref, DerefMut } from "core/ops"
 import {
     sizeOf as intrinsicSizeOf,
@@ -9,9 +14,10 @@ import {
     sizeOfVal as intrinsicSizeOfVal,
     alignOfVal as intrinsicAlignOfVal,
     needsDrop as intrinsicNeedsDrop,
-    transmute as intrinsicTransmute
+    transmute as intrinsicTransmute,
+    discriminantValue as intrinsicDiscriminantValue
 } from "core/intrinsics"
-import { read as ptrRead, write as ptrWrite } from "core/ptr"
+import { read as ptrRead, write as ptrWrite, writeBytes, copyNonoverlapping, dropInPlace } from "core/ptr"
 
 /// A wrapper to inhibit the compiler from automatically calling `T`'s destructor.
 @lang("ManuallyDrop")
@@ -72,6 +78,48 @@ public unsafe func transmute<Src, Dst>(src: Src) -> Dst {
     unsafe { intrinsicTransmute<Src, Dst>(src) }
 }
 
+/// Interprets `src` as having type `&Dst`, and then reads `src` without moving the contained value.
+public unsafe func transmuteCopy<Src, Dst>(src: &Src) -> Dst {
+    var out: MaybeUninit<Dst> = MaybeUninit.uninit()
+    unsafe {
+        copyNonoverlapping(src as *const Src as *const uint8, out.asMutPtr() as *mut uint8, sizeOf<Dst>())
+        out.assumeInit()
+    }
+}
+
+/// Returns the value of type `T` represented by the all-zero byte-pattern.
+public unsafe func zeroed<T>() -> T {
+    unsafe { MaybeUninit<T>.zeroed().assumeInit() }
+}
+
+/// Opaque type representing the discriminant of an enum.
+public struct Discriminant<T> {
+    raw: uint64
+    marker: PhantomData<T>
+}
+
+implement<T> Copy for Discriminant<T> {}
+implement<T> Clone for Discriminant<T> {
+    func clone(&self) -> Discriminant<T> { *self }
+}
+implement<T> PartialEq for Discriminant<T> {
+    func eq(&self, other: &Discriminant<T>) -> bool { self.raw == other.raw }
+}
+implement<T> Eq for Discriminant<T> {}
+implement<T> Hash for Discriminant<T> {
+    func hash<H: Hasher>(&self, state: &mut H) { state.writeU64(self.raw) }
+}
+implement<T> Debug for Discriminant<T> {
+    func fmt(&self, f: &mut Formatter) -> FmtResult {
+        write(f, "Discriminant({})", self.raw)
+    }
+}
+
+/// Returns a value uniquely identifying the enum variant in `v`.
+public func discriminant<T>(v: &T) -> Discriminant<T> {
+    Discriminant { raw: intrinsicDiscriminantValue(v), marker: PhantomData }
+}
+
 /// Disposes of a value.
 public func drop<T>(_x: T) {}
 
@@ -120,6 +168,13 @@ implement<T> MaybeUninit<T> {
         MaybeUninit { uninit: () }
     }
 
+    /// Memory for a `T` initialized with all zero bytes.
+    public func zeroed() -> MaybeUninit<T> {
+        var u: MaybeUninit<T> = MaybeUninit.uninit()
+        unsafe { writeBytes(u.asMutPtr() as *mut uint8, 0, sizeOf<T>()) }
+        u
+    }
+
     /// Memory holding `value`.
     public func new(value: T) -> MaybeUninit<T> {
         MaybeUninit { value: ManuallyDrop.new(value) }
@@ -147,5 +202,25 @@ implement<T> MaybeUninit<T> {
     /// The value. The memory must have been initialized.
     public unsafe func assumeInit(self) -> T {
         unsafe { ptrRead(self.asPtr()) }
+    }
+
+    /// Reads the value out of the `MaybeUninit<T>` without consuming it.
+    public unsafe func assumeInitRead(&self) -> T {
+        unsafe { ptrRead(self.asPtr()) }
+    }
+
+    /// Drops the contained value in place.
+    public unsafe func assumeInitDrop(&mut self) {
+        unsafe { dropInPlace(self.asMutPtr()) }
+    }
+
+    /// Gets a shared reference to the contained value.
+    public unsafe func assumeInitRef(&self) -> &T {
+        unsafe { &*self.asPtr() }
+    }
+
+    /// Gets a mutable reference to the contained value.
+    public unsafe func assumeInitMut(&mut self) -> &mut T {
+        unsafe { &mut *self.asMutPtr() }
     }
 }

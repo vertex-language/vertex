@@ -23,12 +23,8 @@ use vsc_span::{Ident, Symbol, kw, sym};
 
 use crate::{Resolver, Visibility};
 
-/// Standard library packages that `core` doesn't provide, so they only
-/// exist once `std` can be built.
-const PLANNED_STD: &[&str] = &[
-    "io", "fs", "path", "env", "process", "thread", "channel", "net", "signal", "collections", "random",
-    "encoding", "rc",
-];
+/// Standard library packages planned for `std` that haven't been implemented yet.
+const PLANNED_STD: &[&str] = &["signal", "random", "encoding"];
 
 /// The parts of an import path.
 enum ImportPath<'a> {

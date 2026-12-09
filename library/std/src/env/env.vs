@@ -123,8 +123,8 @@ public func vars() -> Vec<(string, string)> {
         let s = entry.asStr()
         match s.find("=") {
             Option.Some(eqIdx) => {
-                let k = String.from(s.slice(0, eqIdx))
-                let v = String.from(s.slice(eqIdx + 1, s.len()))
+                let k = String.from(&s[..eqIdx])
+                let v = String.from(&s[eqIdx + 1..])
                 out.push((k, v))
             }
             Option.None => {}

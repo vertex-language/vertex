@@ -177,6 +177,19 @@ impl<'tcx> TyCtxt<'tcx> {
         self.mk_args(&v)
     }
 
+    /// The `TypeId` of `ty` (Rust's `type_id` intrinsic): a 128-bit FNV-1a
+    /// hash of the region-erased type's structure, its definitions named by
+    /// `DefId`, so equal types get equal ids within a program.
+    pub fn type_id_hash(self, ty: Ty<'tcx>) -> u128 {
+        let text = format!("{:?}", self.erase_regions(ty));
+        let mut h: u128 = 0x6c62272e07bb014262b821756295c58d;
+        for b in text.bytes() {
+            h ^= b as u128;
+            h = h.wrapping_mul(0x0000000001000000000000000000013b);
+        }
+        h
+    }
+
     /// `ty` with every region erased: type checking doesn't look at them
     /// (borrow checking does).
     pub fn erase_regions(self, ty: Ty<'tcx>) -> Ty<'tcx> {

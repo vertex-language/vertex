@@ -79,6 +79,18 @@ implement<b> Formatter<b> {
         let result = self.writeStr("[")
         DebugList { fmt: self, result, hasEntries: false }
     }
+
+    /// Starts `{value, …}`.
+    public func debugSet<a>(&a mut self) -> DebugSet<a, b> {
+        let result = self.writeStr("{")
+        DebugSet { fmt: self, result, hasEntries: false }
+    }
+
+    /// Starts `{key: value, …}`.
+    public func debugMap<a>(&a mut self) -> DebugMap<a, b> {
+        let result = self.writeStr("{")
+        DebugMap { fmt: self, result, hasEntries: false }
+    }
 }
 
 /// Builds `Name { field: value, … }`.
@@ -123,6 +135,26 @@ implement<a, b> DebugStruct<a, b> {
     public func finish(&mut self) -> Result {
         if self.hasFields && self.result.isOk() {
             self.result = if self.fmt.alternate() { self.fmt.writeStr("}") } else { self.fmt.writeStr(" }") }
+        }
+        self.result
+    }
+
+    /// Finishes the struct with `..` indicating omitted fields.
+    public func finishNonExhaustive(&mut self) -> Result {
+        if self.result.isOk() {
+            self.result = if self.fmt.alternate() {
+                if !self.hasFields {
+                    self.fmt.writeStr(" {\n    ..\n}")
+                } else {
+                    self.fmt.writeStr("    ..\n}")
+                }
+            } else {
+                if !self.hasFields {
+                    self.fmt.writeStr(" { .. }")
+                } else {
+                    self.fmt.writeStr(", .. }")
+                }
+            }
         }
         self.result
     }
@@ -214,6 +246,98 @@ implement<a, b> DebugList<a, b> {
     public func finish(&mut self) -> Result {
         if self.result.isOk() {
             self.result = self.fmt.writeStr("]")
+        }
+        self.result
+    }
+}
+
+/// Builds `{value, …}`.
+public struct DebugSet<a, b> {
+    fmt: &a mut Formatter<b>
+    result: Result
+    hasEntries: bool
+}
+
+implement<a, b> DebugSet<a, b> {
+    /// Adds an entry to the set output.
+    public func entry<T: Debug>(&mut self, entry: &T) -> &mut DebugSet<a, b> {
+        if self.result.isOk() {
+            self.result = self.writeEntry(entry)
+        }
+        self.hasEntries = true
+        self
+    }
+
+    func writeEntry<T: Debug>(&mut self, value: &T) -> Result {
+        if self.fmt.alternate() {
+            if !self.hasEntries {
+                self.fmt.writeStr("\n")?
+            }
+            var pad = PadAdapter { out: self.fmt.out, onNewline: true }
+            var f = Formatter.new(&mut pad)
+            f.flags = self.fmt.flags
+            Debug.fmt(value, &mut f)?
+            f.writeStr(",\n")
+        } else {
+            if self.hasEntries {
+                self.fmt.writeStr(", ")?
+            }
+            Debug.fmt(value, self.fmt)
+        }
+    }
+
+    /// Finishes the set.
+    public func finish(&mut self) -> Result {
+        if self.result.isOk() {
+            self.result = self.fmt.writeStr("}")
+        }
+        self.result
+    }
+}
+
+/// Builds `{key: value, …}`.
+public struct DebugMap<a, b> {
+    fmt: &a mut Formatter<b>
+    result: Result
+    hasEntries: bool
+}
+
+implement<a, b> DebugMap<a, b> {
+    /// Adds a key-value entry to the map output.
+    public func entry<K: Debug, V: Debug>(&mut self, key: &K, value: &V) -> &mut DebugMap<a, b> {
+        if self.result.isOk() {
+            self.result = self.writeEntry(key, value)
+        }
+        self.hasEntries = true
+        self
+    }
+
+    func writeEntry<K: Debug, V: Debug>(&mut self, key: &K, value: &V) -> Result {
+        if self.fmt.alternate() {
+            if !self.hasEntries {
+                self.fmt.writeStr("\n")?
+            }
+            var pad = PadAdapter { out: self.fmt.out, onNewline: true }
+            var f = Formatter.new(&mut pad)
+            f.flags = self.fmt.flags
+            Debug.fmt(key, &mut f)?
+            f.writeStr(": ")?
+            Debug.fmt(value, &mut f)?
+            f.writeStr(",\n")
+        } else {
+            if self.hasEntries {
+                self.fmt.writeStr(", ")?
+            }
+            Debug.fmt(key, self.fmt)?
+            self.fmt.writeStr(": ")?
+            Debug.fmt(value, self.fmt)
+        }
+    }
+
+    /// Finishes the map.
+    public func finish(&mut self) -> Result {
+        if self.result.isOk() {
+            self.result = self.fmt.writeStr("}")
         }
         self.result
     }

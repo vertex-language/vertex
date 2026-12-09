@@ -143,6 +143,7 @@ public trait FromResidual<R> {
 public trait Try {
     type Output
     type Residual
+    func fromOutput(output: Self.Output) -> Self
     @lang("branch")
     func branch(self) -> ControlFlow<Self.Residual, Self.Output>
 }
@@ -150,6 +151,7 @@ public trait Try {
 implement<T> Try for Option<T> {
     type Output = T
     type Residual = Option<Infallible>
+    func fromOutput(output: T) -> Option<T> { Option.Some(output) }
     func branch(self) -> ControlFlow<Option<Infallible>, T> {
         match self {
             Option.Some(v) => ControlFlow.Continue(v)

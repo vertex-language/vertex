@@ -8,8 +8,10 @@ import { Ordering, PartialEq, Eq, PartialOrd, Ord } from "core/cmp"
 import { Option } from "core/option"
 import { Result as CoreResult } from "core/result"
 import { Hash, Hasher } from "core/hash"
-import { Debug, Formatter, Alignment, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Alignment, Result as FmtResult } from "core/fmt"
+import { Error } from "core/error"
 import { fromUtf8Unchecked } from "core/str"
+import { panicMsg } from "core/panicking"
 
 public const NANOS_PER_SEC: uint32 = 1000000000
 public const NANOS_PER_MILLI: uint32 = 1000000
@@ -189,9 +191,53 @@ implement Debug for Duration {
     }
 }
 
+/// An error which can be returned when converting a floating-point value of seconds into a `Duration`.
+public struct TryFromFloatSecsError {
+    kind: uint8
+}
+
+implement Copy for TryFromFloatSecsError {}
+implement Clone for TryFromFloatSecsError {
+    func clone(&self) -> TryFromFloatSecsError { *self }
+}
+implement PartialEq for TryFromFloatSecsError {
+    func eq(&self, other: &TryFromFloatSecsError) -> bool { self.kind == other.kind }
+}
+implement Eq for TryFromFloatSecsError {}
+implement Debug for TryFromFloatSecsError {
+    func fmt(&self, f: &mut Formatter) -> FmtResult {
+        f.writeStr("TryFromFloatSecsError { .. }")
+    }
+}
+implement Display for TryFromFloatSecsError {
+    func fmt(&self, f: &mut Formatter) -> FmtResult {
+        if self.kind == 1 {
+            f.writeStr("can not convert float seconds to Duration: value is negative")
+        } else if self.kind == 2 {
+            f.writeStr("can not convert float seconds to Duration: value is either too big or NaN")
+        } else {
+            f.writeStr("can not convert float seconds to Duration")
+        }
+    }
+}
+implement Error for TryFromFloatSecsError {}
+
 implement Duration {
+    /// A duration of zero time.
+    public const ZERO: Duration = Duration { secs: 0, nanos: 0 }
+    /// The maximum duration.
+    public const MAX: Duration = Duration { secs: 18446744073709551615, nanos: NANOS_PER_SEC - 1 }
+    /// A duration of one second.
+    public const SECOND: Duration = Duration { secs: 1, nanos: 0 }
+    /// A duration of one millisecond.
+    public const MILLISECOND: Duration = Duration { secs: 0, nanos: NANOS_PER_MILLI }
+    /// A duration of one microsecond.
+    public const MICROSECOND: Duration = Duration { secs: 0, nanos: NANOS_PER_MICRO }
+    /// A duration of one nanosecond.
+    public const NANOSECOND: Duration = Duration { secs: 0, nanos: 1 }
+
     public func zero() -> Duration {
-        Duration { secs: 0, nanos: 0 }
+        Duration.ZERO
     }
 
     public func new(secs: uint64, nanos: uint32) -> Duration {
@@ -202,6 +248,67 @@ implement Duration {
 
     public func fromSecs(secs: uint64) -> Duration {
         Duration { secs, nanos: 0 }
+    }
+
+    /// Creates a new `Duration` from the specified number of minutes.
+    public func fromMins(mins: uint64) -> Duration {
+        Duration { secs: mins.checkedMul(60).expect("overflow in Duration.fromMins"), nanos: 0 }
+    }
+
+    /// Creates a new `Duration` from the specified number of hours.
+    public func fromHours(hours: uint64) -> Duration {
+        Duration { secs: hours.checkedMul(3600).expect("overflow in Duration.fromHours"), nanos: 0 }
+    }
+
+    /// Creates a new `Duration` from the specified number of days.
+    public func fromDays(days: uint64) -> Duration {
+        Duration { secs: days.checkedMul(86400).expect("overflow in Duration.fromDays"), nanos: 0 }
+    }
+
+    /// Fallible conversion from `float64` seconds into a `Duration`.
+    public func tryFromSecsF64(secs: float64) -> CoreResult<Duration, TryFromFloatSecsError> {
+        if secs.isNan() || secs.isInfinite() {
+            return CoreResult.Err(TryFromFloatSecsError { kind: 2 })
+        }
+        if secs < 0.0 {
+            return CoreResult.Err(TryFromFloatSecsError { kind: 1 })
+        }
+        // 2^64 as float64 is 18446744073709551616.0.
+        if secs >= 18446744073709551616.0 {
+            return CoreResult.Err(TryFromFloatSecsError { kind: 2 })
+        }
+        let wholeF = secs.trunc()
+        let whole = wholeF as uint64
+        let frac = (secs - wholeF) * 1000000000.0
+        let rounded = frac.round() as uint64
+        if rounded >= (NANOS_PER_SEC as uint64) {
+            if whole == uint64.MAX {
+                return CoreResult.Err(TryFromFloatSecsError { kind: 2 })
+            }
+            CoreResult.Ok(Duration { secs: whole + 1, nanos: (rounded - (NANOS_PER_SEC as uint64)) as uint32 })
+        } else {
+            CoreResult.Ok(Duration { secs: whole, nanos: rounded as uint32 })
+        }
+    }
+
+    /// Fallible conversion from `float32` seconds into a `Duration`.
+    public func tryFromSecsF32(secs: float32) -> CoreResult<Duration, TryFromFloatSecsError> {
+        Duration.tryFromSecsF64(secs as float64)
+    }
+
+    /// Creates a new `Duration` from the specified number of seconds represented as `float64`.
+    @trackCaller
+    public func fromSecsF64(secs: float64) -> Duration {
+        match Duration.tryFromSecsF64(secs) {
+            CoreResult.Ok(d) => d
+            CoreResult.Err(_) => panicMsg("invalid float64 seconds for Duration")
+        }
+    }
+
+    /// Creates a new `Duration` from the specified number of seconds represented as `float32`.
+    @trackCaller
+    public func fromSecsF32(secs: float32) -> Duration {
+        Duration.fromSecsF64(secs as float64)
     }
 
     public func fromMillis(millis: uint64) -> Duration {
@@ -253,6 +360,82 @@ implement Duration {
 
     public func asNanos(&self) -> uint128 {
         (self.secs as uint128) * (NANOS_PER_SEC as uint128) + (self.nanos as uint128)
+    }
+
+    /// Returns the number of seconds contained by this `Duration` as `float64`.
+    public func asSecsF64(&self) -> float64 {
+        (self.secs as float64) + (self.nanos as float64) / 1000000000.0
+    }
+
+    /// Returns the number of seconds contained by this `Duration` as `float32`.
+    public func asSecsF32(&self) -> float32 {
+        self.asSecsF64() as float32
+    }
+
+    /// Multiplies `Duration` by `rhs` (`float64`).
+    @trackCaller
+    public func mulF64(self, rhs: float64) -> Duration {
+        Duration.fromSecsF64(self.asSecsF64() * rhs)
+    }
+
+    /// Multiplies `Duration` by `rhs` (`float32`).
+    @trackCaller
+    public func mulF32(self, rhs: float32) -> Duration {
+        Duration.fromSecsF32(self.asSecsF32() * rhs)
+    }
+
+    /// Divides `Duration` by `rhs` (`float64`).
+    @trackCaller
+    public func divF64(self, rhs: float64) -> Duration {
+        Duration.fromSecsF64(self.asSecsF64() / rhs)
+    }
+
+    /// Divides `Duration` by `rhs` (`float32`).
+    @trackCaller
+    public func divF32(self, rhs: float32) -> Duration {
+        Duration.fromSecsF32(self.asSecsF32() / rhs)
+    }
+
+    /// Divides `Duration` by `Duration` and returns `float64`.
+    public func divDurationF64(self, rhs: Duration) -> float64 {
+        self.asSecsF64() / rhs.asSecsF64()
+    }
+
+    /// Divides `Duration` by `Duration` and returns `float32`.
+    public func divDurationF32(self, rhs: Duration) -> float32 {
+        self.asSecsF32() / rhs.asSecsF32()
+    }
+
+    /// Checked `Duration` multiplication by an integer.
+    public func checkedMul(self, rhs: uint32) -> Option<Duration> {
+        let totalNanos = (self.nanos as uint64) * (rhs as uint64)
+        let extraSecs = totalNanos / (NANOS_PER_SEC as uint64)
+        let nanos = (totalNanos % (NANOS_PER_SEC as uint64)) as uint32
+        let s1 = self.secs.checkedMul(rhs as uint64)?
+        let secs = s1.checkedAdd(extraSecs)?
+        Option.Some(Duration { secs, nanos })
+    }
+
+    /// Saturating `Duration` multiplication by an integer.
+    public func saturatingMul(self, rhs: uint32) -> Duration {
+        match self.checkedMul(rhs) {
+            Option.Some(d) => d
+            Option.None => Duration.MAX
+        }
+    }
+
+    /// Checked `Duration` division by an integer.
+    public func checkedDiv(self, rhs: uint32) -> Option<Duration> {
+        if rhs == 0 {
+            return Option.None
+        }
+        let d = rhs as uint64
+        let secs = self.secs / d
+        let remSecs = self.secs % d
+        let extraNanos = (remSecs * (NANOS_PER_SEC as uint64)) / d
+        let remExtra = (remSecs * (NANOS_PER_SEC as uint64)) % d
+        let nanos = extraNanos + ((self.nanos as uint64) + remExtra) / d
+        Option.Some(Duration { secs, nanos: nanos as uint32 })
     }
 
     public func checkedAdd(self, rhs: Duration) -> Option<Duration> {

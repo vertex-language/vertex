@@ -18,3 +18,19 @@ public func blackBox<T>(dummy: T) -> T {
 public unsafe func unreachableUnchecked() -> never {
     unsafe { unreachableHint() }
 }
+
+/// Makes a soundness promise to the compiler that `cond` holds.
+public unsafe func assertUnchecked(cond: bool) {
+    if !cond {
+        unsafe { unreachableHint() }
+    }
+}
+
+/// Hints to the compiler that the current path is unlikely to be taken.
+public func coldPath() {}
+
+/// Returns either `trueVal` or `falseVal` depending on `condition`, hinting
+/// that the branch is unpredictable.
+public func selectUnpredictable<T>(condition: bool, trueVal: T, falseVal: T) -> T {
+    if condition { trueVal } else { falseVal }
+}

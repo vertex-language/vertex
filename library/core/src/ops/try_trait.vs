@@ -12,6 +12,7 @@ public trait FromResidual<R> {
 public trait Try {
     type Output
     type Residual
+    func fromOutput(output: Self.Output) -> Self
     @lang("branch")
     func branch(self) -> ControlFlow<Self.Residual, Self.Output>
 }

@@ -5,8 +5,9 @@ package fmt
 
 import { Option } from "core/option"
 import { fromRawParts } from "core/slice"
-import { fromUtf8Unchecked } from "core/str"
+import { fromUtf8Unchecked, decodeAt } from "core/str"
 import { Result as CoreResult } from "core/result"
+import { escapeDebugExt } from "core/char"
 
 implement Display for bool {
     func fmt(&self, f: &mut Formatter) -> Result {
@@ -26,8 +27,7 @@ implement Display for char {
             f.writeChar(*self)
         } else {
             var buf: [uint8; 4] = [0, 0, 0, 0]
-            let n = encodeUtf8(*self, &mut buf)
-            f.pad(unsafe { fromUtf8Unchecked(fromRawParts(buf.asPtr(), n)) })
+            f.pad(self.encodeUtf8(&mut buf))
         }
     }
 }
@@ -35,24 +35,8 @@ implement Display for char {
 implement Debug for char {
     func fmt(&self, f: &mut Formatter) -> Result {
         f.writeChar('\'')?
-        writeEscaped(f, *self, '\'')?
+        escapeDebugExt(*self, true, false).writeTo(f)?
         f.writeChar('\'')
-    }
-}
-
-/// Writes `c` as it appears in a literal quoted with `quote`.
-func writeEscaped(f: &mut Formatter, c: char, quote: char) -> Result {
-    match c {
-        '\t' => f.writeStr("\\t")
-        '\r' => f.writeStr("\\r")
-        '\n' => f.writeStr("\\n")
-        '\\' => f.writeStr("\\\\")
-        '\0' => f.writeStr("\\0")
-        _ if c == quote => {
-            f.writeChar('\\')?
-            f.writeChar(c)
-        }
-        _ => f.writeChar(c)
     }
 }
 
@@ -70,13 +54,18 @@ implement<a> Debug for &a string {
         var start: uint = 0
         while i < bytes.len() {
             let b = bytes[i]
-            let esc = b == 9 || b == 13 || b == 10 || b == 92 || b == 0 || b == 34
-            if esc {
-                f.writeStr(sub(*self, start, i))?
-                writeEscaped(f, b as char, '"')?
-                start = i + 1
+            if b >= 0x20 && b < 0x7F && b != 34 && b != 92 {
+                i += 1
+                continue
             }
-            i += 1
+            let (c, n) = decodeAt(bytes, i)
+            let esc = escapeDebugExt(c, false, true)
+            if !esc.isItself(c) {
+                f.writeStr(sub(*self, start, i))?
+                esc.writeTo(f)?
+                start = i + n
+            }
+            i += n
         }
         f.writeStr(sub(*self, start, bytes.len()))?
         f.writeChar('"')

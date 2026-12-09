@@ -12,8 +12,11 @@ import {
     volatileStore,
     readViaCopy,
     writeViaMove,
-    sizeOf
+    sizeOf,
+    alignOf
 } from "core/intrinsics"
+import { fromRawParts as sliceFromRawPartsRef, fromRawPartsMut as sliceFromRawPartsMutRef } from "core/slice"
+import { MaybeUninit } from "core/mem"
 
 /// Creates a null raw pointer.
 public func null<T>() -> *const T {
@@ -34,10 +37,47 @@ public unsafe func read<T>(src: *const T) -> T {
     unsafe { readViaCopy(src) }
 }
 
+/// Reads the value from `src` without moving it, allowing unaligned pointers.
+public unsafe func readUnaligned<T>(src: *const T) -> T {
+    var tmp: MaybeUninit<T> = MaybeUninit.uninit()
+    unsafe {
+        copyNonoverlapping(src as *const uint8, tmp.asMutPtr() as *mut uint8, sizeOf<T>())
+        tmp.assumeInit()
+    }
+}
+
 /// Overwrites a memory location with the given value without reading or
 /// dropping the old value.
 public unsafe func write<T>(dst: *mut T, src: T) {
     unsafe { writeViaMove(dst, src) }
+}
+
+/// Overwrites a memory location with `src` without requiring alignment.
+public unsafe func writeUnaligned<T>(dst: *mut T, src: T) {
+    let tmp = MaybeUninit.new(src)
+    unsafe {
+        copyNonoverlapping(tmp.asPtr() as *const uint8, dst as *mut uint8, sizeOf<T>())
+    }
+}
+
+/// Forms a raw slice pointer from a data pointer and a length.
+public func sliceFromRawParts<T>(data: *const T, len: uint) -> *const [T] {
+    unsafe { sliceFromRawPartsRef(data, len) as *const [T] }
+}
+
+/// Forms a mutable raw slice pointer from a data pointer and a length.
+public func sliceFromRawPartsMut<T>(data: *mut T, len: uint) -> *mut [T] {
+    unsafe { sliceFromRawPartsMutRef(data, len) as *mut [T] }
+}
+
+/// Compares two pointers by their addresses only.
+public func addrEq<T, U>(p: *const T, q: *const U) -> bool {
+    (p as uint) == (q as uint)
+}
+
+/// Compares two pointers for equality.
+public func eq<T>(a: *const T, b: *const T) -> bool {
+    (a as uint) == (b as uint)
 }
 
 /// Performs a volatile read of the value from `src` without moving it.
@@ -137,14 +177,99 @@ implement<T> *const T {
         (self as uint + count * sizeOf<T>()) as *const T
     }
 
+    /// The pointer `count` elements before this one.
+    public unsafe func sub(self, count: uint) -> *const T {
+        ((self as uint).wrappingSub(count.wrappingMul(sizeOf<T>()))) as *const T
+    }
+
+    /// Calculates the offset from a pointer in units of `T`.
+    public unsafe func offset(self, count: int) -> *const T {
+        let delta = (count as uint).wrappingMul(sizeOf<T>())
+        (self as uint).wrappingAdd(delta) as *const T
+    }
+
+    /// Calculates the distance between two pointers in units of `T`.
+    public unsafe func offsetFrom(self, origin: *const T) -> int {
+        let diff = (self as uint).wrappingSub(origin as uint) as int
+        let sz = sizeOf<T>() as int
+        diff / sz
+    }
+
+    /// Adds an unsigned offset in bytes to a pointer.
+    public unsafe func byteAdd(self, count: uint) -> *const T {
+        ((self as uint).wrappingAdd(count)) as *const T
+    }
+
+    /// Subtracts an unsigned offset in bytes from a pointer.
+    public unsafe func byteSub(self, count: uint) -> *const T {
+        ((self as uint).wrappingSub(count)) as *const T
+    }
+
+    /// Adds a signed offset in bytes to a pointer.
+    public unsafe func byteOffset(self, count: int) -> *const T {
+        ((self as uint).wrappingAdd(count as uint)) as *const T
+    }
+
     /// Casts to a pointer of another type.
     public func cast<U>(self) -> *const U {
         self as *const U
     }
 
+    /// Changes constness without changing the type.
+    public func castMut(self) -> *mut T {
+        self as *mut T
+    }
+
     /// Reads the value without moving it.
     public unsafe func read(self) -> T {
         unsafe { read(self) }
+    }
+
+    /// Reads the value without requiring alignment.
+    public unsafe func readUnaligned(self) -> T {
+        unsafe { readUnaligned(self) }
+    }
+
+    /// Copies `count` elements from `self` to `dest` (may overlap).
+    public unsafe func copyTo(self, dest: *mut T, count: uint) {
+        unsafe { copy(self, dest, count) }
+    }
+
+    /// Copies `count` elements from `self` to `dest` (must not overlap).
+    public unsafe func copyToNonoverlapping(self, dest: *mut T, count: uint) {
+        unsafe { copyNonoverlapping(self, dest, count) }
+    }
+
+    /// Returns whether the pointer is properly aligned for `T`.
+    public func isAligned(self) -> bool {
+        let a = alignOf<T>()
+        ((self as uint) & (a - 1)) == 0
+    }
+
+    /// Computes the number of elements to add to align the pointer to `align`.
+    public func alignOffset(self, align: uint) -> uint {
+        let sz = sizeOf<T>()
+        if sz == 0 {
+            return if ((self as uint) % align) == 0 { 0 } else { uint.MAX }
+        }
+        let rem = (self as uint) % align
+        if rem == 0 {
+            return 0
+        }
+        let need = align - rem
+        if need % sz == 0 {
+            need / sz
+        } else {
+            // Walk up to `align` steps to find a multiple of `sz` congruent to `need (mod align)`.
+            var step: uint = 1
+            while step < align {
+                if (((self as uint) + step * sz) % align) == 0 {
+                    return step
+                }
+                step += 1
+            }
+            uint.MAX
+        }
     }
 }
 
@@ -161,9 +286,45 @@ implement<T> *mut T {
         (self as uint + count * sizeOf<T>()) as *mut T
     }
 
+    /// The pointer `count` elements before this one.
+    public unsafe func sub(self, count: uint) -> *mut T {
+        ((self as uint).wrappingSub(count.wrappingMul(sizeOf<T>()))) as *mut T
+    }
+
+    /// Calculates the offset from a pointer in units of `T`.
+    public unsafe func offset(self, count: int) -> *mut T {
+        let delta = (count as uint).wrappingMul(sizeOf<T>())
+        (self as uint).wrappingAdd(delta) as *mut T
+    }
+
+    /// Calculates the distance between two pointers in units of `T`.
+    public unsafe func offsetFrom(self, origin: *const T) -> int {
+        unsafe { (self as *const T).offsetFrom(origin) }
+    }
+
+    /// Adds an unsigned offset in bytes to a pointer.
+    public unsafe func byteAdd(self, count: uint) -> *mut T {
+        ((self as uint).wrappingAdd(count)) as *mut T
+    }
+
+    /// Subtracts an unsigned offset in bytes from a pointer.
+    public unsafe func byteSub(self, count: uint) -> *mut T {
+        ((self as uint).wrappingSub(count)) as *mut T
+    }
+
+    /// Adds a signed offset in bytes to a pointer.
+    public unsafe func byteOffset(self, count: int) -> *mut T {
+        ((self as uint).wrappingAdd(count as uint)) as *mut T
+    }
+
     /// Casts to a pointer of another type.
     public func cast<U>(self) -> *mut U {
         self as *mut U
+    }
+
+    /// Changes constness without changing the type.
+    public func castConst(self) -> *const T {
+        self as *const T
     }
 
     /// Reads the value without moving it.
@@ -171,8 +332,63 @@ implement<T> *mut T {
         unsafe { read(self as *const T) }
     }
 
+    /// Reads the value without requiring alignment.
+    public unsafe func readUnaligned(self) -> T {
+        unsafe { readUnaligned(self as *const T) }
+    }
+
     /// Overwrites the value without reading or dropping the old one.
     public unsafe func write(self, value: T) {
         unsafe { write(self, value) }
+    }
+
+    /// Overwrites the value without requiring alignment.
+    public unsafe func writeUnaligned(self, value: T) {
+        unsafe { writeUnaligned(self, value) }
+    }
+
+    /// Sets `count * sizeOf<T>()` bytes to `val`.
+    public unsafe func writeBytes(self, val: uint8, count: uint) {
+        unsafe { writeBytes(self, val, count) }
+    }
+
+    /// Copies `count` elements from `self` to `dest` (may overlap).
+    public unsafe func copyTo(self, dest: *mut T, count: uint) {
+        unsafe { copy(self as *const T, dest, count) }
+    }
+
+    /// Copies `count` elements from `self` to `dest` (must not overlap).
+    public unsafe func copyToNonoverlapping(self, dest: *mut T, count: uint) {
+        unsafe { copyNonoverlapping(self as *const T, dest, count) }
+    }
+
+    /// Copies `count` elements from `src` to `self` (may overlap).
+    public unsafe func copyFrom(self, src: *const T, count: uint) {
+        unsafe { copy(src, self, count) }
+    }
+
+    /// Copies `count` elements from `src` to `self` (must not overlap).
+    public unsafe func copyFromNonoverlapping(self, src: *const T, count: uint) {
+        unsafe { copyNonoverlapping(src, self, count) }
+    }
+
+    /// Executes the destructor of the pointed-to value.
+    public unsafe func dropInPlace(self) {
+        unsafe { dropInPlace(self) }
+    }
+
+    /// Swaps the value pointed to by `self` with `with`.
+    public unsafe func swap(self, with: *mut T) {
+        unsafe { swap(self, with) }
+    }
+
+    /// Returns whether the pointer is properly aligned for `T`.
+    public func isAligned(self) -> bool {
+        (self as *const T).isAligned()
+    }
+
+    /// Computes the number of elements to add to align the pointer to `align`.
+    public func alignOffset(self, align: uint) -> uint {
+        (self as *const T).alignOffset(align)
     }
 }

@@ -76,6 +76,10 @@ implement<T> Try for Poll<T> {
     type Output = T
     type Residual = Poll<never>
 
+    func fromOutput(output: T) -> Poll<T> {
+        Poll.Ready(output)
+    }
+
     func branch(self) -> ControlFlow<Poll<never>, T> {
         match self {
             Poll.Ready(v) => ControlFlow.Continue(v)

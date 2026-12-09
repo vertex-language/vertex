@@ -452,6 +452,9 @@ fn linux_base() -> TargetOptions {
         position_independent_executables: true,
         has_thread_local: true,
         default_uwtable: true,
+        // `std`'s float methods (`sin`, `exp`, ...) call the C math library,
+        // which glibc and Bionic keep out of libc.
+        post_link_args: vec![(LinkerFlavor::Gnu(Cc::Yes, Lld::No), vec!["-lm".to_string()])],
         ..TargetOptions::default()
     }
 }

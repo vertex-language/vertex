@@ -84,7 +84,7 @@ pub fn expand_crate_with_externs(
     } else {
         test_harness::strip_tests(&mut krate.root);
     }
-    vsc_builtin_macros::expand_builtins(psess, &mut krate);
+    vsc_builtin_macros::expand_builtins(psess, &mut krate, ecfg.cfg.contains(Symbol::intern("debug_assertions"), None));
     assign_node_ids(&mut krate);
     Ok(krate)
 }

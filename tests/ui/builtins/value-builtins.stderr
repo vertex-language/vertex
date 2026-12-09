@@ -1,0 +1,28 @@
+error: unsupported target
+ --> $DIR/value-builtins.vs:7:5
+  |
+7 |     compileError("unsupported target") //~ ERROR unsupported target
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: couldn't read `no-such-file.txt`: No such file or directory (os error 2)
+ --> $DIR/value-builtins.vs:8:13
+  |
+8 |     let s = includeStr("no-such-file.txt") //~ ERROR couldn't read
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: argument must be a string literal
+ --> $DIR/value-builtins.vs:9:26
+  |
+9 |     let b = includeBytes(42) //~ ERROR argument must be a string literal
+  |                          ^^
+
+error: `dbg` is a built-in name and can't be declared
+  --> $DIR/value-builtins.vs:10:9
+   |
+10 |     let dbg = 1 //~ ERROR `dbg` is a built-in name and can't be declared
+   |         ^^^ built-in name
+   |
+   = note: built-in names are reserved
+
+error: aborting due to 4 previous errors
+

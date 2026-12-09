@@ -901,7 +901,7 @@ implement Add for Point {
 
 implement fmt.Display for Point {
     func fmt(&self, f: &mut fmt.Formatter) -> fmt.Result {
-        f.writeStr(&format("({}, {})", self.x, self.y))
+        write(f, "({}, {})", self.x, self.y)
     }
 }
 
@@ -919,7 +919,9 @@ implement Iterator for Countdown {
 }
 ```
 
-`write!` isn't a built-in, so `fmt` writes a formatted string with `f.writeStr(&format(…))`.
+`write(f, "…", …)` and `writeln` are Rust's `write!` and `writeln!`: they call `f.writeFmt(…)`
+and allocate nothing. `write` is a built-in only when its second argument is a string literal,
+since ordinary functions share the name (`ptr.write`); `writeln` is reserved.
 
 ---
 
@@ -2302,7 +2304,7 @@ reserved.
 | `asm!(…)`, `naked_asm!(…)`, `global_asm!(…)` | `asm(…)`, `nakedAsm(…)`, `globalAsm(…)` |
 | `futures::join!(a, b)` | `task.join(a, b).await` (an ordinary function) |
 | `matches!(x, Pat)` | `if let` or `match` |
-| `write!(f, "…", x)` | `f.writeStr(&format("…", x))` |
+| `write!(f, "…", x)`, `writeln!(f, "…", x)` | `write(f, "…", x)`, `writeln(f, "…", x)` |
 
 There are no user-defined macros.
 
@@ -2668,7 +2670,14 @@ async func main() -> Result<(), StoreError> {
 | `#[track_caller]` | `@trackCaller` |
 | `#[panic_handler]` | `@panicHandler` |
 | `assert_ne!(a, b)` | `assertNe(a, b)` |
-| `std::any::type_name_of_val(&x)` | `format("{x:T}")` |
+| `debug_assert!(ok)`, `debug_assert_eq!(a, b)` | `debugAssert(ok)`, `debugAssertEq(a, b)` (checked only without `--release`) |
+| `dbg!(x)` | `dbg(x)` |
+| `stringify!(a + b)`, `concat!("v", 1)` | `stringify(a + b)`, `concat("v", 1)` |
+| `include_str!("f.txt")`, `include_bytes!("f.bin")` | `includeStr("f.txt")`, `includeBytes("f.bin")` (relative to the file) |
+| `compile_error!("…")` | `compileError("…")` |
+| `#[must_use]` | `@mustUse` or `@mustUse("why")` |
+| `std::any::type_name_of_val(&x)` | `typeNameOfVal(&x)` or `format("{x:T}")` |
+| `TypeId::of::<T>()`, `x.downcast_ref::<T>()` | `TypeId.of<T>()`, `x.downcastRef<T>()` (`import { Any, TypeId } from "any"`) |
 | `use Option::{Some, None};` | `import { Some, None } from "option/Option"` |
 | `struct P { x: f64, y: f64 }` | `struct P { x: float64; y: float64 }` |
 | `enum E { A, B(i32) }` | `enum E { A; B(int32) }` |

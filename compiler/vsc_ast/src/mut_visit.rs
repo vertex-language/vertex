@@ -582,6 +582,12 @@ pub fn walk_expr<V: MutVisitor>(v: &mut V, e: &mut Expr) {
                         v.visit_expr(&mut a.expr);
                     }
                 }
+                BuiltinKind::Write { dest, args, .. } => {
+                    v.visit_expr(dest);
+                    for a in &mut args.arguments {
+                        v.visit_expr(&mut a.expr);
+                    }
+                }
                 BuiltinKind::Panic(f) | BuiltinKind::Todo(f) | BuiltinKind::Unreachable(f) => fmt(v, f),
                 BuiltinKind::Assert { cond, msg } => {
                     v.visit_expr(cond);

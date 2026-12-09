@@ -386,6 +386,13 @@ impl Printer {
                     fmt(self, args, &mut sep);
                 }
             }
+            BuiltinKind::Write { dest, newline, args } => {
+                sep(self);
+                self.expr(dest);
+                if !(*newline && args.lit.symbol.is_empty() && args.lit_span.is_empty()) {
+                    fmt(self, args, &mut sep);
+                }
+            }
             BuiltinKind::Panic(f) | BuiltinKind::Todo(f) | BuiltinKind::Unreachable(f) => {
                 if let Some(f) = f {
                     fmt(self, f, &mut sep);

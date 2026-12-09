@@ -274,7 +274,8 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             return sig.output();
         }
         self.pin_func_inputs_from_expected(&sig, args, expected);
-        self.check_args(e.span, &sig, sig.inputs(), args, "function");
+        let hints = self.expected_inputs_for_expected_output(&sig, expected);
+        self.check_args_with_hints(e.span, &sig, sig.inputs(), args, "function", &hints);
         sig.output()
     }
 
@@ -304,6 +305,34 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                 let _ = self.infcx.commit_if_ok(|| self.infcx.unify(formal, guess));
             }
         }
+    }
+
+    /// rustc's `expected_inputs_for_expected_output`: what the arguments'
+    /// types would be if the call's result had the expected type. They're
+    /// hints for checking each argument, which still coerces to its formal
+    /// type: `let v: Vec<Box<dyn Any>> = vec[Box.new(1), Box.new("a")]`
+    /// checks the array against `[Box<dyn Any>; _]`, so each element
+    /// coerces. A guess still naming a variable made in the probe is dropped.
+    fn expected_inputs_for_expected_output(&self, sig: &FnSig<'tcx>, expected: Expectation<'tcx>) -> Vec<Option<Ty<'tcx>>> {
+        let none = || vec![None; sig.inputs().len()];
+        let Some(exp) = expected.only_has_type() else { return none() };
+        if has_infer(self.infcx.resolve_vars_if_possible(exp)) {
+            return none();
+        }
+        self.infcx
+            .probe(|| {
+                self.infcx.unify(sig.output(), exp).ok()?;
+                Some(
+                    sig.inputs()
+                        .iter()
+                        .map(|&t| {
+                            let g = self.infcx.resolve_vars_if_possible(t);
+                            (!has_infer(g) && g != t).then_some(g)
+                        })
+                        .collect(),
+                )
+            })
+            .unwrap_or_else(none)
     }
 
     /// `Marker.hello()` where `Marker` is a unit struct and `hello` takes
@@ -417,6 +446,20 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
 
     /// Checks the arguments of a call against the parameter types.
     pub fn check_args(&self, span: Span, sig: &FnSig<'tcx>, inputs: &[Ty<'tcx>], args: &[hir::Expr], what: &str) {
+        self.check_args_with_hints(span, sig, inputs, args, what, &[])
+    }
+
+    /// `check_args`, with `hints[i]` (when there) the type argument `i` is
+    /// expected to have, from the call's expected result.
+    pub fn check_args_with_hints(
+        &self,
+        span: Span,
+        sig: &FnSig<'tcx>,
+        inputs: &[Ty<'tcx>],
+        args: &[hir::Expr],
+        what: &str,
+        hints: &[Option<Ty<'tcx>>],
+    ) {
         let n = inputs.len();
         let count_ok = if sig.c_variadic { args.len() >= n } else { args.len() == n };
         if !count_ok {
@@ -433,9 +476,15 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         }
         for (i, a) in args.iter().enumerate() {
             match inputs.get(i) {
-                Some(&t) => {
-                    self.check_expr_coercible_to_type(a, t);
-                }
+                Some(&t) => match hints.get(i).copied().flatten() {
+                    Some(hint) => {
+                        let got = self.check_expr_with_expectation(a, Expectation::HasType(hint));
+                        self.demand_coerce(a, got, t);
+                    }
+                    None => {
+                        self.check_expr_coercible_to_type(a, t);
+                    }
+                },
                 None => {
                     self.check_expr(a);
                 }

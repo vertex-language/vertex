@@ -3,6 +3,7 @@
 package ops
 
 import { Option } from "core/option"
+import { Infallible } from "core/convert"
 
 /// Used to tell an operation whether it should exit early or go on as usual.
 public enum ControlFlow<B, C> {
@@ -49,6 +50,32 @@ implement<B, C> ControlFlow<B, C> {
         match self {
             ControlFlow.Continue(c) => ControlFlow.Continue(f(c))
             ControlFlow.Break(b) => ControlFlow.Break(b)
+        }
+    }
+}
+
+implement<B, C> FromResidual<ControlFlow<B, Infallible>> for ControlFlow<B, C> {
+    func fromResidual(residual: ControlFlow<B, Infallible>) -> ControlFlow<B, C> {
+        if let ControlFlow.Break(b) = residual {
+            ControlFlow.Break(b)
+        } else {
+            loop {}
+        }
+    }
+}
+
+implement<B, C> Try for ControlFlow<B, C> {
+    type Output = C
+    type Residual = ControlFlow<B, Infallible>
+
+    func fromOutput(output: C) -> ControlFlow<B, C> {
+        ControlFlow.Continue(output)
+    }
+
+    func branch(self) -> ControlFlow<ControlFlow<B, Infallible>, C> {
+        match self {
+            ControlFlow.Continue(c) => ControlFlow.Continue(c)
+            ControlFlow.Break(b) => ControlFlow.Break(ControlFlow.Break(b))
         }
     }
 }

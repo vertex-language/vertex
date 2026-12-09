@@ -9,6 +9,7 @@ import { Clone } from "core/clone"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
 import { Default } from "core/default"
 import { Display, Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Hash, Hasher } from "core/hash"
 import { Option } from "core/option"
 import { sizeOf, alignOf, forget } from "core/mem"
 import { read as ptrRead, write as ptrWrite, dropInPlace } from "core/ptr"
@@ -137,5 +138,11 @@ implement<T: Display> Display for Box<T> {
 implement<T: Debug> Debug for Box<T> {
     func fmt(&self, f: &mut Formatter) -> FmtResult {
         Debug.fmt(&**self, f)
+    }
+}
+
+implement<T: Hash> Hash for Box<T> {
+    func hash<H: Hasher>(&self, state: &mut H) {
+        (**self).hash(state)
     }
 }

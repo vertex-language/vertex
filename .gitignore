@@ -3,3 +3,4 @@
 /bootstrap.toml
 .DS_Store
 *.vs.out
+/library/coretests/target
