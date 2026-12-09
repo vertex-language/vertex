@@ -10,8 +10,16 @@ use vsc_middle::ty::{Clause, TyCtxt, TyKind, TypeckResults};
 use vsc_span::def_id::DefId;
 use vsc_span::{Span, Symbol, sym};
 
-pub(crate) fn check_body<'tcx>(tcx: TyCtxt<'tcx>, body: &'tcx hir::Body, results: &TypeckResults<'tcx>) {
+pub(crate) fn check_body<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    owner: DefId,
+    body: &'tcx hir::Body,
+    results: &TypeckResults<'tcx>,
+) {
     UnusedMustUse { tcx, results }.visit_body(body);
+    if !tcx.is_lint_allowed(owner, sym::blockingInAsync) {
+        BlockingInAsync { tcx, results, in_async: false }.visit_body(body);
+    }
 }
 
 struct UnusedMustUse<'a, 'tcx> {
@@ -104,5 +112,80 @@ impl<'tcx> Visitor<'tcx> for UnusedMustUse<'_, 'tcx> {
             }
         }
         intravisit::walk_stmt(self, s)
+    }
+}
+
+/// The `blockingInAsync` lint: warns when a `*Blocking` function or method is
+/// called directly inside an `async func` or `async { ... }` block.
+///
+/// Calls inside synchronous closures (such as `task.spawnBlocking(func() { ... })`)
+/// do not trigger the lint, and `@allow(blockingInAsync)` silences it.
+struct BlockingInAsync<'a, 'tcx> {
+    tcx: TyCtxt<'tcx>,
+    results: &'a TypeckResults<'tcx>,
+    in_async: bool,
+}
+
+impl<'tcx> BlockingInAsync<'_, 'tcx> {
+    fn check_call(&self, span: Span, callee: DefId) {
+        let name = self.tcx.item_name(callee);
+        let s = name.as_str();
+        if !s.ends_with("Blocking") || s == "spawnBlocking" || s.ends_with("NonBlocking") {
+            return;
+        }
+        let async_form = s.strip_suffix("Blocking").unwrap_or(s);
+        let path = self.tcx.def_path_str(callee);
+        let mut d = self.tcx.dcx().struct_span_warn(
+            span,
+            format!("blocking call `{path}` inside an `async` context"),
+        );
+        if !async_form.is_empty() {
+            d = d.with_note(format!(
+                "blocks the runtime thread; consider `{async_form}` with `.await`, wrap in `task.spawnBlocking(...)`, or silence with `@allow(blockingInAsync)`"
+            ));
+        } else {
+            d = d.with_note(
+                "blocks the runtime thread; wrap in `task.spawnBlocking(...)` or silence with `@allow(blockingInAsync)`",
+            );
+        }
+        d.emit();
+    }
+}
+
+impl<'tcx> Visitor<'tcx> for BlockingInAsync<'_, 'tcx> {
+    fn krate(&self) -> Option<&'tcx hir::Crate> {
+        Some(self.tcx.hir_crate)
+    }
+
+    fn visit_nested_item(&mut self, _: ItemId) {}
+
+    fn visit_expr(&mut self, e: &'tcx hir::Expr) {
+        match &e.kind {
+            hir::ExprKind::Closure(c) => {
+                let prev = self.in_async;
+                self.in_async = matches!(
+                    c.kind,
+                    hir::ClosureKind::AsyncFn | hir::ClosureKind::AsyncBlock | hir::ClosureKind::AsyncClosure
+                );
+                let body = self.tcx.hir_crate.body(c.body);
+                self.visit_body(body);
+                self.in_async = prev;
+                return;
+            }
+            hir::ExprKind::Call(f, _) if self.in_async => {
+                if let Some(ty) = self.results.node_type(f.hir_id)
+                    && let TyKind::FnDef(def, _) = *ty.kind()
+                {
+                    self.check_call(e.span, def);
+                }
+            }
+            hir::ExprKind::MethodCall(..) if self.in_async => {
+                if let Some(&(_, def)) = self.results.type_dependent_defs.get(&e.hir_id) {
+                    self.check_call(e.span, def);
+                }
+            }
+            _ => {}
+        }
+        intravisit::walk_expr(self, e);
     }
 }

@@ -56,7 +56,7 @@ Everything not in this table is written as in Rust.
 | 4 | `fn` | `func` | Go, Swift |
 | 5 | `let mut x` | `var x` | Swift, Go |
 | 6 | `pub`, `pub(crate)` | `public`, `internal` | Swift |
-| 7 | `fs::read_to_string`, `Status::Todo` | `fs.readToString`, `Status.Todo` | Go, Swift |
+| 7 | `fs::read_to_string`, `Status::Todo` | `fs.readText`, `Status.Todo` | Go, Swift |
 | 8 | `impl Task { … }` | `implement Task { … }`, or flat `func (t: &Task) m()` | Rust spelled out, Go |
 | 9 | `#[derive(Debug)]` | `@derive(Debug)` | Swift |
 | 10 | `;`, commas after fields, variants and arms | line breaks (`;` only to share a line) | Swift, Scala, Go |
@@ -86,7 +86,7 @@ package main
 import "fs"
 
 func main() {
-    let text = fs.readToString("notes.txt").unwrap()
+    let text = fs.readTextBlocking("notes.txt").unwrap()
     println("{} bytes", text.len())
 }
 ```
@@ -121,7 +121,7 @@ collide with std. A crate can also import its own packages by its own name.
 
 Imports come in three forms:
 
-1. **Package shorthand (`import "fs"`):** binds the last segment of the path (`fs`) as a package namespace. Best for free-function packages (`fs.readToString`, `task.join`).
+1. **Package shorthand (`import "fs"`):** binds the last segment of the path (`fs`) as a package namespace. Best for free-function packages (`fs.readText`, `task.join`).
 2. **Named imports (`import { HashMap } from "collections"`):** brings specific types, traits, functions or `.vsx` components directly into the file's scope, optionally renamed with `as`.
 3. **Aliased package or combined (`import geo from "./geometry"`, `import http, { Error as HttpError } from "http"`):** binds the package to a name you give, alone or alongside named imports.
 
@@ -1149,7 +1149,7 @@ implement From<ParseIntError> for ConfigError {
 }
 
 func readPort(path: &string) -> Result<uint16, ConfigError> {
-    let text = fs.readToString(path)?
+    let text = fs.readTextBlocking(path)?
     let line = text
         .lines()
         .find(func(l) { l.startsWith("port=") })
@@ -1700,7 +1700,7 @@ public const maxUsers: uint = 100
 
 Types, traits and enum variants are `PascalCase` (`User`, `Display`, `Status.Todo`).
 Everything else — functions, methods, fields, variables, constants, built-ins and
-attributes — is `camelCase` (`resetName`, `maxUsers`, `nextId`, `readToString`, `unwrapOr`),
+attributes — is `camelCase` (`resetName`, `maxUsers`, `nextId`, `readText`, `unwrapOr`),
 regardless of visibility. The keyword (`public`, `internal`) decides visibility; a lint
 checks that the casing matches.
 
@@ -2565,7 +2565,7 @@ class Store {
 
 implement Store {
     public func open(path: &string) -> Result<Store, StoreError> {
-        let text = fs.readToString(path)?
+        let text = fs.readTextBlocking(path)?
         var tasks = HashMap.new()
         for (i, line) in text.lines().enumerate() {
             let task = parseLine(line, i as int64 + 1)?

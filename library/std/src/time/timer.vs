@@ -90,10 +90,40 @@ func runTimer() {
             }
         }
         guard = match next {
-            Option.Some(n) => drv.changed.waitTimeout(guard, n.durationSince(now)).0
-            Option.None => drv.changed.wait(guard)
+            Option.Some(n) if !isClockPaused() => drv.changed.waitTimeout(guard, n.durationSince(now)).0
+            _ => drv.changed.wait(guard)
         }
     }
+}
+
+internal func notifyTimerDriver() {
+    if TIMER_STATE.load(Ordering.Acquire) == READY {
+        let drv = driver()
+        let _guard = drv.entries.lock()
+        drv.changed.notifyOne()
+    }
+}
+
+internal func wakeExpiredTimers() {
+    if TIMER_STATE.load(Ordering.Acquire) != READY {
+        return
+    }
+    let drv = driver()
+    var guard = drv.entries.lock()
+    let now = Instant.now()
+    var i: uint = 0
+    while i < guard.len() {
+        if guard[i].deadline <= now {
+            let entry = guard.swapRemove(i)
+            let w = entry.waker.lock().take()
+            if let Option.Some(w) = w {
+                w.wake()
+            }
+        } else {
+            i += 1
+        }
+    }
+    drv.changed.notifyOne()
 }
 
 func register(entry: Arc<TimerEntry>) {
@@ -173,4 +203,45 @@ public func sleep(dur: Duration) -> Sleep {
 /// Waits until `deadline`: `time.sleepUntil(t).await`.
 public func sleepUntil(deadline: Instant) -> Sleep {
     Sleep { deadline, entry: Option.None }
+}
+
+/// A repeating timer that ticks every `period` (`time.interval`).
+public struct Interval {
+    period: Duration
+    nextTick: Instant
+}
+
+implement Interval {
+    /// Waits until the next tick instant and returns it.
+    /// The first tick completes immediately (matching `tokio::time::interval`).
+    public async func tick(&mut self) -> Instant {
+        let target = self.nextTick
+        sleepUntil(target).await
+        let now = Instant.now()
+        var next = target.saturatingAdd(self.period)
+        if next < now {
+            next = now.saturatingAdd(self.period)
+        }
+        self.nextTick = next
+        target
+    }
+
+    /// Resets the interval to complete one `period` after now.
+    public func reset(&mut self) {
+        self.nextTick = Instant.now().saturatingAdd(self.period)
+    }
+
+    /// Returns the interval's period.
+    public func period(&self) -> Duration {
+        self.period
+    }
+}
+
+/// Creates a repeating `Interval` that ticks every `period` (first tick is immediate).
+@trackCaller
+public func interval(period: Duration) -> Interval {
+    if period.isZero() {
+        panic("time.interval: period must be non-zero")
+    }
+    Interval { period, nextTick: Instant.now() }
 }

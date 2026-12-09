@@ -6,6 +6,9 @@ package sync
 import { Option } from "core/option"
 import { Result } from "core/result"
 import { Send, Sync } from "core/marker"
+import { Clone } from "core/clone"
+import { Default } from "core/default"
+import { PartialEq, Eq } from "core/cmp"
 import { Deref, FnOnce } from "core/ops"
 import { Debug, Formatter, Result as FmtResult } from "core/fmt"
 import { UnsafeCell } from "core/cell"
@@ -148,6 +151,160 @@ implement<T: Debug, F: FnOnce() -> T> Debug for Lazy<T, F> {
                 f.writeStr(")")
             }
             Option.None => f.writeStr("Lazy(<uninit>)")
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// OnceLock<T>: thread-safe counterpart of core/cell.OnceCell<T>
+// ---------------------------------------------------------------------------
+
+/// A synchronization primitive which can nominally be written to only once.
+public struct OnceLock<T> {
+    state: AtomicUint
+    value: UnsafeCell<Option<T>>
+}
+
+unsafe implement<T: Send + Sync> Sync for OnceLock<T> {}
+unsafe implement<T: Send> Send for OnceLock<T> {}
+
+implement<T> OnceLock<T> {
+    /// Creates a new empty `OnceLock`.
+    public func new() -> OnceLock<T> {
+        OnceLock {
+            state: AtomicUint.new(LAZY_UNINIT),
+            value: UnsafeCell.new(Option.None),
+        }
+    }
+
+    /// Gets the reference to the underlying value, or `None` if uninitialized.
+    public func get(&self) -> Option<&T> {
+        if self.state.load(Ordering.Acquire) != LAZY_READY {
+            return Option.None
+        }
+        unsafe { (*self.value.get()).asRef() }
+    }
+
+    /// Gets the mutable reference to the underlying value, or `None` if uninitialized.
+    public func getMut(&mut self) -> Option<&mut T> {
+        if self.state.load(Ordering.Acquire) != LAZY_READY {
+            return Option.None
+        }
+        self.value.getMut().asMut()
+    }
+
+    /// Sets the contents of this cell to `value`. Returns `Err(value)` if already full.
+    public func set(&self, value: T) -> Result<(), T> {
+        match self.state.compareExchange(LAZY_UNINIT, LAZY_RUNNING, Ordering.AcqRel, Ordering.Acquire) {
+            Result.Ok(_) => {
+                unsafe { *self.value.get() = Option.Some(value) }
+                self.state.store(LAZY_READY, Ordering.Release)
+                Result.Ok(())
+            }
+            Result.Err(_) => {
+                while self.state.load(Ordering.Acquire) == LAZY_RUNNING {
+                    yieldNow()
+                }
+                Result.Err(value)
+            }
+        }
+    }
+
+    /// Gets the contents of the cell, initializing it with `f` if empty.
+    public func getOrInit<F: FnOnce() -> T>(&self, f: F) -> &T {
+        if let Option.Some(v) = self.get() {
+            return v
+        }
+        match self.state.compareExchange(LAZY_UNINIT, LAZY_RUNNING, Ordering.AcqRel, Ordering.Acquire) {
+            Result.Ok(_) => {
+                let v = f()
+                unsafe { *self.value.get() = Option.Some(v) }
+                self.state.store(LAZY_READY, Ordering.Release)
+            }
+            Result.Err(_) => {
+                while self.state.load(Ordering.Acquire) != LAZY_READY {
+                    yieldNow()
+                }
+            }
+        }
+        self.get().unwrap()
+    }
+
+    /// Gets the contents of the cell, initializing it with `f` if empty.
+    public func getOrTryInit<E, F: FnOnce() -> Result<T, E>>(&self, f: F) -> Result<&T, E> {
+        if let Option.Some(v) = self.get() {
+            return Result.Ok(v)
+        }
+        loop {
+            match self.state.compareExchange(LAZY_UNINIT, LAZY_RUNNING, Ordering.AcqRel, Ordering.Acquire) {
+                Result.Ok(_) => {
+                    match f() {
+                        Result.Ok(v) => {
+                            unsafe { *self.value.get() = Option.Some(v) }
+                            self.state.store(LAZY_READY, Ordering.Release)
+                            return Result.Ok(self.get().unwrap())
+                        }
+                        Result.Err(e) => {
+                            self.state.store(LAZY_UNINIT, Ordering.Release)
+                            return Result.Err(e)
+                        }
+                    }
+                }
+                Result.Err(cur) => {
+                    if cur == LAZY_READY {
+                        return Result.Ok(self.get().unwrap())
+                    }
+                    yieldNow()
+                }
+            }
+        }
+    }
+
+    /// Consumes the `OnceLock`, returning the wrapped value if initialized.
+    public func intoInner(self) -> Option<T> {
+        self.value.intoInner()
+    }
+
+    /// Takes the value out of this `OnceLock`, resetting it to uninitialized.
+    public func take(&mut self) -> Option<T> {
+        if self.state.load(Ordering.Acquire) != LAZY_READY {
+            return Option.None
+        }
+        self.state.store(LAZY_UNINIT, Ordering.Release)
+        self.value.getMut().take()
+    }
+}
+
+implement<T> Default for OnceLock<T> {
+    func default() -> OnceLock<T> { OnceLock.new() }
+}
+
+implement<T: Clone> Clone for OnceLock<T> {
+    func clone(&self) -> OnceLock<T> {
+        let cell = OnceLock.new()
+        if let Option.Some(v) = self.get() {
+            let _ = cell.set(v.clone())
+        }
+        cell
+    }
+}
+
+implement<T: PartialEq> PartialEq for OnceLock<T> {
+    func eq(&self, other: &OnceLock<T>) -> bool {
+        self.get() == other.get()
+    }
+}
+
+implement<T: Eq> Eq for OnceLock<T> {}
+
+implement<T: Debug> Debug for OnceLock<T> {
+    func fmt(&self, f: &mut Formatter) -> FmtResult {
+        match self.get() {
+            Option.Some(v) => {
+                var dt = f.debugTuple("OnceLock")
+                dt.field(v).finish()
+            }
+            Option.None => f.writeStr("OnceLock(Uninit)")
         }
     }
 }

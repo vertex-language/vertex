@@ -198,7 +198,13 @@ fn maybe_codegen_entry_wrapper<'tcx>(cx: &CodegenCx<'tcx>) {
             let start_abi = cx.fn_abi_of_instance(start_inst);
             let start_ty = crate::abi::fn_abi_obs_type(cx, start_abi);
             let argc_isize = bx.sext(argc_i32, cx.type_isize());
-            let res = bx.call_raw(start_ty, start_llfn, &mut [entry_llfn, argc_isize, argv_ptr]);
+            let mut call_args = vec![entry_llfn, argc_isize, argv_ptr];
+            if tcx.entry_is_async()
+                && let Some(threads) = tcx.entry_runtime_threads()
+            {
+                call_args.push(cx.const_usize(threads));
+            }
+            let res = bx.call_raw(start_ty, start_llfn, &mut call_args);
             bx.ret(bx.intcast(res, cx.type_i32(), true));
         }
         EntryFnType::Main { .. } => {

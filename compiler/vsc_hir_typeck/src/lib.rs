@@ -107,7 +107,7 @@ fn typeck<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> TypeckResults<'tcx> {
     }
     let results = fcx.finish();
     if !results.tainted_by_errors {
-        unused::check_body(tcx, body, &results);
+        unused::check_body(tcx, def, body, &results);
     }
     results
 }

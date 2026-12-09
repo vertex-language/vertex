@@ -7,7 +7,7 @@ import { null } from "core/ptr"
 import { Vec } from "alloc/vec"
 import { String } from "alloc/string"
 import { Error, Result, cStringBytes, cStrToString } from "std/io"
-import { readBytesBlocking } from "std/fs"
+import { readBytesBlocking, canonicalizeBlocking, readLinkBlocking } from "std/fs"
 import { Path } from "std/path"
 
 unsafe extern "C" {
@@ -23,6 +23,7 @@ unsafe extern "C" {
     func _NSGetArgc() -> *mut c_int
     func _NSGetArgv() -> *mut *mut *mut uint8
     func _NSGetEnviron() -> *mut *mut *mut uint8
+    func _NSGetExecutablePath(buf: *mut uint8, bufsize: *mut uint32) -> c_int
 }
 
 /// Returns the command-line arguments passed to this process.
@@ -193,6 +194,43 @@ public func homeDir() -> Option<Path> {
         Option.Some(p) => Option.Some(Path.fromString(p))
         Option.None => Option.None
     }
+}
+
+/// Returns the full filesystem path of the current running executable.
+@cfg(not(any(target_os = "linux", target_os = "android")))
+public func currentExe() -> Result<Path> {
+    var size: uint32 = 1024
+    var buf: Vec<uint8> = Vec.withCapacity(size as uint)
+    var i: uint = 0
+    while i < size as uint {
+        buf.push(0)
+        i += 1
+    }
+    var rc = unsafe { _NSGetExecutablePath(buf.asMutPtr(), &mut size as *mut uint32) }
+    if rc != 0 {
+        let needed = size as uint
+        buf = Vec.withCapacity(needed)
+        var j: uint = 0
+        while j < needed {
+            buf.push(0)
+            j += 1
+        }
+        rc = unsafe { _NSGetExecutablePath(buf.asMutPtr(), &mut size as *mut uint32) }
+        if rc != 0 {
+            return CoreResult.Err(Error.lastOsError())
+        }
+    }
+    let raw = unsafe { cStrToString(buf.asPtr()) }
+    match canonicalizeBlocking(raw.asStr()) {
+        CoreResult.Ok(p) => CoreResult.Ok(p)
+        CoreResult.Err(_) => CoreResult.Ok(Path.fromString(raw))
+    }
+}
+
+/// Returns the full filesystem path of the current running executable.
+@cfg(any(target_os = "linux", target_os = "android"))
+public func currentExe() -> Result<Path> {
+    readLinkBlocking("/proc/self/exe")
 }
 
 /// Returns the target operating system name (`"macos"`, `"linux"`, …).

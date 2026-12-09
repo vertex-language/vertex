@@ -883,9 +883,36 @@ impl<'tcx> TyCtxt<'tcx> {
         })
     }
 
+    /// Returns `Some(n)` if `main` carries a valid `@runtime(threads = n)` attribute.
+    pub fn entry_runtime_threads(self) -> Option<u64> {
+        let (entry, _) = self.entry_fn(())?;
+        let local = entry.as_local()?;
+        for attr in self.owner_attrs(local) {
+            if let Ok(Some(n)) = attr.parse_runtime_threads() {
+                return Some(n);
+            }
+        }
+        None
+    }
+
+    /// Returns `true` if `@allow(lint)` appears on `def_id` or any enclosing item/module/crate.
+    pub fn is_lint_allowed(self, def_id: DefId, lint: Symbol) -> bool {
+        let mut cur = Some(def_id);
+        while let Some(d) = cur {
+            if let Some(local) = d.as_local()
+                && vsc_ast::Attribute::is_lint_allowed(self.owner_attrs(local), lint)
+            {
+                return true;
+            }
+            cur = self.opt_parent(d);
+        }
+        false
+    }
+
     /// The std function `main` runs under (Rust's `lang_start`):
-    /// `langStart<T>` with `T` the type `main` returns, or
-    /// `langStartAsync<F>` with `F` the future of an `async func main`.
+    /// `langStart<T>` with `T` the type `main` returns, `langStartAsync<F>`
+    /// with `F` the future of an `async func main`, or `langStartAsyncThreads<F>`
+    /// when `@runtime(threads = N)` is set on `async func main`.
     /// `None` without std, or for a `main` that takes arguments.
     pub fn entry_start_instance(self) -> Option<crate::ty::Instance<'tcx>> {
         use crate::ty::{EntryFnType, GenericArg, Instance};
@@ -893,7 +920,15 @@ impl<'tcx> TyCtxt<'tcx> {
         if !matches!(kind, EntryFnType::Main { .. }) || !self.fn_sig(entry).skip_binder().inputs().is_empty() {
             return None;
         }
-        let item = if self.entry_is_async() { vsc_hir::LangItem::StartAsync } else { vsc_hir::LangItem::Start };
+        let item = if self.entry_is_async() {
+            if self.entry_runtime_threads().is_some() {
+                vsc_hir::LangItem::StartAsyncThreads
+            } else {
+                vsc_hir::LangItem::StartAsync
+            }
+        } else {
+            vsc_hir::LangItem::Start
+        };
         let start = self.lang_items().get(item)?;
         if self.generics_of(start).count() != 1 {
             return None;

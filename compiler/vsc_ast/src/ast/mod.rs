@@ -171,6 +171,55 @@ impl Attribute {
             AttrArgs::Empty => None,
         }
     }
+
+    /// Returns `true` if `attrs` contains `@allow(lint)` (including in a comma-separated list).
+    pub fn is_lint_allowed(attrs: &[Attribute], lint: Symbol) -> bool {
+        attrs.iter().any(|attr| {
+            if attr.name() != Some(vsc_span::sym::allow) {
+                return false;
+            }
+            let AttrKind::Normal(n) = &attr.kind else { return false };
+            let AttrArgs::Delimited(d) = &n.args else { return false };
+            d.tokens.iter().any(|tt| matches!(
+                tt,
+                TokenTree::Token(t) if matches!(t.kind, token::TokenKind::Ident(s, _) if s == lint)
+            ))
+        })
+    }
+
+    /// Parses `@runtime(threads = N)` from an attribute.
+    /// Returns `Ok(None)` if not a `@runtime` attribute, `Ok(Some(n))` on valid positive `N`,
+    /// or `Err((span, msg))` if `@runtime` is malformed.
+    pub fn parse_runtime_threads(&self) -> Result<Option<u64>, (Span, &'static str)> {
+        if self.name() != Some(vsc_span::sym::runtime) {
+            return Ok(None);
+        }
+        let AttrKind::Normal(n) = &self.kind else { return Ok(None) };
+        let AttrArgs::Delimited(d) = &n.args else {
+            return Err((self.span, "`@runtime` expects arguments, e.g. `@runtime(threads = 1)`"));
+        };
+        match d.tokens.as_slice() {
+            [
+                TokenTree::Token(k),
+                TokenTree::Token(eq),
+                TokenTree::Token(val),
+            ] if matches!(k.kind, token::TokenKind::Ident(s, _) if s == vsc_span::sym::threads)
+                && matches!(eq.kind, token::TokenKind::Eq) =>
+            {
+                if let token::TokenKind::Literal(lit) = val.kind
+                    && lit.kind == token::LitKind::Integer
+                    && let Ok(n) = lit.symbol.as_str().replace('_', "").parse::<u64>()
+                {
+                    if n == 0 {
+                        return Err((val.span, "`@runtime(threads = ...)` must be at least 1"));
+                    }
+                    return Ok(Some(n));
+                }
+                Err((val.span, "`@runtime(threads = ...)` expects a positive integer literal"))
+            }
+            _ => Err((self.span, "expected `@runtime(threads = N)`")),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -318,6 +318,10 @@ pub fn analysis(tcx: TyCtxt<'_>, sess: &Session, unpretty_thir: bool) -> Analysi
 
     if !dump_or_unpretty {
         vsc_borrowck::check_crate(tcx);
+        vsc_passes::entry::check_runtime_attrs(tcx);
+        if sess.dcx().has_errors().is_none() {
+            vsc_mir_transform::check_crate_coroutines(tcx);
+        }
     }
     if sess.dcx().has_errors().is_some() {
         return AnalysisOutcome { panicked: false, stop_before_codegen: true };

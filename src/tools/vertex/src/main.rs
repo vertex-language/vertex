@@ -157,8 +157,9 @@ fn dispatch(args: &[String]) -> Result<ExitCode, String> {
             for a in rest {
                 match a.as_str() {
                     "--release" | "-r" => release = true,
+                    "--bench" => filters.push("--bench".to_string()),
                     "-h" | "--help" => {
-                        println!("Usage: vertex test [FILTER...] [--release]");
+                        println!("Usage: vertex test [FILTER...] [--bench] [--release]");
                         return Ok(ExitCode::SUCCESS);
                     }
                     "--" => {}

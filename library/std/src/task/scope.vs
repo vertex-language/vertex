@@ -21,7 +21,7 @@ import { drop, take } from "core/mem"
 import { Box } from "alloc/boxed"
 import { Vec } from "alloc/vec"
 import { Arc } from "alloc/sync"
-import { Mutex } from "std/sync"
+import { Mutex as SyncMutex } from "std/sync"
 
 /// A child future with its type erased. Polling it stores its value in its
 /// handle's slot, or its error in the scope.
@@ -43,8 +43,8 @@ implement Drop for Child {
 /// A child's future, where its output goes, and where an error goes.
 struct ChildTask<T, E, F> {
     fut: F
-    slot: Arc<Mutex<Option<T>>>
-    error: Arc<Mutex<Option<E>>>
+    slot: Arc<SyncMutex<Option<T>>>
+    error: Arc<SyncMutex<Option<E>>>
 }
 
 unsafe func pollChild<T, E, F: Future<Output = Result<T, E>>>(raw: *mut (), cx: &mut Context) -> Poll<bool> {
@@ -73,8 +73,8 @@ unsafe func dropChild<T, E, F>(raw: *mut ()) {
 struct ScopeInner<E> {
     /// Children still running, in spawn order; `None` once one finishes or
     /// while it's being polled.
-    children: Mutex<Vec<Option<Child>>>
-    error: Arc<Mutex<Option<E>>>
+    children: SyncMutex<Vec<Option<Child>>>
+    error: Arc<SyncMutex<Option<E>>>
 }
 
 /// What a `task.scope` function gets: `spawn` starts a child task.
@@ -90,7 +90,7 @@ implement<E> Scope<E> {
     /// fails, the scope cancels (drops) the other children and fails with
     /// its error. Its value is in the returned handle once the scope is done.
     public func spawn<T, F: Future<Output = Result<T, E>> + Send>(&self, fut: F) -> ScopeHandle<T> {
-        let slot: Arc<Mutex<Option<T>>> = Arc.new(Mutex.new(Option.None))
+        let slot: Arc<SyncMutex<Option<T>>> = Arc.new(SyncMutex.new(Option.None))
         let task = Box.new(ChildTask { fut, slot: slot.clone(), error: self.inner.error.clone() })
         let child = Child {
             fut: Box.intoRaw(task) as *mut (),
@@ -106,7 +106,7 @@ implement<E> Scope<E> {
 /// function returns its handles (alone, in a tuple or in a `Vec`), and the
 /// scope's result holds their values in the same shape.
 public struct ScopeHandle<T> {
-    slot: Arc<Mutex<Option<T>>>
+    slot: Arc<SyncMutex<Option<T>>>
 }
 
 unsafe implement<T: Send> Send for ScopeHandle<T> {}
@@ -250,8 +250,8 @@ public func scope<E, R: ScopeOutput, F: for<a> FnOnce(&a Scope<E>) -> R>(f: F) -
     ScopeFuture {
         scope: Scope {
             inner: Arc.new(ScopeInner {
-                children: Mutex.new(Vec.new()),
-                error: Arc.new(Mutex.new(Option.None)),
+                children: SyncMutex.new(Vec.new()),
+                error: Arc.new(SyncMutex.new(Option.None)),
             }),
         },
         f: Option.Some(f),

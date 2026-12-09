@@ -5,7 +5,7 @@ package rt
 
 import { Future } from "core/future"
 import { Termination } from "std/process"
-import { blockOn } from "std/task"
+import { blockOn, setWorkerThreads } from "std/task"
 
 unsafe extern "C" {
     func signal(sig: c_int, handler: uint) -> uint
@@ -32,6 +32,14 @@ func langStart<T: Termination>(main: unsafe func() -> T, argc: int, argv: *const
 @lang("startAsync")
 func langStartAsync<F: Future>(main: unsafe func() -> F, argc: int, argv: *const *const uint8) -> int where F.Output: Termination {
     init()
+    let result = blockOn(unsafe { main() })
+    result.report().toInt32() as int
+}
+
+@lang("startAsyncThreads")
+func langStartAsyncThreads<F: Future>(main: unsafe func() -> F, argc: int, argv: *const *const uint8, threads: uint) -> int where F.Output: Termination {
+    init()
+    setWorkerThreads(threads)
     let result = blockOn(unsafe { main() })
     result.report().toInt32() as int
 }

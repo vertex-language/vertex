@@ -1,0 +1,10 @@
+warning: blocking lock guard `std.sync.MutexGuard` held across `.await`
+  --> $DIR/lock-across-await.vs:13:5
+   |
+12 |     var g = m.lock()
+   |         - lock guard acquired here and still live across `.await`
+13 |     task.yieldNow().await //~ WARN blocking lock guard
+   |     ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: holding a `sync` lock across `.await` can deadlock the runtime; drop the guard before `.await`, use `task.Mutex` / `task.RwLock`, or silence with `@allow(lockAcrossAwait)`
+

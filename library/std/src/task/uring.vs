@@ -8,7 +8,7 @@ import { Option } from "core/option"
 import { Drop } from "core/ops"
 import { AtomicUint, Ordering } from "core/sync/atomic"
 import { atomicLoadAcquire, atomicStoreRelease } from "core/intrinsics"
-import { Mutex } from "std/sync"
+import { Mutex as SyncMutex } from "std/sync"
 
 @cfg(any(target_os = "linux", target_os = "android"))
 unsafe extern "C" {
@@ -122,7 +122,7 @@ struct UringPoller {
     cqMask: uint32
     cqes: *const uint8
 
-    sqLock: Mutex<()>
+    sqLock: SyncMutex<()>
     pendingSubmit: AtomicUint
 }
 
@@ -225,7 +225,7 @@ implement UringPoller {
             cqTail: unsafe { cqRingPtr.add(cqOffTail) as *const uint32 },
             cqMask,
             cqes: unsafe { cqRingPtr.add(cqOffCqes) as *const uint8 },
-            sqLock: Mutex.new(()),
+            sqLock: SyncMutex.new(()),
             pendingSubmit: AtomicUint.new(0),
         }
 

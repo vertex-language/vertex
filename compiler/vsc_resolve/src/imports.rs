@@ -23,8 +23,12 @@ use vsc_span::{Ident, Symbol, kw, sym};
 
 use crate::{Resolver, Visibility};
 
-/// Standard library packages planned for `std` that haven't been implemented yet.
-const PLANNED_STD: &[&str] = &["signal", "random", "encoding"];
+/// Standard library packages (used to give a clearer message when `std` isn't loaded).
+const STD_PACKAGES: &[&str] = &[
+    "bytes", "channel", "collections", "encoding", "env", "error", "fs", "hash",
+    "io", "net", "num", "path", "process", "random", "signal", "sync", "task",
+    "thread", "time",
+];
 
 /// The parts of an import path.
 enum ImportPath<'a> {
@@ -451,11 +455,9 @@ fn report_missing_package(r: &mut Resolver<'_>, name: &str, import: &Import, loc
         return;
     }
     let std_loaded = r.extern_crates.contains_key(&sym::std);
-    let planned_std = PLANNED_STD.contains(&name);
-    let label = if !std_loaded && planned_std {
+    let known_std = !std_loaded && STD_PACKAGES.contains(&name);
+    let label = if known_std {
         "the standard library isn't available yet"
-    } else if planned_std {
-        "the standard library doesn't have this package yet"
     } else {
         "not in the standard library or this crate's dependencies"
     };
@@ -464,17 +466,15 @@ fn report_missing_package(r: &mut Resolver<'_>, name: &str, import: &Import, loc
         .struct_span_err(import.path_span, format!("can't find package `{name}`"))
         .with_code(ErrCode(463))
         .with_span_label(import.path_span, label);
-    if !std_loaded && planned_std {
+    if known_std {
         err.note(format!("`{name}` is part of the standard library, which vsc can't build yet"));
         err.note("until then, only `core`'s packages can be imported, such as `\"option\"` and `\"sync/atomic\"`");
-    } else if planned_std {
-        err.note(format!("`{name}` is planned for the standard library, which is still being written"));
     } else if !std_loaded && !name.starts_with('@') {
         err.note("vsc can't build the standard library yet, so only `core`'s packages can be imported, such as `\"option\"` and `\"sync/atomic\"`");
     }
     if name == "net" && import.path.as_str() == "net/http" {
         err.help("`http` is its own package: `import \"http\"`");
-    } else if !planned_std {
+    } else if !known_std {
         err.help(format!("add `{name}` to `[dependencies]` in `vs.mod`, or pass `--extern {name}=PATH`"));
     }
     if local_folder {

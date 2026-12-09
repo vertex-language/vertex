@@ -1,45 +1,45 @@
-error[E0463]: can't find package `signal`
- --> $DIR/std-imports.vs:6:8
+error[E0463]: can't find package `json`
+ --> $DIR/std-imports.vs:5:8
   |
-6 | import "signal" //~ ERROR can't find package `signal`
-  |        ^^^^^^^^ the standard library doesn't have this package yet
+5 | import "json" //~ ERROR can't find package `json`
+  |        ^^^^^^ not in the standard library or this crate's dependencies
   |
-  = note: `signal` is planned for the standard library, which is still being written
+  = help: add `json` to `[dependencies]` in `vs.mod`, or pass `--extern json=PATH`
 
 error[E0432]: unresolved import `std/io`
- --> $DIR/std-imports.vs:7:8
+ --> $DIR/std-imports.vs:6:8
   |
-7 | import "std/io" //~ ERROR unresolved import `std/io`
+6 | import "std/io" //~ ERROR unresolved import `std/io`
   |        ^^^^^^^^ standard library paths don't start with `std/`
   |
   = help: write `import "io"`
 
 error[E0432]: unresolved import `net/http`
- --> $DIR/std-imports.vs:8:8
+ --> $DIR/std-imports.vs:7:8
   |
-8 | import "net/http" //~ ERROR unresolved import `net/http`
+7 | import "net/http" //~ ERROR unresolved import `net/http`
   |        ^^^^^^^^^^ no package `http` in `net`
   |
   = help: `http` is its own package: `import "http"`
 
 error[E0463]: can't find package `@acme/web`
- --> $DIR/std-imports.vs:9:8
+ --> $DIR/std-imports.vs:8:8
   |
-9 | import "@acme/web" //~ ERROR can't find package `@acme/web`
+8 | import "@acme/web" //~ ERROR can't find package `@acme/web`
   |        ^^^^^^^^^^^ not in the standard library or this crate's dependencies
   |
   = help: add `@acme/web` to `[dependencies]` in `vs.mod`, or pass `--extern @acme/web=PATH`
 
 error[E0432]: unresolved import `./missing`
-  --> $DIR/std-imports.vs:10:8
-   |
-10 | import "./missing" //~ ERROR unresolved import `./missing`
-   |        ^^^^^^^^^^^ no package `missing` in `test`
+ --> $DIR/std-imports.vs:9:8
+  |
+9 | import "./missing" //~ ERROR unresolved import `./missing`
+  |        ^^^^^^^^^^^ no package `missing` in `test`
 
 error[E0432]: unresolved import `../above`
-  --> $DIR/std-imports.vs:11:8
+  --> $DIR/std-imports.vs:10:8
    |
-11 | import "../above" //~ ERROR unresolved import `../above`
+10 | import "../above" //~ ERROR unresolved import `../above`
    |        ^^^^^^^^^^ `../` goes above the crate root
    |
    = note: `../` reaches this crate's other packages; import another crate by its name

@@ -13,6 +13,7 @@ import { String } from "alloc/string"
 
 unsafe extern "C" {
     func read(fd: c_int, buf: *mut uint8, count: uint) -> int
+    func isatty(fd: c_int) -> c_int
 }
 
 /// Blocking byte reader (Rust's `std::io::Read`, `Blocking` suffix per Vertex convention).
@@ -137,6 +138,13 @@ public struct Stdin
 /// Returns a handle to standard input.
 public func stdin() -> Stdin { Stdin }
 
+implement Stdin {
+    /// Returns `true` if standard input is connected to a terminal / TTY.
+    public func isTerminal(&self) -> bool {
+        unsafe { isatty(0) != 0 }
+    }
+}
+
 implement BlockingReader for Stdin {
     func readBlocking(&mut self, buf: &mut [uint8]) -> Result<uint> {
         let n = unsafe { read(0, buf.asMutPtr(), buf.len()) }
@@ -153,6 +161,13 @@ public struct Stdout
 
 /// Returns a handle to standard output.
 public func stdout() -> Stdout { Stdout }
+
+implement Stdout {
+    /// Returns `true` if standard output is connected to a terminal / TTY.
+    public func isTerminal(&self) -> bool {
+        unsafe { isatty(1) != 0 }
+    }
+}
 
 implement BlockingWriter for Stdout {
     func writeBlocking(&mut self, buf: &[uint8]) -> Result<uint> {
@@ -172,6 +187,13 @@ public struct Stderr
 
 /// Returns a handle to standard error.
 public func stderr() -> Stderr { Stderr }
+
+implement Stderr {
+    /// Returns `true` if standard error is connected to a terminal / TTY.
+    public func isTerminal(&self) -> bool {
+        unsafe { isatty(2) != 0 }
+    }
+}
 
 implement BlockingWriter for Stderr {
     func writeBlocking(&mut self, buf: &[uint8]) -> Result<uint> {

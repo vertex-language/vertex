@@ -12,6 +12,7 @@ import { Clone } from "core/clone"
 import { Drop } from "core/ops"
 import { Debug, Formatter, Result as FmtResult } from "core/fmt"
 import { fromUtf8 } from "core/str"
+import { nullMut } from "core/ptr"
 import { Vec } from "alloc/vec"
 import { String } from "alloc/string"
 import {
@@ -84,7 +85,14 @@ unsafe extern "C" {
     @linkName("rename")
     func renamePath(oldPath: *const uint8, newPath: *const uint8) -> c_int
     func stat(path: *const uint8, buf: *mut uint8) -> c_int
+    func lstat(path: *const uint8, buf: *mut uint8) -> c_int
     func fstat(fd: c_int, buf: *mut uint8) -> c_int
+    @linkName("symlink")
+    func cSymlink(target: *const uint8, linkpath: *const uint8) -> c_int
+    @linkName("readlink")
+    func cReadlink(path: *const uint8, buf: *mut uint8, bufsiz: uint) -> int
+    func realpath(path: *const uint8, resolved: *mut uint8) -> *mut uint8
+    func free(ptr: *mut uint8)
     func opendir(path: *const uint8) -> *mut uint8
     func readdir(dir: *mut uint8) -> *const uint8
     func closedir(dir: *mut uint8) -> c_int
@@ -730,6 +738,72 @@ public func metadataBlocking(path: &string) -> Result<Metadata> {
     }
 }
 
+/// Queries metadata for `path` without following symbolic links (`lstat`).
+public func symlinkMetadataBlocking(path: &string) -> Result<Metadata> {
+    let cpath = cStringBytes(path)
+    var buf: [uint8; 160] = [0; 160]
+    if unsafe { lstat(cpath.asPtr(), buf.asMutPtr()) } < 0 {
+        CoreResult.Err(Error.lastOsError())
+    } else {
+        CoreResult.Ok(decodeStatBuf(&buf))
+    }
+}
+
+/// Creates a new symbolic link at `link` pointing to `original`.
+public func symlinkBlocking(original: &string, link: &string) -> Result<()> {
+    let corig = cStringBytes(original)
+    let clink = cStringBytes(link)
+    if unsafe { cSymlink(corig.asPtr(), clink.asPtr()) } < 0 {
+        CoreResult.Err(Error.lastOsError())
+    } else {
+        CoreResult.Ok(())
+    }
+}
+
+/// Reads a symbolic link, returning the path that the link points to.
+public func readLinkBlocking(path: &string) -> Result<Path> {
+    let cpath = cStringBytes(path)
+    var cap: uint = 256
+    loop {
+        var buf: Vec<uint8> = Vec.withCapacity(cap)
+        var i: uint = 0
+        while i < cap {
+            buf.push(0)
+            i += 1
+        }
+        let n = unsafe { cReadlink(cpath.asPtr(), buf.asMutPtr(), cap) }
+        if n < 0 {
+            return CoreResult.Err(Error.lastOsError())
+        }
+        let len = n as uint
+        if len < cap {
+            match fromUtf8(&buf.asSlice()[..len]) {
+                CoreResult.Ok(s) => return CoreResult.Ok(Path.from(s))
+                CoreResult.Err(_) => {
+                    return CoreResult.Err(Error.fromStatic(ErrorKind.InvalidData, "symlink target is not valid UTF-8"))
+                }
+            }
+        }
+        cap *= 2
+        if cap > 65536 {
+            return CoreResult.Err(Error.fromStatic(ErrorKind.Other, "symlink target path is too long"))
+        }
+    }
+}
+
+/// Returns the canonical, absolute form of `path` with all intermediate
+/// components normalized and symbolic links resolved.
+public func canonicalizeBlocking(path: &string) -> Result<Path> {
+    let cpath = cStringBytes(path)
+    let resolved = unsafe { realpath(cpath.asPtr(), nullMut<uint8>()) }
+    if resolved.isNull() {
+        return CoreResult.Err(Error.lastOsError())
+    }
+    let s = unsafe { cStrToString(resolved as *const uint8) }
+    unsafe { free(resolved) }
+    CoreResult.Ok(Path.fromString(s))
+}
+
 /// Returns `true` if `path` exists and is a regular file.
 public func isFileBlocking(path: &string) -> bool {
     match metadataBlocking(path) {
@@ -960,4 +1034,30 @@ public async func copy(from: &string, to: &string) -> Result<uint64> {
     let ownedFrom = String.from(from)
     let ownedTo = String.from(to)
     spawnBlocking(func() -> Result<uint64> { copyBlocking(ownedFrom.asStr(), ownedTo.asStr()) }).await
+}
+
+/// Asynchronously queries metadata for `path` without following symbolic links.
+public async func symlinkMetadata(path: &string) -> Result<Metadata> {
+    let owned = String.from(path)
+    spawnBlocking(func() -> Result<Metadata> { symlinkMetadataBlocking(owned.asStr()) }).await
+}
+
+/// Asynchronously creates a new symbolic link at `link` pointing to `original`.
+public async func symlink(original: &string, link: &string) -> Result<()> {
+    let ownedOrig = String.from(original)
+    let ownedLink = String.from(link)
+    spawnBlocking(func() -> Result<()> { symlinkBlocking(ownedOrig.asStr(), ownedLink.asStr()) }).await
+}
+
+/// Asynchronously reads a symbolic link, returning the path that the link points to.
+public async func readLink(path: &string) -> Result<Path> {
+    let owned = String.from(path)
+    spawnBlocking(func() -> Result<Path> { readLinkBlocking(owned.asStr()) }).await
+}
+
+/// Asynchronously returns the canonical, absolute form of `path` with all
+/// intermediate components normalized and symbolic links resolved.
+public async func canonicalize(path: &string) -> Result<Path> {
+    let owned = String.from(path)
+    spawnBlocking(func() -> Result<Path> { canonicalizeBlocking(owned.asStr()) }).await
 }

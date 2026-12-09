@@ -1,0 +1,16 @@
+warning: blocking call `std.fs.readTextBlocking` inside an `async` context
+  --> $DIR/blocking-in-async.vs:12:13
+   |
+12 |     let _ = fs.readTextBlocking("x.txt") //~ WARN blocking call
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: blocks the runtime thread; consider `readText` with `.await`, wrap in `task.spawnBlocking(...)`, or silence with `@allow(blockingInAsync)`
+
+warning: blocking call `std.fs.readTextBlocking` inside an `async` context
+  --> $DIR/blocking-in-async.vs:26:17
+   |
+26 |         let _ = fs.readTextBlocking("x.txt") //~ WARN blocking call
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: blocks the runtime thread; consider `readText` with `.await`, wrap in `task.spawnBlocking(...)`, or silence with `@allow(blockingInAsync)`
+

@@ -13,7 +13,7 @@ import { Duration } from "core/time"
 import { drop } from "core/mem"
 import { Box } from "alloc/boxed"
 import { Deque } from "alloc/collections"
-import { Mutex, Condition } from "std/sync"
+import { Mutex as SyncMutex, Condition } from "std/sync"
 import { spawnNamed, yieldNow as threadYield } from "std/thread"
 
 /// The most threads the pool runs at once; more jobs wait in the queue.
@@ -54,7 +54,7 @@ struct PoolState {
 }
 
 struct BlockingPool {
-    state: Mutex<PoolState>
+    state: SyncMutex<PoolState>
     available: Condition
 }
 
@@ -69,7 +69,7 @@ func pool() -> &static BlockingPool {
         match POOL_STATE.compareExchange(0, 1, Ordering.AcqRel, Ordering.Acquire) {
             Result.Ok(_) => {
                 let p = Box.new(BlockingPool {
-                    state: Mutex.new(PoolState { queue: Deque.new(), idle: 0, threads: 0 }),
+                    state: SyncMutex.new(PoolState { queue: Deque.new(), idle: 0, threads: 0 }),
                     available: Condition.new(),
                 })
                 POOL_PTR.store(Box.intoRaw(p) as uint, Ordering.Release)

@@ -61,6 +61,46 @@ pub fn entry_fn(tcx: TyCtxt<'_>, _: ()) -> Option<(DefId, EntryFnType)> {
     main_fn.map(|def_id| (def_id, EntryFnType::Main { sigpipe: 0 }))
 }
 
+/// Validates `@runtime(...)` attributes on functions in the root crate.
+pub fn check_runtime_attrs(tcx: TyCtxt<'_>) {
+    for (local, info) in tcx.defs.iter_enumerated() {
+        let def_id = local.to_def_id();
+        let mut root = def_id;
+        while let Some(p) = tcx.opt_parent(root) {
+            root = p;
+        }
+        if root != CRATE_DEF_ID.to_def_id() {
+            continue;
+        }
+        for attr in tcx.owner_attrs(local) {
+            match attr.parse_runtime_threads() {
+                Ok(Some(_)) => {
+                    let is_async_main = info.kind == DefKind::Fn
+                        && tcx.opt_parent(def_id) == Some(CRATE_DEF_ID.to_def_id())
+                        && info.name == sym::main
+                        && matches!(
+                            tcx.hir_node(local),
+                            Some(vsc_middle::hir::map::Node::Item(vsc_hir::Item {
+                                kind: vsc_hir::ItemKind::Fn { sig, .. },
+                                ..
+                            })) if sig.header.is_async
+                        );
+                    if !is_async_main {
+                        tcx.dcx().span_err(
+                            attr.span,
+                            "`@runtime(...)` is only valid on `async func main`",
+                        );
+                    }
+                }
+                Err((span, msg)) => {
+                    tcx.dcx().span_err(span, msg);
+                }
+                Ok(None) => {}
+            }
+        }
+    }
+}
+
 /// Verifies that an entry point exists when building an executable crate.
 pub fn check_entry_fn(tcx: TyCtxt<'_>) {
     let is_exe = tcx.options.effective_crate_types().contains(&CrateType::Executable);

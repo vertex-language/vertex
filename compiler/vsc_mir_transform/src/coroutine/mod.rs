@@ -513,3 +513,80 @@ pub fn transform<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, body: &mut Body<'tcx>) 
     };
 }
 
+/// The `lockAcrossAwait` lint: warns when a blocking `sync.MutexGuard`,
+/// `sync.RwLockReadGuard`, or `sync.RwLockWriteGuard` is live across an `.await`
+/// suspension point. Silenced by `@allow(lockAcrossAwait)`.
+pub(crate) fn check_lock_across_await<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    def_id: DefId,
+    body: &Body<'tcx>,
+) {
+    let (yields, _, _) = analyze_yields(tcx, def_id, body);
+    if yields.is_empty() || tcx.is_lint_allowed(def_id, vsc_span::sym::lockAcrossAwait) {
+        return;
+    }
+    let mut warned = vsc_data_structures::FxHashSet::default();
+    for ys in yields {
+        let yield_span = body.basic_blocks[ys.block]
+            .terminator
+            .as_ref()
+            .map_or(body.span, |t| t.span);
+        for &local in &ys.saved_locals {
+            if !warned.insert(local) {
+                continue;
+            }
+            let ty = body.local_decls[local].ty;
+            if let Some(guard_def) = find_sync_lock_guard(tcx, ty, 0) {
+                let guard_name = tcx.def_path_str(guard_def);
+                let local_span = body.local_decls[local].span;
+                let mut d = tcx.dcx().struct_span_warn(
+                    yield_span,
+                    format!("blocking lock guard `{guard_name}` held across `.await`"),
+                );
+                if local_span != yield_span && !local_span.is_dummy() {
+                    d = d.with_span_label(local_span, "lock guard acquired here and still live across `.await`");
+                }
+                d = d.with_note(
+                    "holding a `sync` lock across `.await` can deadlock the runtime; drop the guard before `.await`, use `task.Mutex` / `task.RwLock`, or silence with `@allow(lockAcrossAwait)`",
+                );
+                d.emit();
+            }
+        }
+    }
+}
+
+fn find_sync_lock_guard<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, depth: usize) -> Option<DefId> {
+    if depth > 6 {
+        return None;
+    }
+    match *ty.kind() {
+        TyKind::Adt(adt, args) => {
+            let did = adt.did();
+            let name = tcx.item_name(did);
+            if matches!(name.as_str(), "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard")
+                && tcx.opt_parent(did).is_some_and(|p| tcx.item_name(p).as_str() == "sync")
+            {
+                return Some(did);
+            }
+            for arg in args.iter() {
+                if let ty::GenericArg::Type(t) = arg
+                    && let Some(found) = find_sync_lock_guard(tcx, *t, depth + 1)
+                {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        TyKind::Tuple(elems) => {
+            for &t in elems.iter() {
+                if let Some(found) = find_sync_lock_guard(tcx, t, depth + 1) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        TyKind::Array(elem, _) => find_sync_lock_guard(tcx, elem, depth + 1),
+        _ => None,
+    }
+}
+

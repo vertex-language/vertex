@@ -220,6 +220,8 @@ symbols! {
 
         // Attributes.
         allow,
+        bench,
+        blockingInAsync,
         deny,
         deprecated,
         derive,
@@ -227,9 +229,12 @@ symbols! {
         exportName,
         inline,
         link,
+        lockAcrossAwait,
         mustUse,
         repr,
+        runtime,
         test,
+        threads,
         warn,
 
         // Crates and entry points.

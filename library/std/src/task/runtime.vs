@@ -21,7 +21,7 @@ import { Box } from "alloc/boxed"
 import { Vec } from "alloc/vec"
 import { Deque } from "alloc/collections"
 import { Arc } from "alloc/sync"
-import { Mutex, Condition } from "std/sync"
+import { Mutex as SyncMutex, Condition } from "std/sync"
 import { spawnNamed, yieldNow as threadYield, availableParallelism } from "std/thread"
 
 // A task's state. Only the worker that moved it to RUNNING polls it.
@@ -197,14 +197,14 @@ struct ParkState {
 
 struct Runtime {
     workers: Vec<WorkerState>
-    inject: Mutex<Deque<Arc<TaskCell>>>
+    inject: SyncMutex<Deque<Arc<TaskCell>>>
     /// Number of tasks in `inject`, for lock-free empty checks.
     injectLen: AtomicUint
     /// 1 when a worker currently owns the I/O reactor driver token.
     driverLock: AtomicUint
     /// Number of workers parked on `parkCond` (SeqCst mirror for fast checks).
     parkedCount: AtomicUint
-    parkMutex: Mutex<ParkState>
+    parkMutex: SyncMutex<ParkState>
     parkCond: Condition
 }
 
@@ -214,6 +214,19 @@ const RT_READY: uint = 2
 
 static RUNTIME_STATE: AtomicUint = AtomicUint.new(0)
 static RUNTIME_PTR: AtomicUint = AtomicUint.new(0)
+static CONFIGURED_THREADS: AtomicUint = AtomicUint.new(0)
+
+/// Sets the worker thread count before the runtime starts (used by `@runtime(threads = N)`).
+internal func setWorkerThreads(n: uint) {
+    if n > 0 {
+        CONFIGURED_THREADS.store(n, Ordering.Release)
+    }
+}
+
+/// Returns the number of worker threads in the active async runtime.
+public func workerCount() -> uint {
+    runtime().workers.len()
+}
 
 /// Worker index on runtime threads (`>= 0`), or `-1` on non-worker threads.
 @threadLocal
@@ -234,7 +247,8 @@ func runtime() -> &static Runtime {
 func startRuntime() {
     match RUNTIME_STATE.compareExchange(RT_UNINIT, RT_STARTING, Ordering.AcqRel, Ordering.Acquire) {
         Result.Ok(_) => {
-            var n = availableParallelism()
+            let configured = CONFIGURED_THREADS.load(Ordering.Acquire)
+            var n = if configured > 0 { configured } else { availableParallelism() }
             if n == 0 {
                 n = 1
             }
@@ -249,11 +263,11 @@ func startRuntime() {
             }
             let rt = Box.new(Runtime {
                 workers,
-                inject: Mutex.new(Deque.new()),
+                inject: SyncMutex.new(Deque.new()),
                 injectLen: AtomicUint.new(0),
                 driverLock: AtomicUint.new(0),
                 parkedCount: AtomicUint.new(0),
-                parkMutex: Mutex.new(ParkState { parked: 0, tickets: 0 }),
+                parkMutex: SyncMutex.new(ParkState { parked: 0, tickets: 0 }),
                 parkCond: Condition.new(),
             })
             RUNTIME_PTR.store(Box.intoRaw(rt) as uint, Ordering.Release)
@@ -631,7 +645,7 @@ func spawnUnit<F: Future<Output = ()> + Send>(fut: F) {
 /// `blockOn` `Parker` or the `runLocal` thread-local reactor.
 struct LocalQueue {
     fastTasks: UnsafeCell<Deque<Arc<TaskCell>>>
-    remoteTasks: Mutex<Deque<Arc<TaskCell>>>
+    remoteTasks: SyncMutex<Deque<Arc<TaskCell>>>
     hasRemote: AtomicUint
     parker: Option<Arc<Parker>>
     reactor: Option<Arc<Reactor>>
@@ -646,7 +660,7 @@ implement LocalQueue {
     func forBlockOn(parker: Arc<Parker>) -> Arc<LocalQueue> {
         Arc.new(LocalQueue {
             fastTasks: UnsafeCell.new(Deque.new()),
-            remoteTasks: Mutex.new(Deque.new()),
+            remoteTasks: SyncMutex.new(Deque.new()),
             hasRemote: AtomicUint.new(0),
             parker: Option.Some(parker),
             reactor: Option.None,
@@ -657,7 +671,7 @@ implement LocalQueue {
     func forRunLocal(reactor: Arc<Reactor>) -> Arc<LocalQueue> {
         Arc.new(LocalQueue {
             fastTasks: UnsafeCell.new(Deque.new()),
-            remoteTasks: Mutex.new(Deque.new()),
+            remoteTasks: SyncMutex.new(Deque.new()),
             hasRemote: AtomicUint.new(0),
             parker: Option.None,
             reactor: Option.Some(reactor),

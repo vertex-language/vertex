@@ -1,0 +1,14 @@
+error: `@runtime(...)` is only valid on `async func main`
+ --> $DIR/runtime-attr-errors.vs:5:1
+  |
+5 | @runtime(threads = 1) //~ ERROR only valid on `async func main`
+  | ^^^^^^^^^^^^^^^^^^^^^
+
+error: `@runtime(threads = ...)` must be at least 1
+ --> $DIR/runtime-attr-errors.vs:8:20
+  |
+8 | @runtime(threads = 0) //~ ERROR must be at least 1
+  |                    ^
+
+error: aborting due to 2 previous errors
+

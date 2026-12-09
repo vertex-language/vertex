@@ -26,7 +26,7 @@ import { Box } from "alloc/boxed"
 import { replace } from "core/mem"
 import { Vec } from "alloc/vec"
 import { Arc } from "alloc/sync"
-import { Mutex } from "std/sync"
+import { Mutex as SyncMutex } from "std/sync"
 import { yieldNow as threadYield } from "std/thread"
 import { Error, ErrorKind, Result } from "std/io"
 
@@ -212,7 +212,7 @@ struct Reactor {
     hasDrops: AtomicUint
     /// Reactor-owned `Arc<IoEntry>` raw pointers dropped safely before the
     /// next wait call (after `removeFd` has completed).
-    incomingDrops: Mutex<Vec<uint>>
+    incomingDrops: SyncMutex<Vec<uint>>
 }
 
 unsafe implement Send for Reactor {}
@@ -239,7 +239,7 @@ implement Reactor {
             backend,
             sleeping: AtomicUint.new(0),
             hasDrops: AtomicUint.new(0),
-            incomingDrops: Mutex.new(Vec.new()),
+            incomingDrops: SyncMutex.new(Vec.new()),
         })
     }
 }
@@ -296,7 +296,7 @@ func startReactor() {
                 backend,
                 sleeping: AtomicUint.new(0),
                 hasDrops: AtomicUint.new(0),
-                incomingDrops: Mutex.new(Vec.new()),
+                incomingDrops: SyncMutex.new(Vec.new()),
             })
             REACTOR_PTR.store(Box.intoRaw(r) as uint, Ordering.Release)
             REACTOR_STATE.store(READY, Ordering.Release)

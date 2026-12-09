@@ -1729,6 +1729,24 @@ async func main() {
 }
 
 #[test]
+fn std_runtime_threads_attr() {
+    let src = r#"
+package main
+
+import "task"
+
+@runtime(threads = 1)
+async func main() {
+    let h = task.spawn(async { 40 + 2 })
+    println("workers={} val={}", task.workerCount(), h.await)
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_runtime_threads_attr");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(stdout, "workers=1 val=42\n");
+}
+
+#[test]
 fn std_task_executor_timer_and_async_channel() {
     let src = r#"
 package main

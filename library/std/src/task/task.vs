@@ -23,17 +23,17 @@ import { Sleep, sleep } from "std/time"
 import { Arc } from "alloc/sync"
 import { Deque } from "alloc/collections"
 import { AtomicUint, Ordering } from "core/sync/atomic"
-import { Mutex, Condition } from "std/sync"
+import { Mutex as SyncMutex, Condition } from "std/sync"
 
 struct Parker {
-    notified: Mutex<bool>
+    notified: SyncMutex<bool>
     cond: Condition
 }
 
 implement Parker {
     func new() -> Arc<Parker> {
         Arc.new(Parker {
-            notified: Mutex.new(false),
+            notified: SyncMutex.new(false),
             cond: Condition.new(),
         })
     }
@@ -201,7 +201,7 @@ public func runLocal<F: Future>(var fut: F) -> F.Output {
 /// running when `blockOn` returns are dropped.
 @trackCaller
 public func spawnLocal<F: Future + static>(fut: F) -> TaskHandle<F.Output> {
-    let slot = Arc.new(Mutex.new(TaskSlot {
+    let slot = Arc.new(SyncMutex.new(TaskSlot {
         value: Option.None,
         waker: Option.None,
     }))
@@ -242,7 +242,7 @@ struct TaskSlot<T> {
 /// A handle to a spawned asynchronous or blocking background task.
 /// Awaiting the handle resolves to the task's output.
 public struct TaskHandle<T> {
-    slot: Arc<Mutex<TaskSlot<T>>>
+    slot: Arc<SyncMutex<TaskSlot<T>>>
 }
 
 implement<T> Unpin for TaskHandle<T> {}
@@ -268,7 +268,7 @@ implement<T> Future for TaskHandle<T> {
 /// workers, and returns a handle that `.await`s its result. The pool grows
 /// up to 512 threads; past that, jobs wait for a free thread.
 public func spawnBlocking<T: Send + static, F: FnOnce() -> T + Send + static>(f: F) -> TaskHandle<T> {
-    let slot = Arc.new(Mutex.new(TaskSlot {
+    let slot = Arc.new(SyncMutex.new(TaskSlot {
         value: Option.None,
         waker: Option.None,
     }))
@@ -278,7 +278,7 @@ public func spawnBlocking<T: Send + static, F: FnOnce() -> T + Send + static>(f:
 }
 
 /// Stores a finished task's output and wakes whoever awaits its handle.
-func complete<T>(slot: &Arc<Mutex<TaskSlot<T>>>, value: T) {
+func complete<T>(slot: &Arc<SyncMutex<TaskSlot<T>>>, value: T) {
     let maybeWaker = {
         var guard = slot.lock()
         guard.value = Option.Some(value)
@@ -293,7 +293,7 @@ func complete<T>(slot: &Arc<Mutex<TaskSlot<T>>>, value: T) {
 /// A spawned future plus the slot its output goes to.
 struct SpawnedTask<F: Future> {
     fut: F
-    slot: Arc<Mutex<TaskSlot<F.Output>>>
+    slot: Arc<SyncMutex<TaskSlot<F.Output>>>
 }
 
 implement<F: Future> Future for SpawnedTask<F> {
@@ -319,7 +319,7 @@ public func spawn<F: Future + Send + static>(fut: F) -> TaskHandle<F.Output>
 where
     F.Output: Send
 {
-    let slot = Arc.new(Mutex.new(TaskSlot {
+    let slot = Arc.new(SyncMutex.new(TaskSlot {
         value: Option.None,
         waker: Option.None,
     }))

@@ -126,6 +126,7 @@ lang_items! {
     DropInPlace: "dropInPlace", "fn";
     Start: "start", "fn";
     StartAsync: "startAsync", "fn";
+    StartAsyncThreads: "startAsyncThreads", "fn";
     PhantomData: "PhantomData", "struct";
     UnsafeCell: "UnsafeCell", "struct";
     ManuallyDrop: "ManuallyDrop", "struct";

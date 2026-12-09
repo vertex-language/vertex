@@ -10,6 +10,7 @@ import { Clone } from "core/clone"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
 import { Debug, Formatter, Result as FmtResult } from "core/fmt"
 import { Duration, NANOS_PER_SEC } from "core/time"
+import { AtomicBool, AtomicInt64, Ordering as AtomicOrder } from "core/sync/atomic"
 import { lastErrno } from "std/io"
 
 @cfg(not(any(target_os = "linux", target_os = "android")))
@@ -65,12 +66,64 @@ implement Ord for Instant {
     }
 }
 
+// Mock clock state for `time.pause` / `time.advance` / `time.resume` in tests.
+static CLOCK_PAUSED: AtomicBool = AtomicBool.new(false)
+static MOCK_SECS: AtomicInt64 = AtomicInt64.new(0)
+static MOCK_NANOS: AtomicInt64 = AtomicInt64.new(0)
+
+internal func isClockPaused() -> bool {
+    CLOCK_PAUSED.load(AtomicOrder.Acquire)
+}
+
+func realMonotonicNow() -> Instant {
+    var ts = Timespec { tvSec: 0, tvNsec: 0 }
+    let _ = unsafe { clock_gettime(CLOCK_MONOTONIC, &mut ts as *mut Timespec) }
+    Instant { secs: ts.tvSec, nanos: ts.tvNsec }
+}
+
+/// Pauses the monotonic clock for tests (`time.advance` moves it forward).
+public func pause() {
+    if !CLOCK_PAUSED.load(AtomicOrder.Acquire) {
+        let now = realMonotonicNow()
+        MOCK_SECS.store(now.secs, AtomicOrder.Release)
+        MOCK_NANOS.store(now.nanos, AtomicOrder.Release)
+        CLOCK_PAUSED.store(true, AtomicOrder.Release)
+        notifyTimerDriver()
+    }
+}
+
+/// Resumes the monotonic clock after `time.pause()`.
+public func resume() {
+    CLOCK_PAUSED.store(false, AtomicOrder.Release)
+    notifyTimerDriver()
+}
+
+/// Advances the paused clock by `dur` and immediately wakes any timers whose
+/// deadlines have now passed. Panics if the clock is not paused.
+public func advance(dur: Duration) {
+    if !CLOCK_PAUSED.load(AtomicOrder.Acquire) {
+        panic("time.advance called while the clock is not paused; call time.pause() first")
+    }
+    let cur = Instant {
+        secs: MOCK_SECS.load(AtomicOrder.Acquire),
+        nanos: MOCK_NANOS.load(AtomicOrder.Acquire),
+    }
+    let next = cur.saturatingAdd(dur)
+    MOCK_SECS.store(next.secs, AtomicOrder.Release)
+    MOCK_NANOS.store(next.nanos, AtomicOrder.Release)
+    wakeExpiredTimers()
+}
+
 implement Instant {
     /// Returns an `Instant` corresponding to "now".
     public func now() -> Instant {
-        var ts = Timespec { tvSec: 0, tvNsec: 0 }
-        let _ = unsafe { clock_gettime(CLOCK_MONOTONIC, &mut ts as *mut Timespec) }
-        Instant { secs: ts.tvSec, nanos: ts.tvNsec }
+        if CLOCK_PAUSED.load(AtomicOrder.Acquire) {
+            return Instant {
+                secs: MOCK_SECS.load(AtomicOrder.Acquire),
+                nanos: MOCK_NANOS.load(AtomicOrder.Acquire),
+            }
+        }
+        realMonotonicNow()
     }
 
     /// Returns the amount of time elapsed from `earlier` to `self`, or `None` if `earlier` is later.
