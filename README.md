@@ -220,7 +220,7 @@ vertex run
 No file name is special: the `package` line decides what a folder builds.
 `package main` is a program, and any other name is a library.
 
-Names are private to their package unless you mark them `package` (visible to
+Names are private to their package unless you mark them `internal` (visible to
 the whole library) or `public` (visible to everyone).
 
 An import path says who owns what it names: a bare name (`"fs"`, `"http"`) is

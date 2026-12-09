@@ -581,7 +581,7 @@ public struct AddressParseError {
 }
 
 implement AddressParseError {
-    package func of(kind: AddressKind) -> AddressParseError { AddressParseError { kind } }
+    internal func of(kind: AddressKind) -> AddressParseError { AddressParseError { kind } }
 
     func name(&self) -> &static string {
         match self.kind {
@@ -639,22 +639,22 @@ implement CoreError for AddressParseError {}
 
 /// A cursor over address text (Rust's `core::net::parser::Parser`). Every
 /// `read…` either consumes what it read or, on failure, nothing.
-package struct Parser<a> {
+internal struct Parser<a> {
     s: &a [uint8]
     pos: uint
 }
 
 implement<a> Parser<a> {
-    package func new(s: &a string) -> Parser<a> { Parser { s: s.asBytes(), pos: 0 } }
+    internal func new(s: &a string) -> Parser<a> { Parser { s: s.asBytes(), pos: 0 } }
 
-    package func atEnd(&self) -> bool { self.pos == self.s.len() }
+    internal func atEnd(&self) -> bool { self.pos == self.s.len() }
 
-    package func peek(&self) -> Option<uint8> {
+    internal func peek(&self) -> Option<uint8> {
         if self.pos < self.s.len() { Option.Some(self.s[self.pos]) } else { Option.None }
     }
 
     /// Consumes `c` if it's next.
-    package func readByte(&mut self, c: uint8) -> bool {
+    internal func readByte(&mut self, c: uint8) -> bool {
         if self.pos < self.s.len() && self.s[self.pos] == c {
             self.pos += 1
             true
@@ -665,7 +665,7 @@ implement<a> Parser<a> {
 
     /// A number of at most `maxDigits` digits (0 for any number, checked
     /// against `max`), as Rust's `read_number`.
-    package func readNumber(&mut self, radix: uint32, maxDigits: uint, allowZeroPrefix: bool, max: uint64) -> Option<uint64> {
+    internal func readNumber(&mut self, radix: uint32, maxDigits: uint, allowZeroPrefix: bool, max: uint64) -> Option<uint64> {
         let start = self.pos
         let leadingZero = self.peek() == Option.Some(48)
         var digits: uint = 0
@@ -690,7 +690,7 @@ implement<a> Parser<a> {
         Option.Some(value)
     }
 
-    package func readIpv4(&mut self) -> Option<Ipv4Address> {
+    internal func readIpv4(&mut self) -> Option<Ipv4Address> {
         let start = self.pos
         var octets: [uint8; 4] = [0; 4]
         var i: uint = 0
@@ -748,7 +748,7 @@ implement<a> Parser<a> {
         (limit, false)
     }
 
-    package func readIpv6(&mut self) -> Option<Ipv6Address> {
+    internal func readIpv6(&mut self) -> Option<Ipv6Address> {
         let start = self.pos
         var head: [uint16; 8] = [0; 8]
         let (headSize, headIpv4) = self.readGroups(&mut head, 8)
@@ -771,7 +771,7 @@ implement<a> Parser<a> {
         Option.Some(Ipv6Address.fromSegments(head))
     }
 
-    package func readIp(&mut self) -> Option<IpAddress> {
+    internal func readIp(&mut self) -> Option<IpAddress> {
         match self.readIpv4() {
             Option.Some(v4) => return Option.Some(IpAddress.V4(v4))
             Option.None => {}
@@ -783,7 +783,7 @@ implement<a> Parser<a> {
     }
 
     /// `:port`.
-    package func readPort(&mut self) -> Option<uint16> {
+    internal func readPort(&mut self) -> Option<uint16> {
         let start = self.pos
         if !self.readByte(58) {
             return Option.None
@@ -823,7 +823,7 @@ implement<a> Parser<a> {
         Option.None
     }
 
-    package func readSocketV4(&mut self) -> Option<SocketAddressV4> {
+    internal func readSocketV4(&mut self) -> Option<SocketAddressV4> {
         let start = self.pos
         let ip = match self.readIpv4() {
             Option.Some(ip) => ip
@@ -838,7 +838,7 @@ implement<a> Parser<a> {
         }
     }
 
-    package func readSocketV6(&mut self) -> Option<SocketAddressV6> {
+    internal func readSocketV6(&mut self) -> Option<SocketAddressV6> {
         let start = self.pos
         if !self.readByte(91) {
             return Option.None
@@ -867,7 +867,7 @@ implement<a> Parser<a> {
         }
     }
 
-    package func readSocket(&mut self) -> Option<SocketAddress> {
+    internal func readSocket(&mut self) -> Option<SocketAddress> {
         match self.readSocketV4() {
             Option.Some(a) => return Option.Some(SocketAddress.V4(a))
             Option.None => {}
@@ -975,30 +975,30 @@ implement FromStr for SocketAddress {
 /// Text built on the stack, so `Display` can pad an address as one piece
 /// without allocating. The longest address text,
 /// `[ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255%4294967295]:65535`, fits.
-package struct TextBuffer {
+internal struct TextBuffer {
     bytes: [uint8; 72]
     len: uint
 }
 
 implement TextBuffer {
-    package func new() -> TextBuffer { TextBuffer { bytes: [0; 72], len: 0 } }
+    internal func new() -> TextBuffer { TextBuffer { bytes: [0; 72], len: 0 } }
 
-    package func asStr(&self) -> &string {
+    internal func asStr(&self) -> &string {
         unsafe { fromUtf8Unchecked(&self.bytes[..self.len]) }
     }
 
-    package func pushByte(&mut self, b: uint8) {
+    internal func pushByte(&mut self, b: uint8) {
         self.bytes[self.len] = b
         self.len += 1
     }
 
-    package func pushStr(&mut self, s: &string) {
+    internal func pushStr(&mut self, s: &string) {
         for b in s.asBytes().iter() {
             self.pushByte(*b)
         }
     }
 
-    package func pushDecimal(&mut self, v: uint64) {
+    internal func pushDecimal(&mut self, v: uint64) {
         var digits: [uint8; 20] = [0; 20]
         var n: uint = 0
         var x = v
@@ -1028,7 +1028,7 @@ implement TextBuffer {
         }
     }
 
-    package func pushIpv4(&mut self, ip: &Ipv4Address) {
+    internal func pushIpv4(&mut self, ip: &Ipv4Address) {
         var i: uint = 0
         while i < 4 {
             if i > 0 { self.pushByte(46) }
@@ -1039,7 +1039,7 @@ implement TextBuffer {
 
     // RFC 5952: the longest run of two or more zero segments (the first, on
     // a tie) becomes `::`, and an IPv4-mapped address ends in dotted form.
-    package func pushIpv6(&mut self, ip: &Ipv6Address) {
+    internal func pushIpv6(&mut self, ip: &Ipv6Address) {
         match ip.toIpv4Mapped() {
             Option.Some(v4) => {
                 self.pushStr("::ffff:")

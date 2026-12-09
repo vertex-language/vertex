@@ -54,7 +54,7 @@ pub struct StrLit {
     pub span: Span,
 }
 
-/// Exception 6: `public` is Rust's `pub`, and `package` is `pub(crate)`.
+/// Exception 6: `public` is Rust's `pub`, and `internal` is `pub(crate)`.
 #[derive(Clone, Debug)]
 pub struct Visibility {
     pub kind: VisibilityKind,
@@ -65,8 +65,8 @@ pub struct Visibility {
 pub enum VisibilityKind {
     /// `public`
     Public,
-    /// `package`: visible in the whole crate.
-    Package,
+    /// `internal`: visible in the whole crate.
+    Internal,
     /// Nothing written: visible in this package.
     Inherited,
 }

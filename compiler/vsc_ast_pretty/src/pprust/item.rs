@@ -13,7 +13,7 @@ impl Printer {
     pub(super) fn vis(&mut self, v: &Visibility) {
         match v.kind {
             VisibilityKind::Public => self.w("public "),
-            VisibilityKind::Package => self.w("package "),
+            VisibilityKind::Internal => self.w("internal "),
             VisibilityKind::Inherited => {}
         }
     }

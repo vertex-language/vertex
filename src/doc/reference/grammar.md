@@ -95,7 +95,7 @@ Under every block, **Changes from Rust** lists what was added, changed or remove
 | 3 | `class` | `Class` |
 | 4 | `func` | `Function`, `BareFunctionType`, keywords |
 | 5 | `var` | `LetStatement`, `IdentifierPattern`, `StructPatternField`, `ShorthandSelf`, `TypedSelf`, `StaticItem` |
-| 6 | `public` / `package` | `Visibility` |
+| 6 | `public` / `internal` | `Visibility` |
 | 7 | `.` for paths | `SimplePath`, `PathInExpression`, `TypePath` and the qualified paths; `::` removed from `PUNCTUATION` |
 | 8 | `implement`, flat receivers | `InherentImpl`, `TraitImpl`, `Receiver` |
 | 9 | `@` attributes | `OuterAttribute`, `COMMENT`; `InnerAttribute`, `INNER_LINE_DOC` and `INNER_BLOCK_DOC` removed |
@@ -227,6 +227,7 @@ Rust: [keywords.md](https://doc.rust-lang.org/reference/keywords.html)
     | `implement`
     | `import`
     | `in`
+    | `internal`
     | `let`
     | `loop`
     | `match`
@@ -251,7 +252,7 @@ Rust: [keywords.md](https://doc.rust-lang.org/reference/keywords.html)
 
 **Changes from Rust:**
 
-- Changed `STRICT_KEYWORDS` (exceptions 1, 3, 4, 5, 6, 8, 14): Adds `class`, `func`, `implement`, `import`, `package`, `public`, `var`. Rust's `fn`, `mod`, `move`, `pub`, `crate` and `super` move to the reserved list. `impl` stays for `impl Trait` types (open question 8 in the proposal).
+- Changed `STRICT_KEYWORDS` (exceptions 1, 3, 4, 5, 6, 8, 14): Adds `class`, `func`, `implement`, `import`, `internal`, `package`, `public`, `var`. Rust's `fn`, `mod`, `move`, `pub`, `crate` and `super` move to the reserved list. `impl` stays for `impl Trait` types (open question 8 in the proposal).
 
 *Reserved keywords*
 
@@ -2565,12 +2566,12 @@ Rust: [visibility-and-privacy.md](https://doc.rust-lang.org/reference/visibility
 ```
 Visibility ->
       `public`
-    | `package`
+    | `internal`
 ```
 
 **Changes from Rust:**
 
-- Changed `Visibility` (exception 6): `pub` → `public`. `pub(crate)` → `package`. There is no module tree, so `pub(self)`, `pub(super)` and `pub(in …)` go.
+- Changed `Visibility` (exception 6): `pub` → `public`. `pub(crate)` → `internal`. There is no module tree, so `pub(self)`, `pub(super)` and `pub(in …)` go.
 
 ## Inline assembly
 

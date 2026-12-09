@@ -21,7 +21,7 @@ impl<'a> Parser<'a> {
     pub fn is_item_start(&self) -> bool {
         let t = &self.token;
         let next = self.look_ahead(1);
-        if t.is_keyword(kw::Public) || t.is_keyword(kw::Package) || t.is_keyword(kw::Pub) {
+        if t.is_keyword(kw::Public) || t.is_keyword(kw::Internal) || t.is_keyword(kw::Pub) {
             return true;
         }
         if [kw::Struct, kw::Class, kw::Enum, kw::Trait, kw::Implement, kw::Static, kw::Extern]
@@ -174,14 +174,14 @@ impl<'a> Parser<'a> {
         Ok(P::new(Item { attrs, id: DUMMY_NODE_ID, span: lo.to(self.prev_token.span), vis, kind }))
     }
 
-    /// `public`, `package`, or nothing (exception 6).
+    /// `public`, `internal`, or nothing (exception 6).
     pub fn parse_visibility(&mut self) -> PResult<'a, Visibility> {
         let lo = self.token.span;
         if self.eat_keyword(kw::Public) {
             return Ok(Visibility { kind: VisibilityKind::Public, span: lo });
         }
-        if self.eat_keyword(kw::Package) {
-            return Ok(Visibility { kind: VisibilityKind::Package, span: lo });
+        if self.eat_keyword(kw::Internal) {
+            return Ok(Visibility { kind: VisibilityKind::Internal, span: lo });
         }
         if self.check_keyword(kw::Pub) {
             self.bump();
@@ -193,8 +193,8 @@ impl<'a> Parser<'a> {
                 self.skip_group_or_token();
                 span = lo.to(self.prev_token.span);
                 if is_crate {
-                    kind = VisibilityKind::Package;
-                    replacement = "package";
+                    kind = VisibilityKind::Internal;
+                    replacement = "internal";
                 }
             }
             self.dcx()

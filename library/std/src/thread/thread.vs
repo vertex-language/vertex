@@ -549,7 +549,7 @@ public func spawnDetached<F: FnOnce() + Send + static>(f: F) {
 
 /// Spawns a detached thread with a name (for std's own threads: the task
 /// runtime's workers and the timer).
-package func spawnNamed<F: FnOnce() + Send + static>(name: &string, f: F) {
+internal func spawnNamed<F: FnOnce() + Send + static>(name: &string, f: F) {
     match Builder.new().name(String.from(name)).spawn(f) {
         Result.Ok(_) => {}
         Result.Err(e) => panic("failed to spawn thread: {e}")

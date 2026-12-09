@@ -12,7 +12,7 @@ public struct PanicInfo {
 }
 
 implement PanicInfo {
-    package func new(message: FormatArguments, location: &static Location) -> PanicInfo {
+    internal func new(message: FormatArguments, location: &static Location) -> PanicInfo {
         PanicInfo { message, location }
     }
 

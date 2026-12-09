@@ -38,218 +38,218 @@ unsafe extern "C" {
 }
 
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const AF_INET: c_int = 2
+internal const AF_INET: c_int = 2
 @cfg(any(target_os = "linux", target_os = "android"))
-package const AF_INET: c_int = 2
+internal const AF_INET: c_int = 2
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const AF_INET6: c_int = 30
+internal const AF_INET6: c_int = 30
 @cfg(any(target_os = "linux", target_os = "android"))
-package const AF_INET6: c_int = 10
+internal const AF_INET6: c_int = 10
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const SOCK_STREAM: c_int = 1
+internal const SOCK_STREAM: c_int = 1
 @cfg(any(target_os = "linux", target_os = "android"))
-package const SOCK_STREAM: c_int = 1
+internal const SOCK_STREAM: c_int = 1
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const SOCK_DGRAM: c_int = 2
+internal const SOCK_DGRAM: c_int = 2
 @cfg(any(target_os = "linux", target_os = "android"))
-package const SOCK_DGRAM: c_int = 2
+internal const SOCK_DGRAM: c_int = 2
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const SOCK_CLOEXEC: c_int = 0
+internal const SOCK_CLOEXEC: c_int = 0
 @cfg(any(target_os = "linux", target_os = "android"))
-package const SOCK_CLOEXEC: c_int = 524288
+internal const SOCK_CLOEXEC: c_int = 524288
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const SOL_SOCKET: c_int = 65535
+internal const SOL_SOCKET: c_int = 65535
 @cfg(any(target_os = "linux", target_os = "android"))
-package const SOL_SOCKET: c_int = 1
+internal const SOL_SOCKET: c_int = 1
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const SO_REUSEADDR: c_int = 4
+internal const SO_REUSEADDR: c_int = 4
 @cfg(any(target_os = "linux", target_os = "android"))
-package const SO_REUSEADDR: c_int = 2
+internal const SO_REUSEADDR: c_int = 2
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const SO_REUSEPORT: c_int = 512
+internal const SO_REUSEPORT: c_int = 512
 @cfg(any(target_os = "linux", target_os = "android"))
-package const SO_REUSEPORT: c_int = 15
+internal const SO_REUSEPORT: c_int = 15
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const SO_KEEPALIVE: c_int = 8
+internal const SO_KEEPALIVE: c_int = 8
 @cfg(any(target_os = "linux", target_os = "android"))
-package const SO_KEEPALIVE: c_int = 9
+internal const SO_KEEPALIVE: c_int = 9
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const SO_BROADCAST: c_int = 32
+internal const SO_BROADCAST: c_int = 32
 @cfg(any(target_os = "linux", target_os = "android"))
-package const SO_BROADCAST: c_int = 6
+internal const SO_BROADCAST: c_int = 6
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const SO_LINGER: c_int = 4224
+internal const SO_LINGER: c_int = 4224
 @cfg(any(target_os = "linux", target_os = "android"))
-package const SO_LINGER: c_int = 13
+internal const SO_LINGER: c_int = 13
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const SO_ERROR: c_int = 4103
+internal const SO_ERROR: c_int = 4103
 @cfg(any(target_os = "linux", target_os = "android"))
-package const SO_ERROR: c_int = 4
+internal const SO_ERROR: c_int = 4
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const SO_RCVTIMEO: c_int = 4102
+internal const SO_RCVTIMEO: c_int = 4102
 @cfg(any(target_os = "linux", target_os = "android"))
-package const SO_RCVTIMEO: c_int = 20
+internal const SO_RCVTIMEO: c_int = 20
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const SO_SNDTIMEO: c_int = 4101
+internal const SO_SNDTIMEO: c_int = 4101
 @cfg(any(target_os = "linux", target_os = "android"))
-package const SO_SNDTIMEO: c_int = 21
+internal const SO_SNDTIMEO: c_int = 21
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const SO_NOSIGPIPE: c_int = 4130
+internal const SO_NOSIGPIPE: c_int = 4130
 @cfg(any(target_os = "linux", target_os = "android"))
-package const SO_NOSIGPIPE: c_int = 0
+internal const SO_NOSIGPIPE: c_int = 0
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const IPPROTO_IP: c_int = 0
+internal const IPPROTO_IP: c_int = 0
 @cfg(any(target_os = "linux", target_os = "android"))
-package const IPPROTO_IP: c_int = 0
+internal const IPPROTO_IP: c_int = 0
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const IPPROTO_TCP: c_int = 6
+internal const IPPROTO_TCP: c_int = 6
 @cfg(any(target_os = "linux", target_os = "android"))
-package const IPPROTO_TCP: c_int = 6
+internal const IPPROTO_TCP: c_int = 6
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const IPPROTO_IPV6: c_int = 41
+internal const IPPROTO_IPV6: c_int = 41
 @cfg(any(target_os = "linux", target_os = "android"))
-package const IPPROTO_IPV6: c_int = 41
+internal const IPPROTO_IPV6: c_int = 41
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const TCP_NODELAY: c_int = 1
+internal const TCP_NODELAY: c_int = 1
 @cfg(any(target_os = "linux", target_os = "android"))
-package const TCP_NODELAY: c_int = 1
+internal const TCP_NODELAY: c_int = 1
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const TCP_KEEPIDLE: c_int = 16
+internal const TCP_KEEPIDLE: c_int = 16
 @cfg(any(target_os = "linux", target_os = "android"))
-package const TCP_KEEPIDLE: c_int = 4
+internal const TCP_KEEPIDLE: c_int = 4
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const TCP_KEEPINTVL: c_int = 257
+internal const TCP_KEEPINTVL: c_int = 257
 @cfg(any(target_os = "linux", target_os = "android"))
-package const TCP_KEEPINTVL: c_int = 5
+internal const TCP_KEEPINTVL: c_int = 5
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const TCP_KEEPCNT: c_int = 258
+internal const TCP_KEEPCNT: c_int = 258
 @cfg(any(target_os = "linux", target_os = "android"))
-package const TCP_KEEPCNT: c_int = 6
+internal const TCP_KEEPCNT: c_int = 6
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const IP_TTL: c_int = 4
+internal const IP_TTL: c_int = 4
 @cfg(any(target_os = "linux", target_os = "android"))
-package const IP_TTL: c_int = 2
+internal const IP_TTL: c_int = 2
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const IP_MULTICAST_TTL: c_int = 10
+internal const IP_MULTICAST_TTL: c_int = 10
 @cfg(any(target_os = "linux", target_os = "android"))
-package const IP_MULTICAST_TTL: c_int = 33
+internal const IP_MULTICAST_TTL: c_int = 33
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const IP_MULTICAST_LOOP: c_int = 11
+internal const IP_MULTICAST_LOOP: c_int = 11
 @cfg(any(target_os = "linux", target_os = "android"))
-package const IP_MULTICAST_LOOP: c_int = 34
+internal const IP_MULTICAST_LOOP: c_int = 34
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const IP_ADD_MEMBERSHIP: c_int = 12
+internal const IP_ADD_MEMBERSHIP: c_int = 12
 @cfg(any(target_os = "linux", target_os = "android"))
-package const IP_ADD_MEMBERSHIP: c_int = 35
+internal const IP_ADD_MEMBERSHIP: c_int = 35
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const IP_DROP_MEMBERSHIP: c_int = 13
+internal const IP_DROP_MEMBERSHIP: c_int = 13
 @cfg(any(target_os = "linux", target_os = "android"))
-package const IP_DROP_MEMBERSHIP: c_int = 36
+internal const IP_DROP_MEMBERSHIP: c_int = 36
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const IPV6_UNICAST_HOPS: c_int = 4
+internal const IPV6_UNICAST_HOPS: c_int = 4
 @cfg(any(target_os = "linux", target_os = "android"))
-package const IPV6_UNICAST_HOPS: c_int = 16
+internal const IPV6_UNICAST_HOPS: c_int = 16
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const IPV6_MULTICAST_LOOP: c_int = 11
+internal const IPV6_MULTICAST_LOOP: c_int = 11
 @cfg(any(target_os = "linux", target_os = "android"))
-package const IPV6_MULTICAST_LOOP: c_int = 19
+internal const IPV6_MULTICAST_LOOP: c_int = 19
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const IPV6_JOIN_GROUP: c_int = 12
+internal const IPV6_JOIN_GROUP: c_int = 12
 @cfg(any(target_os = "linux", target_os = "android"))
-package const IPV6_JOIN_GROUP: c_int = 20
+internal const IPV6_JOIN_GROUP: c_int = 20
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const IPV6_LEAVE_GROUP: c_int = 13
+internal const IPV6_LEAVE_GROUP: c_int = 13
 @cfg(any(target_os = "linux", target_os = "android"))
-package const IPV6_LEAVE_GROUP: c_int = 21
+internal const IPV6_LEAVE_GROUP: c_int = 21
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const IPV6_V6ONLY: c_int = 27
+internal const IPV6_V6ONLY: c_int = 27
 @cfg(any(target_os = "linux", target_os = "android"))
-package const IPV6_V6ONLY: c_int = 26
+internal const IPV6_V6ONLY: c_int = 26
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const MSG_PEEK: c_int = 2
+internal const MSG_PEEK: c_int = 2
 @cfg(any(target_os = "linux", target_os = "android"))
-package const MSG_PEEK: c_int = 2
+internal const MSG_PEEK: c_int = 2
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const MSG_NOSIGNAL: c_int = 0
+internal const MSG_NOSIGNAL: c_int = 0
 @cfg(any(target_os = "linux", target_os = "android"))
-package const MSG_NOSIGNAL: c_int = 16384
+internal const MSG_NOSIGNAL: c_int = 16384
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const F_SETFD: c_int = 2
+internal const F_SETFD: c_int = 2
 @cfg(any(target_os = "linux", target_os = "android"))
-package const F_SETFD: c_int = 2
+internal const F_SETFD: c_int = 2
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const F_GETFL: c_int = 3
+internal const F_GETFL: c_int = 3
 @cfg(any(target_os = "linux", target_os = "android"))
-package const F_GETFL: c_int = 3
+internal const F_GETFL: c_int = 3
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const F_SETFL: c_int = 4
+internal const F_SETFL: c_int = 4
 @cfg(any(target_os = "linux", target_os = "android"))
-package const F_SETFL: c_int = 4
+internal const F_SETFL: c_int = 4
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const F_DUPFD_CLOEXEC: c_int = 67
+internal const F_DUPFD_CLOEXEC: c_int = 67
 @cfg(any(target_os = "linux", target_os = "android"))
-package const F_DUPFD_CLOEXEC: c_int = 1030
+internal const F_DUPFD_CLOEXEC: c_int = 1030
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const FD_CLOEXEC: c_int = 1
+internal const FD_CLOEXEC: c_int = 1
 @cfg(any(target_os = "linux", target_os = "android"))
-package const FD_CLOEXEC: c_int = 1
+internal const FD_CLOEXEC: c_int = 1
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const O_NONBLOCK: c_int = 4
+internal const O_NONBLOCK: c_int = 4
 @cfg(any(target_os = "linux", target_os = "android"))
-package const O_NONBLOCK: c_int = 2048
+internal const O_NONBLOCK: c_int = 2048
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const EINTR: int32 = 4
+internal const EINTR: int32 = 4
 @cfg(any(target_os = "linux", target_os = "android"))
-package const EINTR: int32 = 4
+internal const EINTR: int32 = 4
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const EINPROGRESS: int32 = 36
+internal const EINPROGRESS: int32 = 36
 @cfg(any(target_os = "linux", target_os = "android"))
-package const EINPROGRESS: int32 = 115
+internal const EINPROGRESS: int32 = 115
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const EISCONN: int32 = 56
+internal const EISCONN: int32 = 56
 @cfg(any(target_os = "linux", target_os = "android"))
-package const EISCONN: int32 = 106
+internal const EISCONN: int32 = 106
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const POLLIN: int16 = 1
+internal const POLLIN: int16 = 1
 @cfg(any(target_os = "linux", target_os = "android"))
-package const POLLIN: int16 = 1
+internal const POLLIN: int16 = 1
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const POLLOUT: int16 = 4
+internal const POLLOUT: int16 = 4
 @cfg(any(target_os = "linux", target_os = "android"))
-package const POLLOUT: int16 = 4
+internal const POLLOUT: int16 = 4
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const POLLERR: int16 = 8
+internal const POLLERR: int16 = 8
 @cfg(any(target_os = "linux", target_os = "android"))
-package const POLLERR: int16 = 8
+internal const POLLERR: int16 = 8
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const POLLHUP: int16 = 16
+internal const POLLHUP: int16 = 16
 @cfg(any(target_os = "linux", target_os = "android"))
-package const POLLHUP: int16 = 16
+internal const POLLHUP: int16 = 16
 
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const SOCK_NONBLOCK: c_int = 0
+internal const SOCK_NONBLOCK: c_int = 0
 @cfg(any(target_os = "linux", target_os = "android"))
-package const SOCK_NONBLOCK: c_int = 0x800
+internal const SOCK_NONBLOCK: c_int = 0x800
 @cfg(not(any(target_os = "linux", target_os = "android")))
-package const EAGAIN: int32 = 35
+internal const EAGAIN: int32 = 35
 @cfg(any(target_os = "linux", target_os = "android"))
-package const EAGAIN: int32 = 11
+internal const EAGAIN: int32 = 11
 
 /// One `struct pollfd`.
-package struct PollFd {
+internal struct PollFd {
     fd: c_int
     events: int16
     revents: int16
 }
 
 /// A `sockaddr_storage`: room for any address the OS returns.
-package struct RawAddress {
+internal struct RawAddress {
     bytes: [uint8; 128]
     len: uint32
 }
 
 implement RawAddress {
-    package func empty() -> RawAddress { RawAddress { bytes: [0; 128], len: 128 } }
+    internal func empty() -> RawAddress { RawAddress { bytes: [0; 128], len: 128 } }
 }
 
 func putUint16Be(b: &mut [uint8; 128], at: uint, v: uint16) {
@@ -293,7 +293,7 @@ func getFamily(b: &[uint8; 128]) -> c_int { b[1] as c_int }
 func getFamily(b: &[uint8; 128]) -> c_int { (b[0] as c_int) | ((b[1] as c_int) << 8) }
 
 /// `addr` as a `sockaddr_in` or `sockaddr_in6`.
-package func encodeAddress(addr: &SocketAddress) -> RawAddress {
+internal func encodeAddress(addr: &SocketAddress) -> RawAddress {
     var raw = RawAddress { bytes: [0; 128], len: 0 }
     match addr {
         SocketAddress.V4(a) => {
@@ -325,7 +325,7 @@ package func encodeAddress(addr: &SocketAddress) -> RawAddress {
 }
 
 /// The address in a `sockaddr` the OS filled in.
-package func decodeAddress(raw: &RawAddress) -> Result<SocketAddress> {
+internal func decodeAddress(raw: &RawAddress) -> Result<SocketAddress> {
     let b = &raw.bytes
     let family = getFamily(b)
     if family == AF_INET && raw.len >= 16 {
@@ -368,7 +368,7 @@ func isWouldBlock(r: &Result<uint>) -> bool {
 }
 
 /// Waits until `fd` has one of `events`, or `timeout` passes (`false`).
-package func waitFd(fd: c_int, events: int16, timeout: Option<Duration>) -> Result<bool> {
+internal func waitFd(fd: c_int, events: int16, timeout: Option<Duration>) -> Result<bool> {
     let start = Instant.now()
     var pfd = PollFd { fd, events, revents: 0 }
     loop {
@@ -401,7 +401,7 @@ package func waitFd(fd: c_int, events: int16, timeout: Option<Duration>) -> Resu
 /// An open socket, closed on drop. The descriptor is always non-blocking:
 /// the `…Blocking` calls wait in `poll(2)` and the async ones in the
 /// reactor, which it joins on its first async call.
-package struct Socket {
+internal struct Socket {
     fd: c_int
     /// `setNonBlocking(true)`: blocking calls fail with `WouldBlock`
     /// instead of waiting.
@@ -461,7 +461,7 @@ func acceptRaw(fd: c_int, raw: &mut RawAddress) -> c_int {
 }
 
 /// Timeouts must be positive, as in Rust.
-package func zeroTimeout() -> Error {
+internal func zeroTimeout() -> Error {
     Error.fromStatic(ErrorKind.InvalidInput, "cannot set a 0 duration timeout")
 }
 
@@ -486,17 +486,17 @@ implement Socket {
     }
 
     /// A new socket of `ty` (`SOCK_STREAM` or `SOCK_DGRAM`) for `addr`'s family.
-    package func new(addr: &SocketAddress, ty: c_int) -> Result<Socket> {
+    internal func new(addr: &SocketAddress, ty: c_int) -> Result<Socket> {
         let fd = check(unsafe { socket(family(addr), ty | SOCK_CLOEXEC | SOCK_NONBLOCK, 0) })?
         let s = Socket.wrap(fd)
         prepare(fd)?;
         CoreResult.Ok(s)
     }
 
-    package func fd(&self) -> c_int { self.fd }
+    internal func fd(&self) -> c_int { self.fd }
 
     /// This socket's reactor registration, made on first use.
-    package func readiness(&self) -> Result<&Readiness> {
+    internal func readiness(&self) -> Result<&Readiness> {
         loop {
             let p = self.readiness.load(Ordering.Acquire)
             if p > REGISTERING {
@@ -542,20 +542,20 @@ implement Socket {
         }
     }
 
-    package func bind(&self, addr: &SocketAddress) -> Result<()> {
+    internal func bind(&self, addr: &SocketAddress) -> Result<()> {
         let raw = encodeAddress(addr)
         check(unsafe { bind(self.fd, raw.bytes.asPtr(), raw.len) })?;
         CoreResult.Ok(())
     }
 
-    package func listen(&self, backlog: c_int) -> Result<()> {
+    internal func listen(&self, backlog: c_int) -> Result<()> {
         check(unsafe { listen(self.fd, backlog) })?;
         CoreResult.Ok(())
     }
 
     /// Starts a connect: `Ok(true)` if it finished at once, `Ok(false)` if
     /// it's in progress, retrying on `EINTR`.
-    package func startConnect(&self, addr: &SocketAddress) -> Result<bool> {
+    internal func startConnect(&self, addr: &SocketAddress) -> Result<bool> {
         let raw = encodeAddress(addr)
         loop {
             if unsafe { connect(self.fd, raw.bytes.asPtr(), raw.len) } == 0 {
@@ -573,7 +573,7 @@ implement Socket {
 
     /// Whether an in-progress connect has finished: `Ok(())` once it has,
     /// `WouldBlock` while it hasn't, or the error it failed with.
-    package func connectResult(&self) -> Result<()> {
+    internal func connectResult(&self) -> Result<()> {
         match self.takeError()? {
             Option.Some(e) => return CoreResult.Err(e)
             Option.None => {}
@@ -597,7 +597,7 @@ implement Socket {
     }
 
     /// `connect`, waiting for it to finish (Rust's blocking `connect`).
-    package func connect(&self, addr: &SocketAddress) -> Result<()> {
+    internal func connect(&self, addr: &SocketAddress) -> Result<()> {
         if self.startConnect(addr)? {
             return CoreResult.Ok(())
         }
@@ -606,7 +606,7 @@ implement Socket {
 
     /// `connect`, failing with `TimedOut` after `timeout` (Rust's
     /// `connect_timeout`). A zero timeout is an `InvalidInput` error.
-    package func connectTimeout(&self, addr: &SocketAddress, timeout: Duration) -> Result<()> {
+    internal func connectTimeout(&self, addr: &SocketAddress, timeout: Duration) -> Result<()> {
         if timeout.isZero() {
             return CoreResult.Err(zeroTimeout())
         }
@@ -641,7 +641,7 @@ implement Socket {
     }
 
     /// One `accept` attempt, retried on `EINTR`; `WouldBlock` if nothing waits.
-    package func tryAccept(&self) -> Result<(Socket, SocketAddress)> {
+    internal func tryAccept(&self) -> Result<(Socket, SocketAddress)> {
         loop {
             var raw = RawAddress.empty()
             let fd = acceptRaw(self.fd, &mut raw)
@@ -658,94 +658,94 @@ implement Socket {
         }
     }
 
-    package func accept(&self) -> Result<(Socket, SocketAddress)> {
+    internal func accept(&self) -> Result<(Socket, SocketAddress)> {
         self.blocking(POLLIN, 0, func() -> Result<(Socket, SocketAddress)> { self.tryAccept() })
     }
 
-    package func tryRecv(&self, buf: &mut [uint8], flags: c_int) -> Result<uint> {
+    internal func tryRecv(&self, buf: &mut [uint8], flags: c_int) -> Result<uint> {
         checkSize(unsafe { recv(self.fd, buf.asMutPtr(), buf.len(), flags) })
     }
 
-    package func tryRecvFrom(&self, buf: &mut [uint8], flags: c_int) -> Result<(uint, SocketAddress)> {
+    internal func tryRecvFrom(&self, buf: &mut [uint8], flags: c_int) -> Result<(uint, SocketAddress)> {
         var raw = RawAddress.empty()
         let n = checkSize(unsafe { recvfrom(self.fd, buf.asMutPtr(), buf.len(), flags, raw.bytes.asMutPtr(), &mut raw.len) })?
         CoreResult.Ok((n, decodeAddress(&raw)?))
     }
 
-    package func trySend(&self, buf: &[uint8]) -> Result<uint> {
+    internal func trySend(&self, buf: &[uint8]) -> Result<uint> {
         checkSize(unsafe { send(self.fd, buf.asPtr(), buf.len(), MSG_NOSIGNAL) })
     }
 
-    package func trySendTo(&self, buf: &[uint8], addr: &SocketAddress) -> Result<uint> {
+    internal func trySendTo(&self, buf: &[uint8], addr: &SocketAddress) -> Result<uint> {
         let raw = encodeAddress(addr)
         checkSize(unsafe { sendto(self.fd, buf.asPtr(), buf.len(), MSG_NOSIGNAL, raw.bytes.asPtr(), raw.len) })
     }
 
     /// Up to `IOV_MAX` buffers in one `writev`. `io.Slice` has `iovec`'s
     /// layout; the process ignores `SIGPIPE`, so a closed peer is `EPIPE`.
-    package func tryWritev(&self, bufs: &[Slice]) -> Result<uint> {
+    internal func tryWritev(&self, bufs: &[Slice]) -> Result<uint> {
         let count = if bufs.len() > 1024 { 1024 } else { bufs.len() }
         checkSize(unsafe { writev(self.fd, bufs.asPtr(), count as c_int) })
     }
 
     // The async forms, waiting in the reactor.
 
-    package async func recvAsync(&self, buf: &mut [uint8], flags: c_int) -> Result<uint> {
+    internal async func recvAsync(&self, buf: &mut [uint8], flags: c_int) -> Result<uint> {
         self.readiness()?.io(Interest.Read, func() -> Result<uint> { self.tryRecv(buf, flags) }).await
     }
 
-    package async func sendAsync(&self, buf: &[uint8]) -> Result<uint> {
+    internal async func sendAsync(&self, buf: &[uint8]) -> Result<uint> {
         self.readiness()?.io(Interest.Write, func() -> Result<uint> { self.trySend(buf) }).await
     }
 
-    package async func writevAsync(&self, bufs: &[Slice]) -> Result<uint> {
+    internal async func writevAsync(&self, bufs: &[Slice]) -> Result<uint> {
         self.readiness()?.io(Interest.Write, func() -> Result<uint> { self.tryWritev(bufs) }).await
     }
 
-    package func recv(&self, buf: &mut [uint8], flags: c_int) -> Result<uint> {
+    internal func recv(&self, buf: &mut [uint8], flags: c_int) -> Result<uint> {
         let t = self.readTimeout.load(Ordering.Relaxed)
         self.blocking(POLLIN, t, func() -> Result<uint> { self.tryRecv(buf, flags) })
     }
 
-    package func recvFrom(&self, buf: &mut [uint8], flags: c_int) -> Result<(uint, SocketAddress)> {
+    internal func recvFrom(&self, buf: &mut [uint8], flags: c_int) -> Result<(uint, SocketAddress)> {
         let t = self.readTimeout.load(Ordering.Relaxed)
         self.blocking(POLLIN, t, func() -> Result<(uint, SocketAddress)> { self.tryRecvFrom(buf, flags) })
     }
 
-    package func send(&self, buf: &[uint8]) -> Result<uint> {
+    internal func send(&self, buf: &[uint8]) -> Result<uint> {
         let t = self.writeTimeout.load(Ordering.Relaxed)
         self.blocking(POLLOUT, t, func() -> Result<uint> { self.trySend(buf) })
     }
 
-    package func sendTo(&self, buf: &[uint8], addr: &SocketAddress) -> Result<uint> {
+    internal func sendTo(&self, buf: &[uint8], addr: &SocketAddress) -> Result<uint> {
         let t = self.writeTimeout.load(Ordering.Relaxed)
         self.blocking(POLLOUT, t, func() -> Result<uint> { self.trySendTo(buf, addr) })
     }
 
-    package func shutdown(&self, how: c_int) -> Result<()> {
+    internal func shutdown(&self, how: c_int) -> Result<()> {
         check(unsafe { shutdown(self.fd, how) })?;
         CoreResult.Ok(())
     }
 
-    package func localAddress(&self) -> Result<SocketAddress> {
+    internal func localAddress(&self) -> Result<SocketAddress> {
         var raw = RawAddress.empty()
         check(unsafe { getsockname(self.fd, raw.bytes.asMutPtr(), &mut raw.len) })?;
         decodeAddress(&raw)
     }
 
-    package func remoteAddress(&self) -> Result<SocketAddress> {
+    internal func remoteAddress(&self) -> Result<SocketAddress> {
         var raw = RawAddress.empty()
         check(unsafe { getpeername(self.fd, raw.bytes.asMutPtr(), &mut raw.len) })?;
         decodeAddress(&raw)
     }
 
-    package func setOption<T>(&self, level: c_int, name: c_int, value: T) -> Result<()> {
+    internal func setOption<T>(&self, level: c_int, name: c_int, value: T) -> Result<()> {
         let p = &value as *const T as *const uint8
         check(unsafe { setsockopt(self.fd, level, name, p, sizeOf<T>() as uint32) })?;
         CoreResult.Ok(())
     }
 
-    package func option<T>(&self, level: c_int, name: c_int, initial: T) -> Result<T> {
+    internal func option<T>(&self, level: c_int, name: c_int, initial: T) -> Result<T> {
         var value = initial
         var len = sizeOf<T>() as uint32
         let p = &mut value as *mut T as *mut uint8
@@ -753,37 +753,37 @@ implement Socket {
         CoreResult.Ok(value)
     }
 
-    package func setFlag(&self, level: c_int, name: c_int, on: bool) -> Result<()> {
+    internal func setFlag(&self, level: c_int, name: c_int, on: bool) -> Result<()> {
         self.setOption(level, name, if on { 1 as c_int } else { 0 as c_int })
     }
 
-    package func flag(&self, level: c_int, name: c_int) -> Result<bool> {
+    internal func flag(&self, level: c_int, name: c_int) -> Result<bool> {
         CoreResult.Ok(self.option(level, name, 0 as c_int)? != 0)
     }
 
     /// How long blocking reads wait; `None` waits forever.
-    package func setReadTimeout(&self, timeout: Option<Duration>) -> Result<()> {
+    internal func setReadTimeout(&self, timeout: Option<Duration>) -> Result<()> {
         self.readTimeout.store(timeoutNanos(timeout)?, Ordering.Relaxed)
         CoreResult.Ok(())
     }
 
-    package func setWriteTimeout(&self, timeout: Option<Duration>) -> Result<()> {
+    internal func setWriteTimeout(&self, timeout: Option<Duration>) -> Result<()> {
         self.writeTimeout.store(timeoutNanos(timeout)?, Ordering.Relaxed)
         CoreResult.Ok(())
     }
 
-    package func readTimeout(&self) -> Option<Duration> { nanosDuration(self.readTimeout.load(Ordering.Relaxed)) }
-    package func writeTimeout(&self) -> Option<Duration> { nanosDuration(self.writeTimeout.load(Ordering.Relaxed)) }
+    internal func readTimeout(&self) -> Option<Duration> { nanosDuration(self.readTimeout.load(Ordering.Relaxed)) }
+    internal func writeTimeout(&self) -> Option<Duration> { nanosDuration(self.writeTimeout.load(Ordering.Relaxed)) }
 
     /// Rust's `set_nonblocking` for the blocking calls; async calls never
     /// block either way.
-    package func setNonBlocking(&self, on: bool) -> Result<()> {
+    internal func setNonBlocking(&self, on: bool) -> Result<()> {
         self.userNonBlocking.store(if on { 1 } else { 0 }, Ordering.Relaxed)
         CoreResult.Ok(())
     }
 
     /// The pending `SO_ERROR`, which reading clears.
-    package func takeError(&self) -> Result<Option<Error>> {
+    internal func takeError(&self) -> Result<Option<Error>> {
         let code = self.option(SOL_SOCKET, SO_ERROR, 0 as c_int)?
         if code == 0 {
             CoreResult.Ok(Option.None)
@@ -794,7 +794,7 @@ implement Socket {
 
     /// A second handle to the same socket, close-on-exec, with the same
     /// timeouts and mode.
-    package func tryClone(&self) -> Result<Socket> {
+    internal func tryClone(&self) -> Result<Socket> {
         let fd = check(unsafe { fcntl(self.fd, F_DUPFD_CLOEXEC, 0) })?
         let s = Socket.wrap(fd)
         s.userNonBlocking.store(self.userNonBlocking.load(Ordering.Relaxed), Ordering.Relaxed)
@@ -817,7 +817,7 @@ func timeoutNanos(timeout: Option<Duration>) -> Result<uint> {
 }
 
 /// A `struct linger`.
-package struct Linger {
+internal struct Linger {
     onOff: c_int
     seconds: c_int
 }

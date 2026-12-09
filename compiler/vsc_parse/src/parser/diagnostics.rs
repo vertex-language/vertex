@@ -31,7 +31,7 @@ impl<'a> Parser<'a> {
 pub(crate) fn rust_keyword_hint(name: Symbol) -> Option<&'static str> {
     Some(match name {
         n if n == kw::Fn => "Vertex declares functions with `func` (exception 4)",
-        n if n == kw::Pub => "Vertex writes `public` for `pub`, and `package` for `pub(crate)` (exception 6)",
+        n if n == kw::Pub => "Vertex writes `public` for `pub`, and `internal` for `pub(crate)` (exception 6)",
         n if n == kw::Mod => "a Vertex package is a folder; there is no `mod` (exception 1)",
         n if n == kw::Crate || n == kw::Super => {
             "Vertex imports packages by path; there is no `crate` or `super` path (exception 1)"

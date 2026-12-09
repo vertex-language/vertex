@@ -244,7 +244,7 @@ fn resolve_import(r: &mut Resolver<'_>, module: LocalDefId, file: usize, import:
                                 .with_code(ErrCode(603))
                                 .with_span_label(item.ident.span, format!("private {}", b.res.descr()))
                                 .with_span_note(b.span, format!("the {} `{}` is defined here", b.res.descr(), item.ident))
-                                .with_help("make it `public`, or `package` to share it within the crate")
+                                .with_help("make it `public`, or `internal` to share it within the crate")
                                 .emit();
                         }
                         if bound.name != kw::Underscore {

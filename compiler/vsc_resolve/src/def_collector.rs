@@ -73,7 +73,7 @@ impl DefCollector<'_, '_> {
     fn vis(&self, vis: &vsc_ast::Visibility) -> Visibility {
         match vis.kind {
             VisibilityKind::Public => Visibility::Public,
-            VisibilityKind::Package => Visibility::Restricted(self.crate_root),
+            VisibilityKind::Internal => Visibility::Restricted(self.crate_root),
             VisibilityKind::Inherited => Visibility::Restricted(self.package),
         }
     }

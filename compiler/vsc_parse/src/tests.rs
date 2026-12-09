@@ -58,8 +58,16 @@ fn package_attributes() {
 }
 
 #[test]
-fn package_visibility_is_not_a_declaration() {
-    assert_prints("package func helper() {}\n", "package func helper() {}\n");
+fn internal_visibility() {
+    assert_prints("internal func helper() {}\n", "internal func helper() {}\n");
+}
+
+#[test]
+fn package_is_not_a_visibility() {
+    // `package` only declares a package; as a modifier it is an unknown word
+    // like any other, so it gets the same error `wave100 func` does.
+    assert_error("package func helper() {}\n", "expected item, found keyword `package`");
+    assert_error("wave100 func helper() {}\n", "expected item, found `wave100`");
 }
 
 #[test]

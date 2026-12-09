@@ -106,7 +106,7 @@ public trait Reader {
 }
 
 /// What `readBuf` reserves when the buffer is full.
-package const READ_CHUNK: uint = 8192
+internal const READ_CHUNK: uint = 8192
 
 /// The most spare capacity the default `readBuf` zeroes per call.
 const MAX_ZEROED: uint = 65536

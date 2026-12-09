@@ -60,8 +60,7 @@ impl<'a> Parser<'a> {
         SourceFile { package, imports, items, span: lo.to(self.prev_token.span) }
     }
 
-    /// `package name`, as opposed to an item with `package` visibility: the
-    /// name is followed by the end of the line.
+    /// `package name`: the name is followed by the end of the line.
     fn is_package_decl(&self) -> bool {
         self.check_keyword(kw::Package)
             && self.look_ahead(1).is_non_keyword_ident()

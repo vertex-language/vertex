@@ -10,8 +10,8 @@ import { panicMsg } from "core/panicking"
 
 /// An iterator that only iterates over the first `n` iterations of `iter`.
 public struct Take<I> {
-    package iter: I
-    package n: uint
+    internal iter: I
+    internal n: uint
 }
 
 implement<I: Iterator> Iterator for Take<I> {
@@ -29,8 +29,8 @@ implement<I: Iterator> Iterator for Take<I> {
 
 /// An iterator that skips over `n` elements of `iter`.
 public struct Skip<I> {
-    package iter: I
-    package n: uint
+    internal iter: I
+    internal n: uint
 }
 
 implement<I: Iterator> Iterator for Skip<I> {
@@ -56,7 +56,7 @@ public struct StepBy<I> {
 }
 
 implement<I> StepBy<I> {
-    package func new(iter: I, step: uint) -> StepBy<I> {
+    internal func new(iter: I, step: uint) -> StepBy<I> {
         if step == 0 {
             panicMsg("assertion failed: step != 0")
         }
@@ -79,8 +79,8 @@ implement<I: Iterator> Iterator for StepBy<I> {
 
 /// An iterator that yields the current count and the element during iteration.
 public struct Enumerate<I> {
-    package iter: I
-    package count: uint
+    internal iter: I
+    internal count: uint
 }
 
 implement<I: Iterator> Iterator for Enumerate<I> {
@@ -100,8 +100,8 @@ implement<I: Iterator> Iterator for Enumerate<I> {
 
 /// An iterator that links two iterators together, in a chain.
 public struct Chain<A, B> {
-    package a: Option<A>
-    package b: Option<B>
+    internal a: Option<A>
+    internal b: Option<B>
 }
 
 implement<A: Iterator, B: Iterator<Item = <A as Iterator>.Item>> Iterator for Chain<A, B> {
@@ -144,8 +144,8 @@ implement<A: DoubleEndedIterator, B: DoubleEndedIterator<Item = <A as Iterator>.
 
 /// An iterator that iterates two other iterators simultaneously.
 public struct Zip<A, B> {
-    package a: A
-    package b: B
+    internal a: A
+    internal b: B
 }
 
 implement<A: Iterator, B: Iterator> Iterator for Zip<A, B> {
@@ -164,8 +164,8 @@ implement<A: Iterator, B: Iterator> Iterator for Zip<A, B> {
 
 /// An iterator that maps the values of `iter` with `f`.
 public struct Map<I, F> {
-    package iter: I
-    package f: F
+    internal iter: I
+    internal f: F
 }
 
 implement<B, I: Iterator, F: FnMut(<I as Iterator>.Item) -> B> Iterator for Map<I, F> {
@@ -181,8 +181,8 @@ implement<B, I: Iterator, F: FnMut(<I as Iterator>.Item) -> B> Iterator for Map<
 
 /// An iterator that filters the elements of `iter` with `predicate`.
 public struct Filter<I, P> {
-    package iter: I
-    package predicate: P
+    internal iter: I
+    internal predicate: P
 }
 
 implement<I: Iterator, P: for<a> FnMut(&a I.Item) -> bool> Iterator for Filter<I, P> {
@@ -204,7 +204,7 @@ implement<I: Iterator, P: for<a> FnMut(&a I.Item) -> bool> Iterator for Filter<I
 
 /// An iterator that runs `iter` backwards.
 public struct Rev<I> {
-    package iter: I
+    internal iter: I
 }
 
 implement<I: DoubleEndedIterator> Iterator for Rev<I> {
@@ -287,8 +287,8 @@ implement<I: DoubleEndedIterator + ExactSizeIterator> DoubleEndedIterator for En
 
 /// An iterator with a `peek` method that returns an optional reference to the next element.
 public struct Peekable<I: Iterator> {
-    package iter: I
-    package peeked: Option<Option<I.Item>>
+    internal iter: I
+    internal peeked: Option<Option<I.Item>>
 }
 
 implement<I: Iterator> Peekable<I> {
@@ -353,8 +353,8 @@ implement<I: DoubleEndedIterator> DoubleEndedIterator for Peekable<I> {
 
 /// An iterator that uses `f` to both filter and map elements from `iter`.
 public struct FilterMap<I, F> {
-    package iter: I
-    package f: F
+    internal iter: I
+    internal f: F
 }
 
 implement<B, I: Iterator, F: FnMut(<I as Iterator>.Item) -> Option<B>> Iterator for FilterMap<I, F> {
@@ -390,9 +390,9 @@ implement<B, I: DoubleEndedIterator, F: FnMut(<I as Iterator>.Item) -> Option<B>
 /// An iterator that maps each element to an iterator, and yields the elements
 /// of the produced iterators.
 public struct FlatMap<I, U: IntoIterator, F> {
-    package iter: I
-    package f: F
-    package front: Option<<U as IntoIterator>.IntoIter>
+    internal iter: I
+    internal f: F
+    internal front: Option<<U as IntoIterator>.IntoIter>
 }
 
 implement<I: Iterator, U: IntoIterator, F: FnMut(<I as Iterator>.Item) -> U> Iterator for FlatMap<I, U, F>
@@ -423,8 +423,8 @@ where
 
 /// An iterator that calls a function with a reference to each element before yielding it.
 public struct Inspect<I, F> {
-    package iter: I
-    package f: F
+    internal iter: I
+    internal f: F
 }
 
 implement<I: Iterator, F: for<a> FnMut(&a I.Item)> Iterator for Inspect<I, F> {
@@ -455,7 +455,7 @@ implement<I: DoubleEndedIterator, F: for<a> FnMut(&a I.Item)> DoubleEndedIterato
 
 /// An iterator that copies the elements of an underlying iterator.
 public struct Copied<I> {
-    package iter: I
+    internal iter: I
 }
 
 implement<a, I: Iterator<Item = &a T>, T: Copy> Iterator for Copied<I> {
@@ -480,7 +480,7 @@ implement<a, I: DoubleEndedIterator<Item = &a T>, T: Copy> DoubleEndedIterator f
 
 /// An iterator that clones the elements of an underlying iterator.
 public struct Cloned<I> {
-    package iter: I
+    internal iter: I
 }
 
 implement<a, I: Iterator<Item = &a T>, T: Clone> Iterator for Cloned<I> {

@@ -378,7 +378,7 @@ implement ExitCode {
         exit(self.raw)
     }
 
-    package func toInt32(self) -> int32 {
+    internal func toInt32(self) -> int32 {
         self.raw
     }
 }

@@ -340,7 +340,7 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
                                     .with_code(ErrCode(603))
                                     .with_span_label(seg.span, format!("private {}", b.res.descr()))
                                     .with_span_note(b.span, format!("the {} `{seg}` is defined here", b.res.descr()))
-                                    .with_help("make it `public`, or `package` to share it within the crate")
+                                    .with_help("make it `public`, or `internal` to share it within the crate")
                                     .emit();
                             }
                             if !last && b.res.ns() == Some(Namespace::ValueNS) {

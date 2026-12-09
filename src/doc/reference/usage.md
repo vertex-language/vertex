@@ -55,7 +55,7 @@ Everything not in this table is written as in Rust.
 | 3 | `Rc<RefCell<T>>` | `class` | Swift |
 | 4 | `fn` | `func` | Go, Swift |
 | 5 | `let mut x` | `var x` | Swift, Go |
-| 6 | `pub`, `pub(crate)` | `public`, `package` | Swift |
+| 6 | `pub`, `pub(crate)` | `public`, `internal` | Swift |
 | 7 | `fs::read_to_string`, `Status::Todo` | `fs.readToString`, `Status.Todo` | Go, Swift |
 | 8 | `impl Task { … }` | `implement Task { … }`, or flat `func (t: &Task) m()` | Rust spelled out, Go |
 | 9 | `#[derive(Debug)]` | `@derive(Debug)` | Swift |
@@ -1661,7 +1661,7 @@ Attribute names use `camelCase` (`deadCode`, `mustUse`, `exportName`, `trackCall
 | Rust | Vertex | Visible to |
 | --- | --- | --- |
 | `pub` | `public` | everyone |
-| `pub(crate)` | `package` | every package in the same crate |
+| `pub(crate)` | `internal` | every package in the same crate |
 | (nothing) | (nothing) | this package |
 
 ```rust
@@ -1689,7 +1689,7 @@ public struct User {
 
 implement User {
     public func id(&self) -> uint64 { self.id }
-    package func resetName(&mut self) { self.name.clear() }
+    internal func resetName(&mut self) { self.name.clear() }
     func checksum(&self) -> uint64 { self.id * 31 }
 }
 
@@ -1699,7 +1699,7 @@ public const maxUsers: uint = 100
 Types, traits and enum variants are `PascalCase` (`User`, `Display`, `Status.Todo`).
 Everything else — functions, methods, fields, variables, constants, built-ins and
 attributes — is `camelCase` (`resetName`, `maxUsers`, `nextId`, `readToString`, `unwrapOr`),
-regardless of visibility. The keyword (`public`, `package`) decides visibility; a lint
+regardless of visibility. The keyword (`public`, `internal`) decides visibility; a lint
 checks that the casing matches.
 
 ---
@@ -2655,7 +2655,7 @@ async func main() -> Result<(), StoreError> {
 | `mod geo;` / `use std::fs;` / `use a::B;` | folder packages / `import "fs"` / `import { B } from "a"` |
 | `fn f(x: i32) -> i32` | `func f(x: int32) -> int32` |
 | `let mut x = 0;` | `var x = 0` |
-| `pub`, `pub(crate)` | `public`, `package` |
+| `pub`, `pub(crate)` | `public`, `internal` |
 | `a::b::C` | `a.b.C` |
 | `"5".parse::<i64>()`, `Vec::<i32>::new()` | `"5".parse<int64>()`, `Vec<int32>.new()` |
 | `impl T { … }` | `implement T { … }` or `func (t: &T) m()` |

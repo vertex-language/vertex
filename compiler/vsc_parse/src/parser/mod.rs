@@ -492,7 +492,7 @@ impl<'a> Parser<'a> {
                 kw::Extern,
                 kw::Unsafe,
                 kw::Public,
-                kw::Package,
+                kw::Internal,
                 kw::Async,
                 kw::Import,
                 kw::Union,

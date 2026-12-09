@@ -294,13 +294,13 @@ public async func resolve<A: ToSocketAddresses>(to: A) -> Result<Vec<SocketAddre
 
 /// Runs `f` on each address in turn until one succeeds, returning the
 /// last error if none does (Rust's `each_addr`).
-package func eachAddress<A: ToSocketAddresses, T, F: for<a> FnMut(&a SocketAddress) -> Result<T>>(to: A, f: F) -> Result<T> {
+internal func eachAddress<A: ToSocketAddresses, T, F: for<a> FnMut(&a SocketAddress) -> Result<T>>(to: A, f: F) -> Result<T> {
     let addrs = resolveBlocking(to)?
     tryEach(&addrs, f)
 }
 
 /// `eachAddress` over addresses already resolved.
-package func tryEach<T, F: for<a> FnMut(&a SocketAddress) -> Result<T>>(addrs: &Vec<SocketAddress>, var f: F) -> Result<T> {
+internal func tryEach<T, F: for<a> FnMut(&a SocketAddress) -> Result<T>>(addrs: &Vec<SocketAddress>, var f: F) -> Result<T> {
     var last = Error.fromStatic(ErrorKind.InvalidInput, "could not resolve to any addresses")
     for a in addrs.iter() {
         match f(a) {

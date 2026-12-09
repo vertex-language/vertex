@@ -32,7 +32,7 @@ use vsc_span::def_id::{CRATE_DEF_ID, LocalDefId};
 use vsc_span::{Span, Symbol};
 
 /// Who can see a name (rustc's `ty::Visibility`). Exception 6: `public` is
-/// `Public`, `package` is `Restricted(crate root)`, and nothing written is
+/// `Public`, `internal` is `Restricted(crate root)`, and nothing written is
 /// `Restricted(the item's package)`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Visibility {

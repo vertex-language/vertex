@@ -73,6 +73,7 @@ symbols! {
         Implement: "implement",
         Import: "import",
         In: "in",
+        Internal: "internal",
         Let: "let",
         Loop: "loop",
         Match: "match",

@@ -87,7 +87,7 @@ func pool() -> &static BlockingPool {
 
 /// Queues `f` for a pool thread, starting a new one if every thread is busy
 /// and there's room.
-package func submitBlocking<F: FnOnce() + Send + static>(f: F) {
+internal func submitBlocking<F: FnOnce() + Send + static>(f: F) {
     let p = pool()
     var spawnOne = false
     {
@@ -131,6 +131,6 @@ func blockingWorker() {
 }
 
 /// How many pool threads are alive (for tests).
-package func blockingThreads() -> uint {
+internal func blockingThreads() -> uint {
     pool().state.lock().threads
 }
