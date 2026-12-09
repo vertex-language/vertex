@@ -1,6 +1,13 @@
-/// The async runtime (`std/task`): `blockOn`, `spawn` onto a worker pool
-/// (`runtime.vs`), `spawnBlocking`, `timeout`, and the `core/future`
-/// combinators under `task` names.
+/// The async runtime (`std/task`). Work runs in one of four places:
+///
+/// - the worker pool, one thread per core (`spawn`, `runtime.vs`);
+/// - the blocking pool (`spawnBlocking`, `blocking.vs`);
+/// - the main thread's executor (`spawnMain`, `onMain`, `main.vs`);
+/// - the current thread's executor (`blockOn`, `runLocal`, `spawnLocal`,
+///   `local.vs`).
+///
+/// A task runs where it was spawned and never moves. Plus `timeout`, `scope`
+/// and the `core/future` combinators under `task` names.
 ///
 /// `core/task` (`Poll`, `Context`, `Waker`, `RawWaker`, `RawWakerVTable`) merges
 /// automatically into bare `"task"` imports.
@@ -14,7 +21,7 @@ import { Pin } from "core/pin"
 import { Poll, Context, Waker, RawWaker, RawWakerVTable } from "core/task"
 import {
     Future, YieldNow, Join2, Join3, TryJoin2, Race2, Select2, Either,
-    yieldNow as coreYieldNow, join2, join3, tryJoin2, race2, select2,
+    yieldNow as coreYieldNow, join2, join3 as coreJoin3, tryJoin2, race2, select2,
 } from "core/future"
 import { Result } from "core/result"
 import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
@@ -25,188 +32,19 @@ import { Deque } from "alloc/collections"
 import { AtomicUint, Ordering } from "core/sync/atomic"
 import { Mutex as SyncMutex, Condition } from "std/sync"
 
-struct Parker {
-    notified: SyncMutex<bool>
-    cond: Condition
-}
-
-implement Parker {
-    func new() -> Arc<Parker> {
-        Arc.new(Parker {
-            notified: SyncMutex.new(false),
-            cond: Condition.new(),
-        })
-    }
-
-    func park(&self) {
-        var guard = self.notified.lock()
-        while !*guard {
-            guard = self.cond.wait(guard)
-        }
-        *guard = false
-    }
-
-    func unpark(&self) {
-        var guard = self.notified.lock()
-        *guard = true
-        self.cond.notifyOne()
-    }
-}
-
-unsafe func parkerClone(data: *const ()) -> RawWaker {
-    unsafe { Arc<Parker>.incrementStrongOpaque(data) }
-    RawWaker.new(data, &PARKER_VTABLE)
-}
-
-unsafe func parkerWake(data: *const ()) {
-    let p = unsafe { Arc<Parker>.fromRawOpaque(data) }
-    p.unpark()
-}
-
-unsafe func parkerWakeByRef(data: *const ()) {
-    unsafe { Arc<Parker>.incrementStrongOpaque(data) }
-    let p = unsafe { Arc<Parker>.fromRawOpaque(data) }
-    p.unpark()
-}
-
-unsafe func parkerDrop(data: *const ()) {
-    let _p = unsafe { Arc<Parker>.fromRawOpaque(data) }
-}
-
-static PARKER_VTABLE: RawWakerVTable = RawWakerVTable {
-    clone: parkerClone,
-    wake: parkerWake,
-    wakeByRef: parkerWakeByRef,
-    drop: parkerDrop,
-}
-
-func makeParkerWaker(parker: Arc<Parker>) -> Waker {
-    let raw = Arc.intoRawOpaque(parker)
-    unsafe { Waker.fromRaw(RawWaker.new(raw, &PARKER_VTABLE)) }
-}
-
-/// Runs a future to completion on the current thread, parking on a real OS
-/// condition variable whenever the future returns `Poll.Pending`.
+/// Runs a future on this thread, alongside the `blockOn`, `runLocal` (or
+/// `async func main`) that's running here, and returns a handle that
+/// `.await`s its output. Unlike `spawn`, the future needn't be `Send`.
 ///
-/// This is also the `@lang("blockOn")` entry point backing `async func main`.
-@lang("blockOn")
-public func blockOn<F: Future>(var fut: F) -> F.Output {
-    if onWorker() {
-        panic("`task.blockOn` can't run inside the task runtime; use `.await` instead")
-    }
-    let parker = Parker.new()
-    let waker = makeParkerWaker(Clone.clone(&parker))
-    var cx = Context.fromWaker(&waker)
-    let local = LocalQueue.forBlockOn(Clone.clone(&parker))
-    let prev = enterLocal(&local)
-    loop {
-        let pinned = unsafe { Pin.newUnchecked(&mut fut) }
-        match F.poll(pinned, &mut cx) {
-            Poll.Ready(val) => {
-                leaveLocal(&local, prev)
-                return val
-            }
-            Poll.Pending => {}
-        }
-        // `spawnLocal` tasks share this thread; a wake-up of either kind
-        // unparks it.
-        runLocalTasks(&local)
-        parker.park()
-    }
-}
-
-struct LocalRootWake {
-    notified: AtomicUint
-    reactor: Arc<Reactor>
-}
-
-unsafe implement Send for LocalRootWake {}
-unsafe implement Sync for LocalRootWake {}
-
-unsafe func localRootClone(data: *const ()) -> RawWaker {
-    unsafe { Arc<LocalRootWake>.incrementStrongOpaque(data) }
-    RawWaker.new(data, &LOCAL_ROOT_VTABLE)
-}
-
-unsafe func localRootWake(data: *const ()) {
-    let rw = unsafe { Arc<LocalRootWake>.fromRawOpaque(data) }
-    rw.notified.store(1, Ordering.SeqCst)
-    wakeSpecificReactor(&*rw.reactor)
-}
-
-unsafe func localRootWakeByRef(data: *const ()) {
-    unsafe { Arc<LocalRootWake>.incrementStrongOpaque(data) }
-    let rw = unsafe { Arc<LocalRootWake>.fromRawOpaque(data) }
-    rw.notified.store(1, Ordering.SeqCst)
-    wakeSpecificReactor(&*rw.reactor)
-}
-
-unsafe func localRootDrop(data: *const ()) {
-    let _rw = unsafe { Arc<LocalRootWake>.fromRawOpaque(data) }
-}
-
-static LOCAL_ROOT_VTABLE: RawWakerVTable = RawWakerVTable {
-    clone: localRootClone,
-    wake: localRootWake,
-    wakeByRef: localRootWakeByRef,
-    drop: localRootDrop,
-}
-
-/// Runs `fut` and any `task.spawnLocal` tasks it spawns on the current thread
-/// with an isolated thread-local I/O reactor (`kqueue` / `epoll`).
-///
-/// Async sockets created or first polled inside `runLocal` register on this
-/// thread's private reactor, keeping connections pinned to one core with zero
-/// cross-thread hops, zero work-stealing, and zero shared reactor contention.
-public func runLocal<F: Future>(var fut: F) -> F.Output {
-    if onWorker() {
-        panic("`task.runLocal` can't run inside a shared runtime worker; spawn an OS thread")
-    }
-    let localReactor = Reactor.newLocal()
-    let rootWake = Arc.new(LocalRootWake {
-        notified: AtomicUint.new(1),
-        reactor: Clone.clone(&localReactor),
-    })
-    let waker = unsafe {
-        Waker.fromRaw(RawWaker.new(Arc.intoRawOpaque(Clone.clone(&rootWake)), &LOCAL_ROOT_VTABLE))
-    }
-    var cx = Context.fromWaker(&waker)
-    let local = LocalQueue.forRunLocal(Clone.clone(&localReactor))
-    let prevReactor = enterLocalReactor(&localReactor)
-    let prevLocal = enterLocal(&local)
-    loop {
-        if rootWake.notified.swap(0, Ordering.AcqRel) != 0 {
-            let pinned = unsafe { Pin.newUnchecked(&mut fut) }
-            match F.poll(pinned, &mut cx) {
-                Poll.Ready(val) => {
-                    leaveLocal(&local, prevLocal)
-                    leaveLocalReactor(prevReactor)
-                    return val
-                }
-                Poll.Pending => {}
-            }
-        }
-        runLocalTasks(&local)
-        if rootWake.notified.load(Ordering.Acquire) != 0 {
-            continue
-        }
-        pollLocalReactor(&localReactor, &local, &rootWake.notified)
-    }
-}
-
-/// Runs a future on this thread, alongside the `blockOn` (or `async func
-/// main`) that's running here, and returns a handle that `.await`s its
-/// output. Unlike `spawn`, the future needn't be `Send`. Panics on a thread
-/// that isn't inside `blockOn`, such as a runtime worker. Tasks still
-/// running when `blockOn` returns are dropped.
+/// On the main thread it goes on the main executor, the same queue as
+/// `spawnMain`, even outside the runtime. Elsewhere it panics on a thread
+/// that isn't inside `blockOn` or `runLocal`, such as a runtime worker, and
+/// tasks still running when `blockOn` returns are dropped.
 @trackCaller
 public func spawnLocal<F: Future + static>(fut: F) -> TaskHandle<F.Output> {
-    let slot = Arc.new(SyncMutex.new(TaskSlot {
-        value: Option.None,
-        waker: Option.None,
-    }))
-    spawnLocalUnit(SpawnedTask { fut, slot: Clone.clone(&slot) })
-    TaskHandle { slot }
+    let slot = newSlot()
+    let task = spawnLocalUnit(SpawnedTask { fut, slot: Clone.clone(&slot) })
+    TaskHandle { slot, task: Option.Some(task) }
 }
 
 /// Cooperatively yields execution back to the task executor once.
@@ -220,8 +58,13 @@ public func join<A: Future, B: Future>(a: A, b: B) -> Join2<A, B> {
 }
 
 /// Runs three futures concurrently until all complete.
+public func join3<A: Future, B: Future, C: Future>(a: A, b: B, c: C) -> Join3<A, B, C> {
+    coreJoin3(a, b, c)
+}
+
+/// Deprecated: use `task.join3`.
 public func joinAll3<A: Future, B: Future, C: Future>(a: A, b: B, c: C) -> Join3<A, B, C> {
-    join3(a, b, c)
+    coreJoin3(a, b, c)
 }
 
 /// Races two futures returning the same type, returning the first to complete.
@@ -237,12 +80,44 @@ public func select<A: Future, B: Future>(a: A, b: B) -> Select2<A, B> {
 struct TaskSlot<T> {
     value: Option<T>
     waker: Option<Waker>
+    finished: bool
 }
 
-/// A handle to a spawned asynchronous or blocking background task.
-/// Awaiting the handle resolves to the task's output.
+func newSlot<T>() -> Arc<SyncMutex<TaskSlot<T>>> {
+    Arc.new(SyncMutex.new(TaskSlot {
+        value: Option.None,
+        waker: Option.None,
+        finished: false,
+    }))
+}
+
+/// A handle to a spawned task. Awaiting it gives the task's output.
+/// Dropping it detaches the task, which keeps running.
 public struct TaskHandle<T> {
     slot: Arc<SyncMutex<TaskSlot<T>>>
+    /// The async task, for `cancel`; `None` for `spawnBlocking`.
+    task: Option<Arc<TaskCell>>
+}
+
+implement<T> TaskHandle<T> {
+    /// Stops the task: its future is dropped, on the thread it runs on,
+    /// instead of being polled again. Takes the handle, so nothing can wait
+    /// for a value that will never come. A `spawnBlocking` function can't be
+    /// interrupted; its result is discarded.
+    public func cancel(self) {
+        match &self.task {
+            Option.Some(t) => {
+                t.cancelled.store(1, Ordering.Release)
+                wakeTask(t.clone())
+            }
+            Option.None => {}
+        }
+    }
+
+    /// Returns true once the task has produced its value.
+    public func isFinished(&self) -> bool {
+        self.slot.lock().finished
+    }
 }
 
 implement<T> Unpin for TaskHandle<T> {}
@@ -268,13 +143,10 @@ implement<T> Future for TaskHandle<T> {
 /// workers, and returns a handle that `.await`s its result. The pool grows
 /// up to 512 threads; past that, jobs wait for a free thread.
 public func spawnBlocking<T: Send + static, F: FnOnce() -> T + Send + static>(f: F) -> TaskHandle<T> {
-    let slot = Arc.new(SyncMutex.new(TaskSlot {
-        value: Option.None,
-        waker: Option.None,
-    }))
+    let slot = newSlot()
     let workerSlot = Clone.clone(&slot)
     submitBlocking(func() { complete(&workerSlot, f()) })
-    TaskHandle { slot }
+    TaskHandle { slot, task: Option.None }
 }
 
 /// Stores a finished task's output and wakes whoever awaits its handle.
@@ -282,6 +154,7 @@ func complete<T>(slot: &Arc<SyncMutex<TaskSlot<T>>>, value: T) {
     let maybeWaker = {
         var guard = slot.lock()
         guard.value = Option.Some(value)
+        guard.finished = true
         guard.waker.take()
     }
     match maybeWaker {
@@ -319,12 +192,9 @@ public func spawn<F: Future + Send + static>(fut: F) -> TaskHandle<F.Output>
 where
     F.Output: Send
 {
-    let slot = Arc.new(SyncMutex.new(TaskSlot {
-        value: Option.None,
-        waker: Option.None,
-    }))
-    spawnUnit(SpawnedTask { fut, slot: Clone.clone(&slot) })
-    TaskHandle { slot }
+    let slot = newSlot()
+    let task = spawnUnit(SpawnedTask { fut, slot: Clone.clone(&slot) })
+    TaskHandle { slot, task: Option.Some(task) }
 }
 
 /// Error from `task.timeout` when the deadline passes first.

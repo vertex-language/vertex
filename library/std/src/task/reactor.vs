@@ -333,7 +333,7 @@ func wakeReactor() {
 }
 
 /// Drives one blocking iteration of a thread-local reactor inside `task.runLocal`.
-func pollLocalReactor(r: &Reactor, local: &LocalQueue, rootNotified: &AtomicUint) {
+func pollLocalReactor(r: &Reactor, local: &LocalExecutor, rootNotified: &AtomicUint) {
     drainDeferredDrops(r)
     r.sleeping.store(1, Ordering.SeqCst)
     if rootNotified.load(Ordering.SeqCst) != 0 || local.hasWork() {

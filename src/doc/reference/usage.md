@@ -1819,6 +1819,27 @@ async func main() -> Result<(), http.Error> {
 An async function compiles to a state machine (Rust's `Future`). `Send` and `Sync` mean
 what they mean in Rust.
 
+A task runs where it was spawned and never moves:
+
+| Call | Runs on | Needs `Send` | Rust / Kotlin |
+| --- | --- | --- | --- |
+| `task.spawn(fut)` | the worker pool, one thread per core | yes | `tokio::spawn` / `Dispatchers.Default` |
+| `task.spawnBlocking(f)` | the blocking pool | yes | `spawn_blocking` / `Dispatchers.IO` |
+| `task.spawnMain(fut)`, `task.onMain(fut).await` | the main thread, from any thread | yes | — / `Dispatchers.Main` |
+| `task.spawnLocal(fut)` | this thread (inside `blockOn` or `runLocal`) | no | `spawn_local` / — |
+
+`async func main` runs on the main thread as `task.blockOn(main())`, and on
+the main thread `blockOn` is the main executor: `spawnLocal` there and
+`spawnMain` from anywhere share one queue. A host event loop such as
+`window` installs itself with `task.setMainLoop`, and the main thread then
+waits in it. Each spawn returns a `TaskHandle`: `.await` it for the output,
+`cancel()` it to drop the task, or drop it to let the task run on.
+`task.join`, `join3`, `joinAll`, `tryJoin`, `tryJoin3`, `tryJoinAll`, `race`,
+`select` and `timeout` combine futures on one task; `task.scope` (and
+`scopeLocal`, whose children needn't be `Send`) waits for child tasks that
+may borrow. `thread.isMain()` and `thread.MainThread` say whether code is on
+the main thread.
+
 ---
 
 ## Byte streams

@@ -7,12 +7,16 @@
 // (no `static` needed): they never outlive the scope's future. For work
 // that should run in parallel on other CPUs, use `task.spawn` or
 // `task.spawnBlocking`.
+//
+// `task.scopeLocal` is the same without the `Send` bound on children, for
+// children that hold `!Send` values (a `window.Window`, `objc` objects). Its
+// future isn't `Send`, so it stays on the thread that awaits it.
 
 package task
 
 import { Option } from "core/option"
 import { Result } from "core/result"
-import { Send, Sync, Unpin } from "core/marker"
+import { Send, Sync, Unpin, PhantomData } from "core/marker"
 import { Drop, FnOnce } from "core/ops"
 import { Pin } from "core/pin"
 import { Future } from "core/future"
@@ -90,16 +94,41 @@ implement<E> Scope<E> {
     /// fails, the scope cancels (drops) the other children and fails with
     /// its error. Its value is in the returned handle once the scope is done.
     public func spawn<T, F: Future<Output = Result<T, E>> + Send>(&self, fut: F) -> ScopeHandle<T> {
-        let slot: Arc<SyncMutex<Option<T>>> = Arc.new(SyncMutex.new(Option.None))
-        let task = Box.new(ChildTask { fut, slot: slot.clone(), error: self.inner.error.clone() })
-        let child = Child {
-            fut: Box.intoRaw(task) as *mut (),
-            pollFn: pollChild<T, E, F>,
-            dropFn: dropChild<T, E, F>,
-        }
-        self.inner.children.lock().push(Option.Some(child))
-        ScopeHandle { slot }
+        spawnChild(&self.inner, fut)
     }
+}
+
+/// What a `task.scopeLocal` function gets: `spawn` starts a child task that
+/// needn't be `Send`.
+public struct LocalScope<E> {
+    inner: Arc<ScopeInner<E>>
+    _notSend: PhantomData<*mut ()>
+}
+
+implement<E> LocalScope<E> {
+    /// Starts a child task, as `Scope.spawn` does, without requiring `Send`.
+    public func spawn<T, F: Future<Output = Result<T, E>>>(&self, fut: F) -> ScopeHandle<T> {
+        spawnChild(&self.inner, fut)
+    }
+}
+
+func spawnChild<T, E, F: Future<Output = Result<T, E>>>(inner: &Arc<ScopeInner<E>>, fut: F) -> ScopeHandle<T> {
+    let slot: Arc<SyncMutex<Option<T>>> = Arc.new(SyncMutex.new(Option.None))
+    let task = Box.new(ChildTask { fut, slot: slot.clone(), error: inner.error.clone() })
+    let child = Child {
+        fut: Box.intoRaw(task) as *mut (),
+        pollFn: pollChild<T, E, F>,
+        dropFn: dropChild<T, E, F>,
+    }
+    inner.children.lock().push(Option.Some(child))
+    ScopeHandle { slot }
+}
+
+func newInner<E>() -> Arc<ScopeInner<E>> {
+    Arc.new(ScopeInner {
+        children: SyncMutex.new(Vec.new()),
+        error: Arc.new(SyncMutex.new(Option.None)),
+    })
 }
 
 /// A child task's value, available once its scope has finished. A scope
@@ -185,51 +214,78 @@ implement<E, R: ScopeOutput, F: for<a> FnOnce(&a Scope<E>) -> R> Future for Scop
             Option.Some(f) => this.output = Option.Some(f(&this.scope))
             Option.None => {}
         }
-        let inner = &this.scope.inner
-        // Poll every running child, including ones spawned while polling.
-        var i: uint = 0
-        var running = false
-        loop {
-            let child = {
-                var children = inner.children.lock()
-                if i >= children.len() {
-                    break
-                }
-                children[i].take()
+        finishScope(&this.scope.inner, &mut this.output, cx)
+    }
+}
+
+/// Polls every running child, including ones spawned while polling. Once all
+/// have finished, resolves `output`; at the first failure, drops the rest and
+/// returns its error.
+func finishScope<E, R: ScopeOutput>(inner: &ScopeInner<E>, output: &mut Option<R>, cx: &mut Context) -> Poll<Result<R.Value, E>> {
+    var i: uint = 0
+    var running = false
+    loop {
+        let child = {
+            var children = inner.children.lock()
+            if i >= children.len() {
+                break
             }
-            match child {
-                Option.Some(c) => {
-                    match unsafe { (c.pollFn)(c.fut, cx) } {
-                        Poll.Ready(true) => {}
-                        Poll.Ready(false) => {
-                            // Cancel the rest: drop them, then fail.
-                            drop(c)
-                            let rest = take(&mut *inner.children.lock())
-                            drop(rest)
-                            let e = inner.error.lock().take()
-                            match e {
-                                Option.Some(e) => return Poll.Ready(Result.Err(e))
-                                Option.None => panic("a `task.scope` child failed without an error")
-                            }
-                        }
-                        Poll.Pending => {
-                            running = true
-                            inner.children.lock()[i] = Option.Some(c)
+            children[i].take()
+        }
+        match child {
+            Option.Some(c) => {
+                match unsafe { (c.pollFn)(c.fut, cx) } {
+                    Poll.Ready(true) => {}
+                    Poll.Ready(false) => {
+                        // Cancel the rest: drop them, then fail.
+                        drop(c)
+                        let rest = take(&mut *inner.children.lock())
+                        drop(rest)
+                        let e = inner.error.lock().take()
+                        match e {
+                            Option.Some(e) => return Poll.Ready(Result.Err(e))
+                            Option.None => panic("a `task.scope` child failed without an error")
                         }
                     }
+                    Poll.Pending => {
+                        running = true
+                        inner.children.lock()[i] = Option.Some(c)
+                    }
                 }
-                Option.None => {}
             }
-            i += 1
+            Option.None => {}
         }
-        if running {
-            return Poll.Pending
+        i += 1
+    }
+    if running {
+        return Poll.Pending
+    }
+    inner.children.lock().clear()
+    match output.take() {
+        Option.Some(r) => Poll.Ready(Result.Ok(r.resolve()))
+        Option.None => panic("`task.scope` polled after it finished")
+    }
+}
+
+/// The future `task.scopeLocal` returns. Not `Send`.
+public struct LocalScopeFuture<E, R, F> {
+    scope: LocalScope<E>
+    f: Option<F>
+    output: Option<R>
+}
+
+implement<E, R, F> Unpin for LocalScopeFuture<E, R, F> {}
+
+implement<E, R: ScopeOutput, F: for<a> FnOnce(&a LocalScope<E>) -> R> Future for LocalScopeFuture<E, R, F> {
+    type Output = Result<R.Value, E>
+
+    func poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Result<R.Value, E>> {
+        let this = unsafe { self.getUncheckedMut() }
+        match this.f.take() {
+            Option.Some(f) => this.output = Option.Some(f(&this.scope))
+            Option.None => {}
         }
-        inner.children.lock().clear()
-        match this.output.take() {
-            Option.Some(r) => Poll.Ready(Result.Ok(r.resolve()))
-            Option.None => panic("`task.scope` polled after it finished")
-        }
+        finishScope(&this.scope.inner, &mut this.output, cx)
     }
 }
 
@@ -248,12 +304,25 @@ implement<E, R: ScopeOutput, F: for<a> FnOnce(&a Scope<E>) -> R> Future for Scop
 /// ```
 public func scope<E, R: ScopeOutput, F: for<a> FnOnce(&a Scope<E>) -> R>(f: F) -> ScopeFuture<E, R, F> {
     ScopeFuture {
-        scope: Scope {
-            inner: Arc.new(ScopeInner {
-                children: SyncMutex.new(Vec.new()),
-                error: Arc.new(SyncMutex.new(Option.None)),
-            }),
-        },
+        scope: Scope { inner: newInner() },
+        f: Option.Some(f),
+        output: Option.None,
+    }
+}
+
+/// `task.scope` for children that needn't be `Send`, such as ones holding a
+/// `window.Window`. The scope's future isn't `Send` either, so it runs on the
+/// thread that awaits it.
+///
+/// ```vertex
+/// task.scopeLocal(func(s) {
+///     s.spawn(runEditor(&editor))
+///     s.spawn(runPalette(&palette))
+/// }).await?
+/// ```
+public func scopeLocal<E, R: ScopeOutput, F: for<a> FnOnce(&a LocalScope<E>) -> R>(f: F) -> LocalScopeFuture<E, R, F> {
+    LocalScopeFuture {
+        scope: LocalScope { inner: newInner(), _notSend: PhantomData },
         f: Option.Some(f),
         output: Option.None,
     }
