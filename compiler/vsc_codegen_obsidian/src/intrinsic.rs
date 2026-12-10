@@ -84,6 +84,87 @@ fn codegen_named_intrinsic<'a, 'tcx>(
     dest: PlaceRef<'tcx, ObsVal>,
 ) -> bool {
     match name {
+        // GPU builtins (`gpu.*` queries and barriers).
+        "gpu_thread_id_x"
+        | "gpu_thread_id_y"
+        | "gpu_thread_id_z"
+        | "gpu_group_id_x"
+        | "gpu_group_id_y"
+        | "gpu_group_id_z"
+        | "gpu_local_id_x"
+        | "gpu_local_id_y"
+        | "gpu_local_id_z"
+        | "gpu_group_size_x"
+        | "gpu_group_size_y"
+        | "gpu_group_size_z"
+        | "gpu_grid_groups_x"
+        | "gpu_grid_groups_y"
+        | "gpu_grid_groups_z"
+        | "gpu_grid_size_x"
+        | "gpu_grid_size_y"
+        | "gpu_grid_size_z"
+        | "gpu_local_index"
+        | "gpu_lane_id"
+        | "gpu_subgroup_id"
+        | "gpu_subgroup_size"
+        | "gpu_subgroups"
+        | "gpu_quad_lane_id"
+        | "gpu_vertex_id"
+        | "gpu_instance_id" => {
+            use obsidian::ir::GpuOp as G;
+            let op = match name {
+                "gpu_thread_id_x" => G::ThreadIdX,
+                "gpu_thread_id_y" => G::ThreadIdY,
+                "gpu_thread_id_z" => G::ThreadIdZ,
+                "gpu_group_id_x" => G::GroupIdX,
+                "gpu_group_id_y" => G::GroupIdY,
+                "gpu_group_id_z" => G::GroupIdZ,
+                "gpu_local_id_x" => G::LocalIdX,
+                "gpu_local_id_y" => G::LocalIdY,
+                "gpu_local_id_z" => G::LocalIdZ,
+                "gpu_group_size_x" => G::GroupSizeX,
+                "gpu_group_size_y" => G::GroupSizeY,
+                "gpu_group_size_z" => G::GroupSizeZ,
+                "gpu_grid_groups_x" => G::GridGroupsX,
+                "gpu_grid_groups_y" => G::GridGroupsY,
+                "gpu_grid_groups_z" => G::GridGroupsZ,
+                "gpu_grid_size_x" => G::GridSizeX,
+                "gpu_grid_size_y" => G::GridSizeY,
+                "gpu_grid_size_z" => G::GridSizeZ,
+                "gpu_local_index" => G::LocalIndex,
+                "gpu_lane_id" => G::LaneId,
+                "gpu_subgroup_id" => G::SubgroupId,
+                "gpu_subgroup_size" => G::SubgroupSize,
+                "gpu_subgroups" => G::Subgroups,
+                "gpu_quad_lane_id" => G::QuadLaneId,
+                "gpu_vertex_id" => G::VertexId,
+                _ => G::InstanceId,
+            };
+            let v = bx.with_func(|func| func.gpu_query(op));
+            let val = ObsVal::ssa(v, obsidian::ir::Type::I32);
+            let dest_ty = bx.cx.immediate_obs_type(dest.layout);
+            let casted = if dest_ty == crate::value::ObsType::Prim(obsidian::ir::Type::I64) {
+                bx.intcast(val, dest_ty, false)
+            } else {
+                val
+            };
+            bx.store_operand(OperandValue::Immediate(casted), dest);
+            true
+        }
+        "gpu_barrier" => {
+            bx.with_func(|func| {
+                func.gpu_barrier(obsidian::ir::GpuOp::MEM_DEVICE | obsidian::ir::GpuOp::MEM_GROUP);
+            });
+            true
+        }
+        "gpu_subgroup_barrier" => {
+            bx.with_func(|func| {
+                func.gpu_subgroup_barrier(
+                    obsidian::ir::GpuOp::MEM_DEVICE | obsidian::ir::GpuOp::MEM_GROUP,
+                );
+            });
+            true
+        }
         // `Location.caller()`: the location a `@trackCaller` function was
         // called from, or this call's own.
         "caller_location" => match crate::callee::current_caller_location(bx) {

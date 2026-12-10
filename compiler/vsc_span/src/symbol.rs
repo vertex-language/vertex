@@ -271,6 +271,9 @@ symbols! {
         threadLocal,
         thread_local,
         weak,
+        kernel,
+        vertex,
+        fragment,
     }
 }
 

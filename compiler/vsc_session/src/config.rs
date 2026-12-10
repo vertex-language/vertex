@@ -42,6 +42,27 @@ impl TargetInfo {
 
     /// Supported targets by Rust triple.
     pub fn from_triple(triple: &str) -> Option<TargetInfo> {
+        if triple.starts_with("air64") {
+            let os = if triple.contains("ios") {
+                "ios"
+            } else if triple.contains("visionos") || triple.contains("xros") {
+                "visionos"
+            } else if triple.contains("macos") || triple == "air64" {
+                "macos"
+            } else {
+                return None;
+            };
+            return Some(TargetInfo {
+                triple: triple.to_string(),
+                arch: "air64",
+                os,
+                family: "gpu",
+                env: "",
+                vendor: "apple",
+                pointer_width: 64,
+                endian: "little",
+            });
+        }
         let (arch, os) = match triple {
             "aarch64-apple-darwin" => ("aarch64", "macos"),
             "x86_64-apple-darwin" => ("x86_64", "macos"),

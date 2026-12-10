@@ -9,6 +9,12 @@ use vsc_span::def_id::DefId;
 /// Maps a Vertex [`vsc_target::spec::Target`] to an [`obsidian::ir::Target`]
 /// across the 3 host OSes (`Linux`, `macOS`, `Windows`) and 2 architectures (`x86_64`, `arm64`).
 pub fn obsidian_target_for_spec(spec: &vsc_target::spec::Target) -> ir::Target {
+    if spec.arch == vsc_target::spec::Arch::Air64 || spec.triple.starts_with("air64") {
+        if let Some(t) = ir::parse_air_triple(&spec.triple) {
+            return t;
+        }
+        return ir::Target::air64_macos(14, 0);
+    }
     let is_arm64 = spec.arch == vsc_target::spec::Arch::AArch64
         || spec.target_triple.starts_with("aarch64")
         || spec.target_triple.starts_with("arm64");

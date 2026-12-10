@@ -176,9 +176,9 @@ impl<'tcx> CodegenCx<'tcx> {
         match ty.as_ir_type() {
             ir::Type::I1 => 1,
             ir::Type::I8 => 8,
-            ir::Type::I16 => 16,
-            ir::Type::I32 | ir::Type::F32 => 32,
-            ir::Type::I64 | ir::Type::F64 | ir::Type::Ptr => 64,
+            ir::Type::I16 | ir::Type::F16 | ir::Type::Bf16 => 16,
+            ir::Type::I32 | ir::Type::F32 | ir::Type::V32 => 32,
+            ir::Type::I64 | ir::Type::F64 | ir::Type::Ptr | ir::Type::V64 | ir::Type::Handle => 64,
             ir::Type::I128 | ir::Type::V128 => 128,
             ir::Type::Void => 0,
         }

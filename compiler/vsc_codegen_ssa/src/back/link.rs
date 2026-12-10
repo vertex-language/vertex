@@ -10,7 +10,7 @@ use vsc_session::config::{
     CrateType, NativeLibKind, OutputFilenames, OutputType, SearchPathKind, Strip,
 };
 use vsc_target::spec::apple::{OsVersion, deployment_target_env_var};
-use vsc_target::spec::{Arch, Cc, LinkerFlavor};
+use vsc_target::spec::{Arch, BinaryFormat, Cc, LinkerFlavor};
 
 use crate::back::archive::create_static_library;
 use crate::{CompiledModules, CrateInfo};
@@ -47,6 +47,19 @@ pub fn link_binary(
                     "failed to create output directory `{}`: {e}",
                     parent.display()
                 ));
+            }
+            if sess.target.binary_format == BinaryFormat::MetalLib {
+                if let Some(first) = objects.first() {
+                    if *first != out_path {
+                        if let Err(e) = fs::copy(first, &out_path) {
+                            sess.dcx().fatal(format!(
+                                "failed to write metallib `{}`: {e}",
+                                out_path.display()
+                            ));
+                        }
+                    }
+                }
+                continue;
             }
             match crate_type {
                 CrateType::Staticlib | CrateType::Rlib => {

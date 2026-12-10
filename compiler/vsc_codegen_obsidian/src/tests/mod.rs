@@ -57,6 +57,15 @@ fn compile_and_run_binary_with_opt(
     std::fs::write(&src_path, src).unwrap();
 
     let buf = SharedBuffer::new();
+    struct DumpOnDrop(SharedBuffer);
+    impl Drop for DumpOnDrop {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                eprintln!("=== VSC DIAGNOSTICS ===\n{}", self.0.contents());
+            }
+        }
+    }
+    let _dump = DumpOnDrop(buf.clone());
     let psess = ParseSess::with_buffer(buf.clone());
 
     let mut opts = Options::default();
@@ -3431,4 +3440,210 @@ func main() {
     let (code, stdout, stderr, _) = compile_and_run_binary(src, "trait_associated_consts_through_generic_params");
     assert_eq!(code, 0, "stderr:\n{stderr}");
     assert_eq!(stdout, "small=32 large=64\n64 128\n65\n");
+}
+
+#[test]
+fn compiles_and_runs_air64_gpu_kernel_on_metal() {
+    let src = r#"package gpu_demo
+
+@intrinsic("gpu_thread_id_x")
+func gpu_thread_id_x() -> uint32 { 0 }
+
+@kernel
+func saxpy_div(a: *const float32, b: *const float32, out: *mut float32, scale: float32, denom: int32, n: uint32) {
+    let i = gpu_thread_id_x()
+    if i >= n {
+        return
+    }
+    let idx = i as uint
+    let q = (i as int32) / denom
+    unsafe {
+        let av = a.add(idx).read()
+        let bv = b.add(idx).read()
+        out.add(idx).write(av * scale + bv + (q as float32))
+    }
+}
+"#;
+    let name = "air64_gpu_kernel";
+    let dir = std::env::temp_dir().join(format!("vsc_obsidian_gpu_{}_{}", name, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src_path = dir.join(format!("{name}.vs"));
+    let lib_path = dir.join(format!("{name}.metallib"));
+    let ir_path = dir.join(format!("{name}.obs"));
+    let air_path = dir.join(format!("{name}.ll"));
+    std::fs::write(&src_path, src).unwrap();
+
+    let buf = SharedBuffer::new();
+    struct DumpOnDrop(SharedBuffer);
+    impl Drop for DumpOnDrop {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                eprintln!("=== VSC DIAGNOSTICS ===\n{}", self.0.contents());
+            }
+        }
+    }
+    let _dump = DumpOnDrop(buf.clone());
+    let psess = ParseSess::with_buffer(buf.clone());
+    let mut opts = Options::default();
+    opts.crate_name = Some(name.to_string());
+    opts.target_triple = Some("air64-apple-macos14".to_string());
+    opts.crate_types = vec![vsc_session::config::CrateType::Cdylib];
+    opts.cg.opt_level = OptLevel::Default;
+    opts.output_types = OutputTypes(BTreeMap::from([
+        (OutputType::Exe, None),
+        (OutputType::ObsIr, Some(OutFileName::Real(ir_path.clone()))),
+        (OutputType::Assembly, Some(OutFileName::Real(air_path.clone()))),
+    ]));
+
+    let sess = Session::new(opts, psess).expect("initialize air64 Session");
+    let cfg = default_configuration(&sess.target_info, true, false);
+    let ecfg = ExpansionConfig {
+        crate_name: Some(name),
+        cfg: &cfg,
+    };
+    let lib_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap()
+        .join("library");
+    let core_lib = lib_dir.join("core/src/core.vs");
+    let krate = expand_crate_with_externs(
+        &sess.psess,
+        &src_path,
+        &ecfg,
+        &[],
+        &[("core", &core_lib)],
+    )
+    .expect("expand gpu crate");
+    let outputs = resolve_crate(&sess.psess, &krate);
+    let hir = lower_to_hir(&sess.psess, &krate, &outputs);
+    assert!(
+        sess.dcx().has_errors().is_none(),
+        "frontend errors:\n{}",
+        buf.contents()
+    );
+    let defs = IndexVec::from_raw(
+        outputs
+            .defs
+            .iter()
+            .map(|d| DefInfo {
+                kind: d.kind,
+                parent: d.parent,
+                name: d.name.unwrap_or(kw::Empty),
+                span: d.span,
+            })
+            .collect(),
+    );
+    let arena = Arena::default();
+    let gcx = OnceCell::new();
+    let tcx = TyCtxt::create_with_options(
+        &arena,
+        &gcx,
+        CtxtInputs {
+            sess: &sess.psess,
+            target: &sess.target_info,
+            hir: &hir,
+            defs,
+            crate_name: outputs.crate_name,
+            providers: make_providers(),
+        },
+        sess.opts.clone(),
+    );
+    vsc_hir_analysis::check_crate(tcx);
+    assert!(tcx.dcx().has_errors().is_none(), "typeck errors:\n{}", buf.contents());
+    vsc_borrowck::check_crate(tcx);
+    assert!(tcx.dcx().has_errors().is_none(), "borrowck errors:\n{}", buf.contents());
+
+    let backend = ObsidianCodegenBackend::new();
+    let ongoing = backend.codegen_crate(tcx);
+    let crate_info = CrateInfo::new(tcx);
+    let out_files = OutputFilenames {
+        out_directory: dir.clone(),
+        filestem: name.to_string(),
+        single_output_file: Some(OutFileName::Real(lib_path.clone())),
+        temps_directory: Some(dir.clone()),
+        outputs: sess.opts.output_types.clone(),
+        extra: String::new(),
+    };
+    let compiled = backend.join_codegen(ongoing, &sess, &out_files, &crate_info);
+    backend.link(&sess, compiled, crate_info, &out_files);
+
+    let ir = std::fs::read_to_string(&ir_path).expect("obs IR emitted");
+    assert!(ir.contains("kernel fn @saxpy_div"), "expected kernel in IR:\n{ir}");
+    let air_ll = std::fs::read_to_string(&air_path).expect("AIR .ll emitted");
+    assert!(air_ll.contains("!air.kernel"), "expected !air.kernel in AIR:\n{air_ll}");
+    let metallib_bytes = std::fs::read(&lib_path).expect("metallib emitted");
+    let parsed_lib = obsidian::metallib::read(&metallib_bytes).expect("valid metallib");
+    assert_eq!(parsed_lib.functions.len(), 1);
+    assert_eq!(parsed_lib.functions[0].name, "saxpy_div");
+
+    // Execute the Vertex-compiled .metallib on the real Metal GPU!
+    let swift_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(3)
+        .unwrap()
+        .join("obsidian/crates/codegen/air/tests_data/run_metal.swift");
+    if swift_src.exists() && Command::new("swiftc").arg("--version").output().is_ok() {
+        let runner = dir.join("run_metal");
+        let build = Command::new("swiftc")
+            .args([swift_src.to_str().unwrap(), "-o", runner.to_str().unwrap()])
+            .output()
+            .expect("compile swift metal runner");
+        assert!(build.status.success(), "swiftc failed: {}", String::from_utf8_lossy(&build.stderr));
+
+        // 1) Normal run with denom=2: out[i] = a[i]*2 + b[i] + (i / 2) for i < 6
+        let run1 = Command::new(&runner)
+            .args([
+                lib_path.to_str().unwrap(),
+                "saxpy_div",
+                "8",
+                "8",
+                "buf:f32:1,2,3,4,5,6,7,8",
+                "buf:f32:10,20,30,40,50,60,70,80",
+                "zero:f32:8",
+                "val:f32:2.0",
+                "val:i32:2",
+                "val:i32:6",
+            ])
+            .output()
+            .expect("run metal kernel");
+        let stderr1 = String::from_utf8_lossy(&run1.stderr);
+        if !stderr1.contains("no Metal device") {
+            assert!(run1.status.success(), "GPU run failed: {stderr1}\nAIR:\n{air_ll}");
+            let out1 = String::from_utf8_lossy(&run1.stdout);
+            let line2 = out1.lines().find(|l| l.starts_with("arg2: ")).expect("arg2 output");
+            let vals: Vec<f32> = line2
+                .strip_prefix("arg2: ")
+                .unwrap()
+                .split(',')
+                .map(|s| s.parse::<f32>().unwrap())
+                .collect();
+            // i=0..5: [1*2+10+0=12, 2*2+20+0=24, 3*2+30+1=37, 4*2+40+1=49, 5*2+50+2=62, 6*2+60+2=74], i=6,7 untouched (0)
+            assert_eq!(vals, vec![12.0, 24.0, 37.0, 49.0, 62.0, 74.0, 0.0, 0.0]);
+
+            // 2) Safe GPU div-by-zero test (denom=0): kernel exits safely (via assert trap -> ret) or produces 0, no GPU fault!
+            let run2 = Command::new(&runner)
+                .args([
+                    lib_path.to_str().unwrap(),
+                    "saxpy_div",
+                    "4",
+                    "4",
+                    "buf:f32:1,2,3,4",
+                    "buf:f32:10,20,30,40",
+                    "zero:f32:4",
+                    "val:f32:2.0",
+                    "val:i32:0",
+                    "val:i32:4",
+                ])
+                .output()
+                .expect("run metal kernel with denom=0");
+            assert!(
+                run2.status.success(),
+                "GPU div-by-zero run failed: {}",
+                String::from_utf8_lossy(&run2.stderr)
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -42,9 +42,9 @@ impl ObsType {
         match self {
             Self::Prim(ir::Type::Void) => 0,
             Self::Prim(ir::Type::I1 | ir::Type::I8) => 1,
-            Self::Prim(ir::Type::I16) => 2,
-            Self::Prim(ir::Type::I32 | ir::Type::F32) => 4,
-            Self::Prim(ir::Type::I64 | ir::Type::F64 | ir::Type::Ptr) => 8,
+            Self::Prim(ir::Type::I16 | ir::Type::F16 | ir::Type::Bf16) => 2,
+            Self::Prim(ir::Type::I32 | ir::Type::F32 | ir::Type::V32) => 4,
+            Self::Prim(ir::Type::I64 | ir::Type::F64 | ir::Type::Ptr | ir::Type::V64 | ir::Type::Handle) => 8,
             Self::Prim(ir::Type::I128 | ir::Type::V128) => 16,
             Self::Pair(a, b) => Self::Prim(a).byte_size() + Self::Prim(b).byte_size(),
             Self::Array { elem, count } => Self::Prim(elem).byte_size() * count,

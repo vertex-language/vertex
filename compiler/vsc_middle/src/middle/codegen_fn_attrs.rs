@@ -62,6 +62,9 @@ impl CodegenFnAttrFlags {
     pub const TRACK_CALLER: Self = Self(1 << 11);
     pub const NO_BUILTINS: Self = Self(1 << 12);
     pub const FOREIGN_ITEM: Self = Self(1 << 13);
+    pub const GPU_KERNEL: Self = Self(1 << 14);
+    pub const GPU_VERTEX: Self = Self(1 << 15);
+    pub const GPU_FRAGMENT: Self = Self(1 << 16);
 
     #[inline]
     pub const fn empty() -> Self {

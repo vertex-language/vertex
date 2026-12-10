@@ -127,10 +127,23 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 BinOp::Sub => self.sub(l, r),
                 BinOp::Mul => self.mul(l, r),
                 BinOp::Div => {
+                    let is_gpu = self.cx.target.arch.is_gpu();
                     let v = self.with_func(|func| {
                         let lv = materialize_scalar(func, l.as_scalar());
                         let rv = materialize_scalar(func, r.as_scalar());
-                        if signed {
+                        if is_gpu {
+                            // Safe GPU trap semantics: guard div-by-zero so hardware never faults/UBs.
+                            let zero = func.iconst(ty, 0);
+                            let one = func.iconst(ty, 1);
+                            let is_zero = func.icmp(ty, ir::IntCC::Eq, rv, zero);
+                            let safe_r = func.select(ty, is_zero, one, rv);
+                            let q = if signed {
+                                func.div_s(ty, lv, safe_r)
+                            } else {
+                                func.div_u(ty, lv, safe_r)
+                            };
+                            func.select(ty, is_zero, zero, q)
+                        } else if signed {
                             func.div_s(ty, lv, rv)
                         } else {
                             func.div_u(ty, lv, rv)
@@ -139,10 +152,22 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                     ObsVal::ssa(v, ty)
                 }
                 BinOp::Rem => {
+                    let is_gpu = self.cx.target.arch.is_gpu();
                     let v = self.with_func(|func| {
                         let lv = materialize_scalar(func, l.as_scalar());
                         let rv = materialize_scalar(func, r.as_scalar());
-                        if signed {
+                        if is_gpu {
+                            let zero = func.iconst(ty, 0);
+                            let one = func.iconst(ty, 1);
+                            let is_zero = func.icmp(ty, ir::IntCC::Eq, rv, zero);
+                            let safe_r = func.select(ty, is_zero, one, rv);
+                            let rem = if signed {
+                                func.rem_s(ty, lv, safe_r)
+                            } else {
+                                func.rem_u(ty, lv, safe_r)
+                            };
+                            func.select(ty, is_zero, zero, rem)
+                        } else if signed {
                             func.rem_s(ty, lv, rv)
                         } else {
                             func.rem_u(ty, lv, rv)

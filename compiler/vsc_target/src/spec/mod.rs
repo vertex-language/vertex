@@ -24,6 +24,7 @@ pub enum Arch {
     LoongArch64,
     Wasm32,
     Wasm64,
+    Air64,
     Other(String),
 }
 
@@ -41,6 +42,7 @@ impl Arch {
             Arch::LoongArch64 => "loongarch64",
             Arch::Wasm32 => "wasm32",
             Arch::Wasm64 => "wasm64",
+            Arch::Air64 => "air64",
             Arch::Other(s) => s,
         }
     }
@@ -56,6 +58,7 @@ impl fmt::Display for Arch {
 pub enum Os {
     MacOs,
     IOs,
+    VisionOs,
     Linux,
     Android,
     Windows,
@@ -68,6 +71,7 @@ impl Os {
         match self {
             Os::MacOs => "macos",
             Os::IOs => "ios",
+            Os::VisionOs => "visionos",
             Os::Linux => "linux",
             Os::Android => "android",
             Os::Windows => "windows",
@@ -106,6 +110,7 @@ pub enum BinaryFormat {
     MachO,
     Coff,
     Wasm,
+    MetalLib,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -366,6 +371,7 @@ impl Target {
             "aarch64-linux-android" => Ok(aarch64_linux_android()),
             "x86_64-pc-windows-msvc" => Ok(x86_64_pc_windows_msvc()),
             "aarch64-pc-windows-msvc" => Ok(aarch64_pc_windows_msvc()),
+            t if t.starts_with("air64") => air64_apple(t),
             other => Err(format!("unsupported target triple `{other}`")),
         }
     }
@@ -615,4 +621,44 @@ fn aarch64_pc_windows_msvc() -> Target {
         arch: Arch::AArch64,
         options: opts,
     }
+}
+
+fn air64_apple(triple: &str) -> Result<Target, String> {
+    let os = if triple.contains("ios") {
+        Os::IOs
+    } else if triple.contains("visionos") || triple.contains("xros") {
+        Os::VisionOs
+    } else if triple.contains("macos") || triple == "air64" {
+        Os::MacOs
+    } else {
+        return Err(format!("unsupported air64 target triple `{triple}`"));
+    };
+    let opts = TargetOptions {
+        os,
+        env: Env::Unspecified,
+        vendor: "apple".to_string(),
+        families: vec!["gpu"],
+        linker_flavor: LinkerFlavor::Darwin(Cc::No, Lld::No),
+        binary_format: BinaryFormat::MetalLib,
+        dynamic_linking: false,
+        is_like_darwin: true,
+        dll_prefix: "",
+        dll_suffix: ".metallib",
+        exe_suffix: ".metallib",
+        staticlib_prefix: "",
+        staticlib_suffix: ".metallib",
+        has_thread_local: false,
+        max_atomic_width: Some(64),
+        panic_strategy: PanicStrategy::ImmediateAbort,
+        ..TargetOptions::default()
+    };
+    Ok(Target {
+        triple: triple.to_string(),
+        target_triple: triple.to_string(),
+        pointer_width: 64,
+        data_layout: "e-p:64:64:64-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-n8:16:32"
+            .to_string(),
+        arch: Arch::Air64,
+        options: opts,
+    })
 }

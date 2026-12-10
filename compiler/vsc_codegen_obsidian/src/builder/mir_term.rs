@@ -10,8 +10,14 @@ use super::Builder;
 use crate::value::{ObsBlock, ObsVal};
 
 impl<'a, 'tcx> Builder<'a, 'tcx> {
-    /// Calls the runtime panic helper.
+    /// Calls the runtime panic helper (or emits a GPU trap on GPU targets).
     pub fn call_panic_abort(&self, msg: &str) {
+        if self.cx.target.arch.is_gpu() {
+            self.with_func(|func| {
+                func.trap(ir::TrapReason::Abort);
+            });
+            return;
+        }
         let panic_fn = self.cx.panic_abort_fn();
         let ptr = self.cx.type_ptr();
         let fn_ty = self
@@ -161,6 +167,18 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 let fail_bb = Self::append_block(self.cx, self.llfn(), "assert_fail");
                 self.cond_br(ok, block_bbs[target.as_usize()], fail_bb);
                 self.position_at_end(fail_bb);
+                if self.cx.target.arch.is_gpu() {
+                    let reason = match &**msg {
+                        vsc_middle::mir::AssertKind::BoundsCheck { .. } => ir::TrapReason::BoundsCheck,
+                        vsc_middle::mir::AssertKind::Overflow(..) => ir::TrapReason::IntOverflow,
+                        vsc_middle::mir::AssertKind::DivisionByZero(..)
+                        | vsc_middle::mir::AssertKind::RemainderByZero(..) => ir::TrapReason::DivByZero,
+                    };
+                    self.with_func(|func| {
+                        func.trap(reason);
+                    });
+                    return;
+                }
                 let text = match &**msg {
                     vsc_middle::mir::AssertKind::BoundsCheck { .. } => "index out of bounds",
                     // Rust's messages (`AssertKind::description`).

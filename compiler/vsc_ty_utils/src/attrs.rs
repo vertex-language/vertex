@@ -256,5 +256,23 @@ fn parse_codegen_attr(
         }
     } else if name == sym::threadLocal || name == sym::thread_local {
         out.flags.insert(CodegenFnAttrFlags::THREAD_LOCAL);
+    } else if name == sym::kernel {
+        out.flags.insert(CodegenFnAttrFlags::GPU_KERNEL);
+        out.flags.insert(CodegenFnAttrFlags::NO_MANGLE);
+        if out.symbol_name.is_none() {
+            out.symbol_name = Some(tcx.item_name(def_id));
+        }
+    } else if name == sym::vertex {
+        out.flags.insert(CodegenFnAttrFlags::GPU_VERTEX);
+        out.flags.insert(CodegenFnAttrFlags::NO_MANGLE);
+        if out.symbol_name.is_none() {
+            out.symbol_name = Some(tcx.item_name(def_id));
+        }
+    } else if name == sym::fragment {
+        out.flags.insert(CodegenFnAttrFlags::GPU_FRAGMENT);
+        out.flags.insert(CodegenFnAttrFlags::NO_MANGLE);
+        if out.symbol_name.is_none() {
+            out.symbol_name = Some(tcx.item_name(def_id));
+        }
     }
 }

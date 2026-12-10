@@ -84,7 +84,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         });
     }
 
-    fn with_func<R>(&self, f: impl FnOnce(&mut ir::Function) -> R) -> R {
+    pub(crate) fn with_func<R>(&self, f: impl FnOnce(&mut ir::Function) -> R) -> R {
         let bb = self.cur_block.get();
         self.cx.with_func_mut(self.func_sym, |func| {
             func.current_block = bb;

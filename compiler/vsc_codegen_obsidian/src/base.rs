@@ -38,7 +38,7 @@ pub fn compile_codegen_unit<'tcx>(
         }
     }
 
-    if cgu.is_primary() {
+    if cgu.is_primary() && !cx.target.arch.is_gpu() {
         maybe_codegen_entry_wrapper(&cx);
     }
 

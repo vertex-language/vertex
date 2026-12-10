@@ -41,7 +41,17 @@ pub fn codegen_and_write_module(
     let emit_obj = needs_link || outputs.outputs.contains_key(OutputType::Object);
 
     let obs_opt_level = map_opt_level(sess.opts.cg.opt_level);
-    if obs_opt_level != obsidian::opt::OptLevel::None {
+    let is_gpu = module.module_backend.module.target.arch.is_gpu();
+    if is_gpu {
+        // Always promote stack-allocated local parameter slots into SSA so GPU pointer
+        // address spaces stay clean even at -O0.
+        let lvl = if obs_opt_level == obsidian::opt::OptLevel::None {
+            obsidian::opt::OptLevel::Basic
+        } else {
+            obs_opt_level
+        };
+        obsidian::opt::optimize_module(&mut module.module_backend.module, lvl);
+    } else if obs_opt_level != obsidian::opt::OptLevel::None {
         let crate_types = sess.opts.effective_crate_types();
         let is_exe_only = crate_types.len() == 1 && crate_types[0] == CrateType::Executable;
         if is_exe_only || sess.opts.cg.lto {
@@ -86,7 +96,18 @@ pub fn codegen_and_write_module(
 
     if emit_asm {
         let asm_path = outputs.temp_path(OutputType::Assembly, Some(&module.name));
-        write_obs_ir(sess, obs_mod, &asm_path);
+        if obs_mod.target.arch == obsidian::ir::Arch::Air64 {
+            let text = obsidian::codegen_air::emit_text(obs_mod, &Default::default())
+                .unwrap_or_else(|e| sess.dcx().fatal(format!("AIR lowering failed: {e}")));
+            if let Some(parent) = asm_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Err(err) = fs::write(&asm_path, text) {
+                sess.dcx().fatal(format!("failed to write AIR text `{}`: {err}", asm_path.display()));
+            }
+        } else {
+            write_obs_ir(sess, obs_mod, &asm_path);
+        }
         if let Some(Some(OutFileName::Real(explicit))) =
             outputs.outputs.0.get(&OutputType::Assembly)
             && *explicit != asm_path
@@ -126,7 +147,12 @@ fn write_native_object(sess: &Session, module: &obsidian::ir::Module, path: &Pat
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let bytes = obsidian::compile_module_to_object(module);
+    let bytes = if module.target.arch == obsidian::ir::Arch::Air64 {
+        obsidian::codegen_air::compile_metallib(module, &Default::default())
+            .unwrap_or_else(|e| sess.dcx().fatal(format!("AIR metallib compilation failed: {e}")))
+    } else {
+        obsidian::compile_module_to_object(module)
+    };
     if let Err(err) = fs::write(path, bytes) {
         sess.dcx().fatal(format!(
             "failed to write native object file `{}`: {err}",
