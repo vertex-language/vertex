@@ -14,12 +14,12 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 vertex=${VERTEX:-$root/target/debug/vertex}
 
-# source_of CHECKOUT URL: `path = "CHECKOUT"` when it's set, else `git = "URL"`.
+# source_of CHECKOUT URL: `path CHECKOUT` when it's set, else `git URL`.
 source_of() {
     if [ -n "$1" ]; then
-        printf 'path = "%s"' "$(cd "$1" && pwd)"
+        printf 'path %s' "$(cd "$1" && pwd)"
     else
-        printf 'git = "%s"' "$2"
+        printf 'git %s' "$2"
     fi
 }
 http=$(source_of "${HTTP:-}" https://github.com/vertex-language/http)
@@ -28,12 +28,12 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # module NAME [DEPENDENCY SOURCE]: a module folder with a vs.mod, SOURCE
-# being `git = "URL"` or `path = "DIR"`.
+# being `git URL` or `path DIR`.
 module() {
-    mkdir -p "$work/$1/src"
-    printf '[module]\nname = "%s"\nversion = "0.1.0"\n' "$1" > "$work/$1/vs.mod"
+    mkdir -p "$work/$1"
+    printf 'module %s\nversion 0.1.0\n' "$1" > "$work/$1/vs.mod"
     if [ $# -eq 3 ]; then
-        printf '\n[dependencies]\n%s = { %s }\n' "$2" "$3" >> "$work/$1/vs.mod"
+        printf '\nrequire %s %s\n' "$2" "$3" >> "$work/$1/vs.mod"
     fi
 }
 
@@ -53,26 +53,26 @@ done
 
 step package-*
 module geo
-cp "$here/package-main.vs" "$work/geo/src/main.vs"
-mkdir -p "$work/geo/src/geometry"
-cp "$here/package-geometry.vs" "$work/geo/src/geometry/geometry.vs"
+cp "$here/package-main.vs" "$work/geo/main.vs"
+mkdir -p "$work/geo/geometry"
+cp "$here/package-geometry.vs" "$work/geo/geometry/geometry.vs"
 (cd "$work/geo" && "$vertex" run > out.txt) || { echo FAILED; exit 1; }
 echo ok
 
 step tests
 module math
-cp "$here/tests.vs" "$work/math/src/math.vs"
+cp "$here/tests.vs" "$work/math/math.vs"
 (cd "$work/math" && "$vertex" test > out.txt) || { echo FAILED; exit 1; }
 echo ok
 
 step crypto
 module cryptodemo crypto "$crypto"
-cp "$here/crypto.vs" "$work/cryptodemo/src/main.vs"
+cp "$here/crypto.vs" "$work/cryptodemo/main.vs"
 (cd "$work/cryptodemo" && "$vertex" run > out.txt) || { echo FAILED; exit 1; }
 echo ok
 
 step http
 module hellohttp http "$http"
-cp "$here/http.vs" "$work/hellohttp/src/main.vs"
+cp "$here/http.vs" "$work/hellohttp/main.vs"
 (cd "$work/hellohttp" && "$vertex" build > out.txt) || { echo FAILED; exit 1; }
 echo ok

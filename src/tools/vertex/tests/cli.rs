@@ -71,7 +71,9 @@ fn new_run_build_test_clean_and_standalone_file() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let app = root.join("hello");
     assert!(app.join("vs.mod").is_file());
-    assert!(app.join("src/main.vs").is_file());
+    assert!(app.join("main.vs").is_file());
+    assert!(!app.join("src").exists());
+    assert!(fs::read_to_string(app.join("vs.mod")).unwrap().starts_with("module hello\n"));
 
     let out = run_vertex(&app, &home, &["run"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
@@ -89,7 +91,7 @@ fn new_run_build_test_clean_and_standalone_file() {
     let out = run_vertex(&root, &home, &["new", "mathlib", "--lib"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let lib = root.join("mathlib");
-    assert!(lib.join("src/mathlib.vs").is_file());
+    assert!(lib.join("mathlib.vs").is_file());
 
     let out = run_vertex(&lib, &home, &["test"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
@@ -122,14 +124,12 @@ fn transitive_scoped_path_deps_async_tests_and_remove() {
     let root = temp_dir("transitive");
     let home = root.join("home");
 
-    // `@acme/core` library. No file name is special: its one file is `prefix.vs`.
+    // `@acme/core` library, with its code still in `src/`, the older layout,
+    // which vertex builds with a warning. No file name is special: its one
+    // file is `prefix.vs`.
     let core_dir = root.join("core");
     fs::create_dir_all(core_dir.join("src")).unwrap();
-    fs::write(
-        core_dir.join("vs.mod"),
-        "[package]\nname = \"@acme/core\"\nversion = \"0.1.0\"\n",
-    )
-    .unwrap();
+    fs::write(core_dir.join("vs.mod"), "module @acme/core\nversion 0.1.0\n").unwrap();
     fs::write(
         core_dir.join("src/prefix.vs"),
         "package core\npublic func prefix() -> &static string { \"core\" }\n",
@@ -139,20 +139,20 @@ fn transitive_scoped_path_deps_async_tests_and_remove() {
     // `@acme/web` depends on `@acme/core`, has a child package `router`,
     // imports itself by its scoped name, and has sync + async + integration tests.
     let web_dir = root.join("web");
-    fs::create_dir_all(web_dir.join("src/router")).unwrap();
+    fs::create_dir_all(web_dir.join("router")).unwrap();
     fs::create_dir_all(web_dir.join("tests")).unwrap();
     fs::write(
         web_dir.join("vs.mod"),
-        "[package]\nname = \"@acme/web\"\nversion = \"0.2.0\"\n\n[dependencies]\n\"@acme/core\" = { path = \"../core\" }\n",
+        "module @acme/web\nversion 0.2.0\n\nrequire @acme/core path ../core\n",
     )
     .unwrap();
     fs::write(
-        web_dir.join("src/router/router.vs"),
+        web_dir.join("router/router.vs"),
         "package router\npublic func route() -> &static string { \"/home\" }\n\n@test\nfunc routerUnit() { assertEq(route(), \"/home\") }\n",
     )
     .unwrap();
     fs::write(
-        web_dir.join("src/web.vs"),
+        web_dir.join("web.vs"),
         "package web\n\
          import { prefix } from \"@acme/core\"\n\
          import { route } from \"@acme/web/router\"\n\
@@ -207,10 +207,11 @@ fn transitive_scoped_path_deps_async_tests_and_remove() {
 
     let out = run_vertex(&app_dir, &home, &["add", "@acme/web", "--path", "../web"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
-    assert!(app_dir.join("vs.sum").is_file());
+    // Path dependencies aren't locked: nothing to write to `vs.sum`.
+    assert!(!app_dir.join("vs.sum").exists());
 
     fs::write(
-        app_dir.join("src/main.vs"),
+        app_dir.join("main.vs"),
         "package main\nimport { describe } from \"@acme/web\"\nfunc main() { println(\"{}\", describe()) }\n",
     )
     .unwrap();
@@ -233,15 +234,11 @@ fn git_dependency_tag_lock_checksum_and_update() {
 
     // Create a local git repo `greeter` with two commits and a tag.
     let repo = root.join("greeter-repo");
-    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::create_dir_all(&repo).unwrap();
     run_git(&repo, &["init", "-b", "main"]);
+    fs::write(repo.join("vs.mod"), "module greeter\nversion 0.1.0\n").unwrap();
     fs::write(
-        repo.join("vs.mod"),
-        "[module]\nname = \"greeter\"\nversion = \"0.1.0\"\n",
-    )
-    .unwrap();
-    fs::write(
-        repo.join("src/greeter.vs"),
+        repo.join("greeter.vs"),
         "package greeter\npublic func greeting() -> &static string { \"hello v1\" }\n",
     )
     .unwrap();
@@ -250,7 +247,7 @@ fn git_dependency_tag_lock_checksum_and_update() {
     run_git(&repo, &["tag", "v0.1.0"]);
 
     fs::write(
-        repo.join("src/greeter.vs"),
+        repo.join("greeter.vs"),
         "package greeter\npublic func greeting() -> &static string { \"hello v2\" }\n",
     )
     .unwrap();
@@ -272,7 +269,7 @@ fn git_dependency_tag_lock_checksum_and_update() {
     );
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     fs::write(
-        app.join("src/main.vs"),
+        app.join("main.vs"),
         "package main\nimport { greeting } from \"greeter\"\nfunc main() { println(\"{}\", greeting()) }\n",
     )
     .unwrap();
@@ -280,9 +277,12 @@ fn git_dependency_tag_lock_checksum_and_update() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "hello v1\n");
 
-    // 2. Corrupting checksum in vs.sum is rejected on build.
+    // 2. `vs.sum` locks the tag's commit on one line; corrupting its
+    // checksum is rejected on build.
     let sum_path = app.join("vs.sum");
     let orig_sum = fs::read_to_string(&sum_path).unwrap();
+    let entry = orig_sum.lines().find(|l| l.starts_with("greeter ")).unwrap_or_else(|| panic!("vs.sum:\n{orig_sum}"));
+    assert!(entry.contains(" git+file://") && entry.contains("?tag=v0.1.0#") && entry.contains(" sha256:"), "{entry}");
     let bad_sum = orig_sum.replace("sha256:", "sha256:deadbeef");
     fs::write(&sum_path, bad_sum).unwrap();
     let out = run_vertex(&app, &home, &["build"]);
@@ -307,7 +307,7 @@ fn git_dependency_tag_lock_checksum_and_update() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "hello v2\n");
 
     fs::write(
-        repo.join("src/greeter.vs"),
+        repo.join("greeter.vs"),
         "package greeter\npublic func greeting() -> &static string { \"hello v3\" }\n",
     )
     .unwrap();
@@ -325,6 +325,69 @@ fn git_dependency_tag_lock_checksum_and_update() {
     let out = run_vertex(&app, &home, &["run"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "hello v3\n");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn programs_inside_a_module_and_edits_that_keep_comments() {
+    let root = temp_dir("programs");
+    let home = root.join("home");
+
+    // `shapes` is a library with two programs under `examples/`, one of which
+    // has a child package of its own. One `vs.mod` covers all of it.
+    let m = root.join("shapes");
+    fs::create_dir_all(m.join("examples/area")).unwrap();
+    fs::create_dir_all(m.join("examples/twice/util")).unwrap();
+    let manifest = "// Shapes and their areas.\nmodule shapes // the library\nversion 0.1.0\n";
+    fs::write(m.join("vs.mod"), manifest).unwrap();
+    fs::write(m.join("shapes.vs"), "package shapes\npublic func area(w: int64, h: int64) -> int64 { w * h }\n").unwrap();
+    fs::write(
+        m.join("examples/area/main.vs"),
+        "package main\nimport { area } from \"shapes\"\nfunc main() { println(\"{}\", area(3, 4)) }\n",
+    )
+    .unwrap();
+    fs::write(
+        m.join("examples/twice/main.vs"),
+        "package main\nimport { area } from \"shapes\"\nimport { double } from \"./util\"\nfunc main() { println(\"{}\", double(area(1, 2))) }\n",
+    )
+    .unwrap();
+    fs::write(m.join("examples/twice/util/util.vs"), "package util\npublic func double(x: int64) -> int64 { x * 2 }\n").unwrap();
+
+    // `vertex build` builds the library and both programs.
+    let out = run_vertex(&m, &home, &["build"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(m.join("target/debug/area").is_file());
+    assert!(m.join("target/debug/twice").is_file());
+
+    // `vertex run DIR`, `vertex run` inside a program's folder, and `vertex run .`.
+    let out = run_vertex(&m, &home, &["run", "./examples/area"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "12\n");
+    let out = run_vertex(&m.join("examples/twice"), &home, &["run"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "4\n");
+    let out = run_vertex(&m.join("examples/twice/util"), &home, &["run", "."]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "4\n");
+
+    // At the top, with two programs, `vertex run` asks which.
+    let out = run_vertex(&m, &home, &["run"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("several programs") && stderr.contains("vertex run ./examples/area"), "stderr: {stderr}");
+
+    // `vertex add` and `vertex remove` touch only the `require` lines.
+    let other = root.join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("vs.mod"), "module other\n").unwrap();
+    fs::write(other.join("other.vs"), "package other\npublic func one() -> int64 { 1 }\n").unwrap();
+    let out = run_vertex(&m, &home, &["add", "other", "--path", "../other"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(fs::read_to_string(m.join("vs.mod")).unwrap(), format!("{manifest}\nrequire other path ../other\n"));
+    let out = run_vertex(&m, &home, &["remove", "other"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(fs::read_to_string(m.join("vs.mod")).unwrap(), format!("{manifest}\n"));
 
     let _ = fs::remove_dir_all(&root);
 }

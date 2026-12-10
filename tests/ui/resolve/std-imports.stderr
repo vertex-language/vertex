@@ -4,7 +4,7 @@ error[E0463]: can't find package `json`
 5 | import "json" //~ ERROR can't find package `json`
   |        ^^^^^^ not in the standard library or this module's dependencies
   |
-  = help: add `json` to `[dependencies]` in `vs.mod`, or pass `--extern json=PATH`
+  = help: add it to `vs.mod` with `vertex add json --git URL` (or `--path DIR`), or pass `--extern json=PATH`
 
 error[E0432]: unresolved import `std/io`
  --> $DIR/std-imports.vs:6:8
@@ -28,7 +28,7 @@ error[E0463]: can't find package `@acme/web`
 8 | import "@acme/web" //~ ERROR can't find package `@acme/web`
   |        ^^^^^^^^^^^ not in the standard library or this module's dependencies
   |
-  = help: add `@acme/web` to `[dependencies]` in `vs.mod`, or pass `--extern @acme/web=PATH`
+  = help: add it to `vs.mod` with `vertex add @acme/web --git URL` (or `--path DIR`), or pass `--extern @acme/web=PATH`
 
 error[E0432]: unresolved import `./missing`
  --> $DIR/std-imports.vs:9:8

@@ -4,9 +4,9 @@ mod build;
 mod git;
 mod lockfile;
 mod manifest;
+mod modfile;
 mod resolve;
 mod sha256;
-mod toml;
 
 use std::process::ExitCode;
 
@@ -20,9 +20,11 @@ Usage: vertex <COMMAND> [OPTIONS]
 Commands:
     new NAME [--lib]                Create a new module in folder NAME
     init [--lib] [--name NAME]      Initialize a module in the current folder
-    build [--release]               Compile the current module and its dependencies
-    run [FILE.vs] [--release] [-- ARGS]
-                                    Build and run the module, or run a single .vs file
+    build [--release]               Compile the current module (library and programs)
+                                    and its dependencies
+    run [DIR | FILE.vs] [--release] [-- ARGS]
+                                    Build and run a program of the module (the one
+                                    in DIR or the current folder), or one .vs file
     test [FILTER...] [--release]    Build and run tests
     add NAME (--path DIR | --git URL [--rev R | --tag T | --branch B] [--dir SUBDIR])
                                     Add a dependency to vs.mod
@@ -123,6 +125,7 @@ fn dispatch(args: &[String]) -> Result<ExitCode, String> {
         "run" | "r" => {
             let mut release = false;
             let mut file: Option<String> = None;
+            let mut program_dir: Option<String> = None;
             let mut prog_args: Vec<String> = Vec::new();
             let mut after_sep = false;
             for a in rest {
@@ -137,11 +140,14 @@ fn dispatch(args: &[String]) -> Result<ExitCode, String> {
                 match a.as_str() {
                     "--release" | "-r" if file.is_none() => release = true,
                     "-h" | "--help" if file.is_none() => {
-                        println!("Usage: vertex run [FILE.vs] [--release] [-- ARGS]");
+                        println!("Usage: vertex run [DIR | FILE.vs] [--release] [-- ARGS]");
                         return Ok(ExitCode::SUCCESS);
                     }
-                    s if file.is_none() && s.ends_with(".vs") => {
+                    s if file.is_none() && program_dir.is_none() && prog_args.is_empty() && s.ends_with(".vs") => {
                         file = Some(s.to_string());
+                    }
+                    s if file.is_none() && program_dir.is_none() && prog_args.is_empty() && std::path::Path::new(s).is_dir() => {
+                        program_dir = Some(s.to_string());
                     }
                     s if file.is_none() && s.starts_with('-') => {
                         return Err(format!("unknown option `{s}` for `vertex run` (use `--` before program args)"));
@@ -149,7 +155,7 @@ fn dispatch(args: &[String]) -> Result<ExitCode, String> {
                     _ => prog_args.push(a.clone()),
                 }
             }
-            build::cmd_run(file.as_deref(), release, &prog_args)
+            build::cmd_run(file.as_deref(), program_dir.as_deref(), release, &prog_args)
         }
         "test" | "t" => {
             let mut release = false;

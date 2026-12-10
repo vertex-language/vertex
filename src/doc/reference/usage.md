@@ -99,13 +99,19 @@ dependency names.
 No file name is special, so there's no `lib.vs` (Rust's `lib.rs`). The `package`
 line decides what a module builds, as in Go: `package main` is a program, any other name a
 library. By convention the file that documents a package is named after it
-(`http/src/http.vs`, `std/src/io/io.vs`), and a program's `func main()` is in `main.vs`.
+(`http/http.vs`, `io/io.vs` in std), and a program's `func main()` is in `main.vs`.
+
+The folder holding `vs.mod` is the module's root package, and the folders under it are
+its other packages. A folder whose files say `package main` is a program of its own, with
+the folders under it; it imports the module's library by name. So a library can carry its
+examples in `examples/<name>/`, built by `vertex build` and run with
+`vertex run ./examples/<name>`.
 
 An import path says who owns the code it names:
 
 | Path | Names | Example |
 | --- | --- | --- |
-| A bare name | The Vertex project: a standard library package, or a package of an official module from `[dependencies]` | `"fs"`, `"sync/atomic"`, `"http"` |
+| A bare name | The Vertex project: a standard library package, or a package of an official module named by a `require` line | `"fs"`, `"sync/atomic"`, `"http"` |
 | `@scope/name` | A community module's package, under its owner's scope | `"@acme/web"`, `"@acme/web/router"` |
 | `./` or `../` | This module's own folders, relative to the importing package | `"./geometry"`, `"../shared"` |
 
@@ -116,6 +122,9 @@ collide with std. A module can also import its own packages by its own name.
 > Use `vertex new`, `vertex run`, `vertex build`, `vertex test`, and
 > `vertex add` (`--path` or `--git`) to work with modules (`vs.mod` and
 > `vs.sum`); `vertex run file.vs` runs a single file without a manifest.
+> `vs.mod` is written as Go's `go.mod` is: `module geo`, `version 0.1.0`, then
+> `require NAME git URL [tag|branch|rev|dir VALUE]` or `require NAME path DIR`
+> lines (or a `require ( … )` block), `link` for native libraries, and `//` comments.
 > `vsc` stays available for build systems (`--extern NAME=PATH`, `--test`,
 > `--module-type=lib`) and automatically loads `core`, `alloc` and `std`
 > (`"fs"`, `"io"`, `"bytes"`, `"net"`, `"task"`, `"thread"`, `"sync"`,
@@ -2283,7 +2292,7 @@ Notes:
 A Vertex module can be used from Rust as a crate. Names convert to Rust's conventions:
 
 ```vertex
-// Vertex: geo/src/geo.vs
+// Vertex: geo/geo.vs
 package geo
 
 @derive(Clone, Copy, Debug)

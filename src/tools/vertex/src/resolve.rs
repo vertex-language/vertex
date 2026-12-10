@@ -49,7 +49,7 @@ pub fn resolve(
 
     let mut resolved: BTreeMap<String, ResolvedDep> = BTreeMap::new();
     let mut stack: Vec<String> = Vec::new();
-    if let Some(pkg) = &root_manifest.package {
+    if let Some(pkg) = &root_manifest.module {
         stack.push(pkg.name.clone());
     }
 
@@ -77,18 +77,24 @@ pub fn resolve(
                 all_link_libs.push(lib.clone());
             }
         }
-        locked_pkgs.push(LockedPackage {
-            name: dep.name.clone(),
-            version: dep.version.clone(),
-            source: dep.source.clone(),
-            checksum: dep.checksum.clone(),
-        });
+        // A path dependency is whatever is on disk: there's nothing to lock,
+        // and its path is only meaningful on this machine.
+        if !dep.source.starts_with("path+") {
+            locked_pkgs.push(LockedPackage {
+                name: dep.name.clone(),
+                version: dep.version.clone(),
+                source: dep.source.clone(),
+                checksum: dep.checksum.clone(),
+            });
+        }
         deps.push(dep);
     }
 
     let lockfile = Lockfile { packages: locked_pkgs };
-    if !lockfile.packages.is_empty() || lock_path.is_file() {
+    if !lockfile.packages.is_empty() {
         lockfile.save(lock_path)?;
+    } else if lock_path.is_file() {
+        std::fs::remove_file(lock_path).map_err(|e| format!("could not remove `{}`: {e}", lock_path.display()))?;
     }
 
     Ok(ResolvedGraph { deps, all_link_libs })
@@ -128,7 +134,7 @@ fn resolve_deps(
 
         let mut dep = dep;
         if let Some(m) = &sub_manifest {
-            if let Some(pkg) = &m.package {
+            if let Some(pkg) = &m.module {
                 dep.version = pkg.version.clone();
             }
             dep.link_libs = m.link_libs.clone();

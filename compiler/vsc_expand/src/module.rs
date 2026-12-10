@@ -3,8 +3,13 @@
 //!
 //! Exception 1: a folder is a package, and every `.vs` file in it belongs to
 //! it. Its subfolders that hold Vertex files, at any depth, are its child
-//! packages, named after the folder. At the crate root, `bin/` is skipped:
-//! that is where cargo keeps other binary crates.
+//! packages, named after the folder.
+//!
+//! Some subfolders belong to something else, and are skipped: a folder with
+//! its own `vs.mod` (another module), a folder whose files say
+//! `package main` (a program of the module, which `vertex` builds on its
+//! own), `target/` and hidden folders, and at the root `tests/` (the
+//! module's test package) and `bin/`.
 
 use std::path::{Path, PathBuf};
 
@@ -38,13 +43,14 @@ pub fn load_crate(psess: &ParseSess, root: &Path, crate_name: Option<&str>) -> s
 }
 
 /// Loads an external source crate from one of its `.vs` files, or from its
-/// directory: the files in its `src/`, or without one the directory's own.
-/// No file name is special (exception 1), so any of them is the root.
+/// directory: the files next to its `vs.mod`, or without any, the files in
+/// the older `src/` layout. No file name is special (exception 1), so any of
+/// them is the root.
 pub fn load_extern_crate(psess: &ParseSess, name: &str, path: &Path) -> std::io::Result<Package> {
     let root = if path.is_dir() {
+        let files = vs_files(path)?;
         let src = path.join("src");
-        let files = if src.is_dir() { vs_files(&src)? } else { Vec::new() };
-        let files = if files.is_empty() { vs_files(path)? } else { files };
+        let files = if files.is_empty() && src.is_dir() { vs_files(&src)? } else { files };
         files.into_iter().next().ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::NotFound, format!("no `.vs` files in `{}`", path.display()))
         })?
@@ -77,13 +83,21 @@ fn load_children(psess: &ParseSess, dir: &Path, at_crate_root: bool) -> std::io:
     let mut children = Vec::new();
     for sub in subdirs(dir)? {
         let name = sub.file_name().unwrap().to_string_lossy().into_owned();
-        if name.starts_with('.') || name == "target" || (at_crate_root && name == "bin") || sub.join("vs.mod").is_file() {
+        if name.starts_with('.')
+            || name == "target"
+            || (at_crate_root && (name == "bin" || name == "tests"))
+            || sub.join("vs.mod").is_file()
+            || is_program(&sub)
+        {
             continue;
         }
         if !contains_vertex(&sub) {
             continue;
         }
-        if let Some(pkg) = load_package(psess, &sub, &name)? {
+        // A folder that only holds programs (`examples/`) isn't a package.
+        if let Some(pkg) = load_package(psess, &sub, &name)?
+            && !(pkg.files.is_empty() && pkg.children.is_empty())
+        {
             children.push(pkg);
         }
     }
@@ -185,6 +199,57 @@ fn contains_vertex(dir: &Path) -> bool {
             p.extension().is_some_and(|e| e == "vs")
         }
     })
+}
+
+/// Whether the folder is a program: one of its files says `package main`.
+fn is_program(dir: &Path) -> bool {
+    vs_files(dir).unwrap_or_default().iter().any(|p| {
+        std::fs::read_to_string(p).ok().as_deref().and_then(declared_package).is_some_and(|n| n == "main")
+    })
+}
+
+/// The name on a file's `package` line, read without parsing the file: it
+/// comes before any import or item, after comments and attributes. (The same
+/// scan as `vertex`'s, in `src/tools/vertex/src/manifest.rs`.)
+fn declared_package(src: &str) -> Option<&str> {
+    let mut depth = 0usize; // `/* */` comments nest
+    for line in src.lines() {
+        let mut rest = line.trim_start();
+        loop {
+            if depth > 0 {
+                match (rest.find("/*"), rest.find("*/")) {
+                    (Some(o), c) if c.is_none_or(|c| o < c) => {
+                        depth += 1;
+                        rest = &rest[o + 2..];
+                    }
+                    (_, Some(c)) => {
+                        depth -= 1;
+                        rest = rest[c + 2..].trim_start();
+                    }
+                    _ => {
+                        rest = "";
+                        break;
+                    }
+                }
+            } else if let Some(after) = rest.strip_prefix("/*") {
+                depth = 1;
+                rest = after;
+            } else {
+                break;
+            }
+        }
+        if rest.is_empty() || rest.starts_with("//") || rest.starts_with('@') {
+            continue;
+        }
+        let after = rest.strip_prefix("package")?;
+        if !after.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let name = after.trim_start();
+        let end = name.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(name.len());
+        return (end > 0).then(|| &name[..end]);
+    }
+    None
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {

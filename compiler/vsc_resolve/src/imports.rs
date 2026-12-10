@@ -484,7 +484,7 @@ fn report_missing_package(r: &mut Resolver<'_>, name: &str, import: &Import, loc
     if name == "net" && import.path.as_str() == "net/http" {
         err.help("`http` is its own package: `import \"http\"`");
     } else if !known_std {
-        err.help(format!("add `{name}` to `[dependencies]` in `vs.mod`, or pass `--extern {name}=PATH`"));
+        err.help(format!("add it to `vs.mod` with `vertex add {name} --git URL` (or `--path DIR`), or pass `--extern {name}=PATH`"));
     }
     if local_folder {
         err.help(format!("to import this package's own `{name}` folder, write `\"./{name}\"`"));

@@ -110,7 +110,7 @@ Then run it with `vertex`:
 vertex run hello.vs
 ```
 
-Or create a module with a `vs.mod` manifest:
+Or create a module, a folder with a `vs.mod` manifest:
 
 ```bash
 vertex new hello
@@ -267,10 +267,9 @@ adds as a dependency.
 ```
 geo/
 ├── vs.mod
-└── src/
-    ├── main.vs
-    └── geometry/
-        └── geometry.vs
+├── main.vs
+└── geometry/
+    └── geometry.vs
 ```
 
 <img src="docs/assets/snippets/package-geometry.png" alt="geometry/geometry.vs: package geometry, with a public Rect struct and a public area function" width="100%">
@@ -284,6 +283,12 @@ vertex run
 No file name is special: the `package` line decides what a folder builds.
 `package main` is a program, and any other name is a library.
 
+The folder holding `vs.mod` is the module's root package. A library module can
+carry programs too: any folder under it whose files say `package main`, such
+as `examples/hello/`, is a program of its own that imports the library by
+name. `vertex build` builds the library and every program, and
+`vertex run ./examples/hello` runs one.
+
 Names are private to their package unless you mark them `internal` (visible to
 the whole module) or `public` (visible to everyone).
 
@@ -293,15 +298,31 @@ scope, and `"./geometry"` or `"../shared"` is one of your own module's folders.
 
 ### Manage dependencies
 
-Add other modules as path or git dependencies in `vs.mod` (locked with SHA-256
-checksums in `vs.sum`):
+Add other modules as git or path dependencies:
 
 ```bash
 vertex add sample --git https://github.com/vertex-language/sample --tag v0.1.0
-vertex add "@acme/log" --path ../log
+vertex add @acme/log --path ../log
 vertex build --release
 vertex update
 ```
+
+`vs.mod` is one directive per line, as in Go's `go.mod`, with `//` comments.
+`vertex add` and `vertex remove` change only the `require` lines:
+
+```
+module geo
+version 0.1.0
+vertex 0.1
+
+require sample git https://github.com/vertex-language/sample tag v0.1.0
+require @acme/log path ../log
+```
+
+`require ( … )` groups several, one per line. A git dependency takes `tag`,
+`branch`, `rev` or `dir` after its URL. `vs.sum` locks each git dependency to a
+commit and a SHA-256 checksum, one line per module; path dependencies are read
+from disk as they are.
 
 ## Call C code
 

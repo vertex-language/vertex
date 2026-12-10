@@ -1,4 +1,3 @@
-[module]
-name = "coretests"
-version = "0.1.0"
-vertex = "0.1"
+module coretests
+version 0.1.0
+vertex 0.1

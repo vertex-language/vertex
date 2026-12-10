@@ -1,22 +1,32 @@
-//! `vs.mod` manifest model, validation, discovery, and serialization.
+//! `vs.mod` manifest model, validation, and finding a module's library,
+//! programs and tests. The file format itself is in `modfile.rs`.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::toml::{self, Value};
+use crate::modfile;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
-    pub package: Option<PackageInfo>,
+    pub module: Option<ModuleInfo>,
     pub workspace: Option<WorkspaceInfo>,
     pub dependencies: BTreeMap<String, DepSpec>,
     pub link_libs: Vec<String>,
+    /// The text this was read from, so `save` changes only the `require`
+    /// lines and keeps the rest. `None` for a manifest made in memory.
+    pub origin: Option<Origin>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PackageInfo {
+pub struct Origin {
+    text: String,
+    layout: modfile::Layout,
+    dependencies: BTreeMap<String, DepSpec>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleInfo {
     pub name: String,
     pub version: String,
     pub vertex: Option<String>,
@@ -44,17 +54,34 @@ pub enum DepSpec {
     },
 }
 
-#[derive(Clone, Debug)]
-pub struct PackageTargets {
-    pub bin: Option<PathBuf>,
+/// What a module builds: a library, programs, or both, and its tests.
+#[derive(Clone, Debug, Default)]
+pub struct Targets {
+    /// One `.vs` file of the root package, when it's a library.
     pub lib: Option<PathBuf>,
+    /// The root package when it's `package main` (named after the module),
+    /// then every folder under the module whose files say `package main`
+    /// (named after its folder).
+    pub programs: Vec<Program>,
     /// One `.vs` file of the `tests/` folder, which is one package.
     pub tests: Option<PathBuf>,
+    /// The root package is in `src/`, the older layout.
+    pub in_src: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Program {
+    pub name: String,
+    pub dir: PathBuf,
+    /// One `.vs` file of the program's folder.
+    pub root: PathBuf,
+    /// The module's root package, rather than a folder under it.
+    pub top: bool,
 }
 
 /// Validates a module name: a bare name (`http`, `my-app`) or a scoped name
 /// (`@acme/web`).
-pub fn validate_package_name(name: &str) -> Result<(), String> {
+pub fn validate_module_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("module name cannot be empty".to_string());
     }
@@ -106,115 +133,18 @@ impl Manifest {
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
-        let doc = toml::parse(text)?;
-
-        // `[module]` describes the module; `[package]` is its older name and
-        // still reads the same.
-        if doc.contains_key("module") && doc.contains_key("package") {
-            return Err("use `[module]`; `[package]` is its older name, so a manifest can't have both".to_string());
-        }
-        let package = if let Some((key, val)) = doc.get_key_value("module").or_else(|| doc.get_key_value("package")) {
-            let tbl = val.as_table().ok_or_else(|| format!("`[{key}]` must be a table"))?;
-            let name = tbl
-                .get("name")
-                .and_then(Value::as_str)
-                .ok_or_else(|| format!("`[{key}]` is missing `name`"))?
-                .to_string();
-            validate_package_name(&name)?;
-            let version = tbl
-                .get("version")
-                .and_then(Value::as_str)
-                .unwrap_or("0.1.0")
-                .to_string();
-            let vertex = tbl
-                .get("vertex")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            Some(PackageInfo { name, version, vertex })
-        } else {
-            None
-        };
-
-        let workspace = if let Some(val) = doc.get("workspace") {
-            let tbl = val.as_table().ok_or("`[workspace]` must be a table")?;
-            let mut members = Vec::new();
-            if let Some(m) = tbl.get("members") {
-                let arr = m.as_array().ok_or("`workspace.members` must be an array")?;
-                for item in arr {
-                    let s = item.as_str().ok_or("`workspace.members` entries must be strings")?;
-                    members.push(s.to_string());
-                }
-            }
-            Some(WorkspaceInfo { members })
-        } else {
-            None
-        };
-
-        if package.is_none() && workspace.is_none() {
-            return Err("manifest must contain a `[module]` or `[workspace]` table".to_string());
-        }
-
-        let mut dependencies = BTreeMap::new();
-        if let Some(val) = doc.get("dependencies") {
-            let tbl = val.as_table().ok_or("`[dependencies]` must be a table")?;
-            for (name, spec_val) in tbl {
-                validate_package_name(name)?;
-                dependencies.insert(name.clone(), parse_dep_spec(name, spec_val)?);
-            }
-        }
-
-        let mut link_libs = Vec::new();
-        if let Some(val) = doc.get("link") {
-            let tbl = val.as_table().ok_or("`[link]` must be a table")?;
-            if let Some(libs_val) = tbl.get("libs") {
-                let arr = libs_val.as_array().ok_or("`link.libs` must be an array")?;
-                for item in arr {
-                    let s = item.as_str().ok_or("`link.libs` entries must be strings")?;
-                    link_libs.push(s.to_string());
-                }
-            }
-        }
-
-        Ok(Manifest { package, workspace, dependencies, link_libs })
+        let (mut m, layout) = modfile::parse(text)?;
+        m.origin = Some(Origin { text: text.to_string(), layout, dependencies: m.dependencies.clone() });
+        Ok(m)
     }
 
+    /// The text `save` writes: the file it was read from with only the
+    /// changed `require` lines touched, or a new file.
     pub fn render(&self) -> String {
-        let mut out = String::new();
-        if let Some(pkg) = &self.package {
-            out.push_str("[module]\n");
-            let _ = writeln!(out, "name = {}", toml::format_str(&pkg.name));
-            let _ = writeln!(out, "version = {}", toml::format_str(&pkg.version));
-            if let Some(v) = &pkg.vertex {
-                let _ = writeln!(out, "vertex = {}", toml::format_str(v));
-            }
+        match &self.origin {
+            Some(o) => modfile::patch(&o.text, &o.layout, &o.dependencies, &self.dependencies),
+            None => modfile::render(self),
         }
-        if let Some(ws) = &self.workspace {
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str("[workspace]\n");
-            let items: Vec<String> = ws.members.iter().map(|m| toml::format_str(m)).collect();
-            let _ = writeln!(out, "members = [{}]", items.join(", "));
-        }
-        if !self.dependencies.is_empty() {
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str("[dependencies]\n");
-            for (name, spec) in &self.dependencies {
-                let k = toml::format_key(name);
-                let _ = writeln!(out, "{k} = {}", render_dep_spec(spec));
-            }
-        }
-        if !self.link_libs.is_empty() {
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str("[link]\n");
-            let items: Vec<String> = self.link_libs.iter().map(|l| toml::format_str(l)).collect();
-            let _ = writeln!(out, "libs = [{}]", items.join(", "));
-        }
-        out
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -238,95 +168,53 @@ impl Manifest {
     }
 }
 
-fn parse_dep_spec(name: &str, val: &Value) -> Result<DepSpec, String> {
-    match val {
-        Value::Str(version) => Ok(DepSpec::Registry { version: version.clone() }),
-        Value::Table(tbl) => {
-            if let Some(path) = tbl.get("path").and_then(Value::as_str) {
-                if tbl.contains_key("git") {
-                    return Err(format!("dependency `{name}` cannot set both `path` and `git`"));
-                }
-                return Ok(DepSpec::Path { path: path.to_string() });
-            }
-            if let Some(url) = tbl.get("git").and_then(Value::as_str) {
-                let rev = tbl.get("rev").and_then(Value::as_str).map(str::to_string);
-                let tag = tbl.get("tag").and_then(Value::as_str).map(str::to_string);
-                let branch = tbl.get("branch").and_then(Value::as_str).map(str::to_string);
-                let dir = tbl.get("dir").and_then(Value::as_str).map(str::to_string);
-                let ref_count = usize::from(rev.is_some())
-                    + usize::from(tag.is_some())
-                    + usize::from(branch.is_some());
-                if ref_count > 1 {
-                    return Err(format!(
-                        "dependency `{name}` can specify at most one of `rev`, `tag`, or `branch`"
-                    ));
-                }
-                return Ok(DepSpec::Git {
-                    url: url.to_string(),
-                    rev,
-                    tag,
-                    branch,
-                    dir,
-                });
-            }
-            if let Some(version) = tbl.get("version").and_then(Value::as_str) {
-                return Ok(DepSpec::Registry { version: version.to_string() });
-            }
-            Err(format!("dependency `{name}` must specify `path`, `git`, or `version`"))
-        }
-        _ => Err(format!("dependency `{name}` must be a version string or table")),
-    }
-}
-
-fn render_dep_spec(spec: &DepSpec) -> String {
-    match spec {
-        DepSpec::Registry { version } => toml::format_str(version),
-        DepSpec::Path { path } => format!("{{ path = {} }}", toml::format_str(path)),
-        DepSpec::Git { url, rev, tag, branch, dir } => {
-            let mut parts = vec![format!("git = {}", toml::format_str(url))];
-            if let Some(r) = rev {
-                parts.push(format!("rev = {}", toml::format_str(r)));
-            }
-            if let Some(t) = tag {
-                parts.push(format!("tag = {}", toml::format_str(t)));
-            }
-            if let Some(b) = branch {
-                parts.push(format!("branch = {}", toml::format_str(b)));
-            }
-            if let Some(d) = dir {
-                parts.push(format!("dir = {}", toml::format_str(d)));
-            }
-            format!("{{ {} }}", parts.join(", "))
-        }
-    }
-}
-
-/// Discovers the package's root file, whether it is a program or a library,
-/// and its integration tests (`tests/`, one package like any folder).
+/// Finds what the module in `dir` builds.
 ///
-/// A folder is one package (exception 1), so no file name is special: the
-/// package's files are the `.vs` files in `src/` (or, without one, next to
-/// `vs.mod`), and the root handed to `vsc` is any one of them, since `vsc`
-/// reads the whole folder. Their `package` line decides what it builds, as in
-/// Go: `package main` is a program, any other name a library.
-pub fn discover_targets(dir: &Path) -> PackageTargets {
-    let (mut bin, mut lib) = (None, None);
+/// The root package is the folder holding `vs.mod`; with no `.vs` files there,
+/// it's `src/`, the older layout. Its `package` line decides what it is, as
+/// in Go: `package main` is a program, any other name the library. Below it,
+/// every folder whose files say `package main` is a program of its own, with
+/// the folders under it. Folders with their own `vs.mod` are other modules,
+/// and `target/`, hidden folders and the top-level `tests/` are skipped.
+pub fn discover_targets(dir: &Path, module_name: &str) -> Targets {
+    let mut t = Targets { tests: vs_files(&dir.join("tests")).into_iter().next(), ..Targets::default() };
+    let mut root_folder = dir.to_path_buf();
     if let Some(root) = package_root(dir) {
-        let folder = root.parent().unwrap_or(dir);
-        if is_program(folder) {
-            bin = Some(root);
+        root_folder = root.parent().unwrap_or(dir).to_path_buf();
+        t.in_src = root_folder != dir;
+        if is_program(&root_folder) {
+            t.programs.push(Program { name: binary_stem(module_name).to_string(), dir: root_folder.clone(), root, top: true });
         } else {
-            lib = Some(root);
+            t.lib = Some(root);
         }
     }
-    let tests = vs_files(&dir.join("tests")).into_iter().next();
-    PackageTargets { bin, lib, tests }
+    find_programs(dir, &root_folder, true, &mut t.programs);
+    t
+}
+
+fn find_programs(dir: &Path, root_folder: &Path, top: bool, out: &mut Vec<Program>) {
+    let mut subdirs: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    subdirs.sort();
+    for sub in subdirs {
+        let name = sub.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if name.starts_with('.') || name == "target" || (top && name == "tests") || sub.join("vs.mod").is_file() {
+            continue;
+        }
+        if sub != root_folder
+            && is_program(&sub)
+            && let Some(root) = folder_root(&sub)
+        {
+            out.push(Program { name, dir: sub, root, top: false });
+        } else {
+            find_programs(&sub, root_folder, false, out);
+        }
+    }
 }
 
 /// Locates the root `.vs` file for a library dependency directory.
 pub fn find_lib_root(dir: &Path) -> Result<PathBuf, String> {
     let root = package_root(dir).ok_or_else(|| {
-        format!("dependency directory `{}` has no `.vs` files in `src/` or next to `vs.mod`", dir.display())
+        format!("dependency directory `{}` has no `.vs` files next to its `vs.mod`", dir.display())
     })?;
     if is_program(root.parent().unwrap_or(dir)) {
         return Err(format!(
@@ -337,14 +225,16 @@ pub fn find_lib_root(dir: &Path) -> Result<PathBuf, String> {
     Ok(root)
 }
 
-/// One `.vs` file of the package in `dir`: from `src/` if it has any, else
-/// from `dir` itself; `main.vs` if there is one, else the first by name.
+/// One `.vs` file of the module's root package: next to `vs.mod`, or with
+/// none there, in the older `src/`.
 pub fn package_root(dir: &Path) -> Option<PathBuf> {
-    let src = dir.join("src");
-    let files = match vs_files(&src) {
-        files if !files.is_empty() => files,
-        _ => vs_files(dir),
-    };
+    folder_root(dir).or_else(|| folder_root(&dir.join("src")))
+}
+
+/// One `.vs` file of the folder: `main.vs` if there is one, else the first
+/// by name. `vsc` reads the whole folder from it.
+fn folder_root(dir: &Path) -> Option<PathBuf> {
+    let files = vs_files(dir);
     files.iter().find(|p| p.file_name().is_some_and(|n| n == "main.vs")).or(files.first()).cloned()
 }
 
