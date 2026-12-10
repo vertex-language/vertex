@@ -7,6 +7,10 @@
 
 use std::path::Path;
 
+/// Git sources that are the Vertex project's own (obsidian), not outside
+/// crates.
+const FIRST_PARTY_GIT: &str = "git+https://github.com/vertex-language/";
+
 /// (crate, version prefix, the vsc crates that may depend on it, why)
 const PERMITTED: &[(&str, &str, &[&str], &str)] = &[];
 
@@ -28,6 +32,9 @@ pub fn check(root: &Path, bad: &mut Vec<String>) {
             // No source: a path dependency inside the workspace.
             continue;
         };
+        if source.starts_with(FIRST_PARTY_GIT) {
+            continue;
+        }
         let version = field("version").unwrap_or_default();
         match PERMITTED.iter().find(|(n, ..)| *n == name) {
             Some((_, prefix, _, _)) if version.starts_with(prefix) => {}

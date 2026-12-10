@@ -1,5 +1,6 @@
 //! Git dependency fetching and checkout cache under `$VERTEX_HOME/git`
-//! (default `~/.vertex/git`). Uses the system `git` binary.
+//! (default `~/.vertex/git`, beside `~/.vertex/bin` from `./x install`).
+//! Uses the system `git` binary.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,10 +27,13 @@ pub fn vertex_home() -> PathBuf {
     {
         return PathBuf::from(home);
     }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.is_empty()
-    {
-        return PathBuf::from(home).join(".vertex");
+    // `USERPROFILE` is Windows' home folder, where `HOME` is usually unset.
+    for var in ["HOME", "USERPROFILE"] {
+        if let Ok(home) = std::env::var(var)
+            && !home.is_empty()
+        {
+            return PathBuf::from(home).join(".vertex");
+        }
     }
     std::env::temp_dir().join(".vertex")
 }

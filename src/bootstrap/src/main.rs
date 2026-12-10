@@ -20,8 +20,12 @@
 //! ./x test tests/ui pairs --bless   rerun tests/rust with rustc
 //! ./x check                 cargo check
 //! ./x fmt                   rustfmt the workspace
+//! ./x install [--prefix DIR]
+//!                           install vsc, vertex and the standard library
+//!                           into DIR (default `$VERTEX_HOME`, else `~/.vertex`)
 //! ```
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -29,7 +33,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let root = repo_root();
     let Some(cmd) = args.first() else {
-        eprintln!("usage: ./x build | test [SUITE] [FILTER] [--bless] | check | fmt   (add --debug for a dev-profile compiler)");
+        eprintln!("usage: ./x build | test [SUITE] [FILTER] [--bless] | check | fmt | install [--prefix DIR]   (add --debug for a dev-profile compiler)");
         return ExitCode::from(2);
     };
     let debug = args.iter().any(|a| a == "--debug");
@@ -41,6 +45,7 @@ fn main() -> ExitCode {
         "fmt" => cargo(&root, &["fmt", "--all"]),
         "tidy" => tidy(&root),
         "test" | "t" => test(&root, &rest, profile),
+        "install" => install(&root, &rest),
         other => {
             eprintln!("unknown command: `{other}`");
             false
@@ -181,4 +186,135 @@ fn library_tests(root: &Path, target: &Path, filters: &[String]) -> bool {
         .current_dir(root.join("library/coretests"))
         .status()
         .is_ok_and(|s| s.success())
+}
+
+/// Installs a release `vsc` and `vertex` with the standard library's
+/// sources, as a toolchain that works without this checkout:
+///
+/// ```text
+/// PREFIX/bin/vsc, PREFIX/bin/vertex
+/// PREFIX/lib/vsc/library/{core,alloc,std}   the sources std is built from
+/// PREFIX/lib/vsc/cache/                     std's metadata, built here once
+/// PREFIX/git/                               vertex's git package cache
+/// ```
+///
+/// PREFIX defaults to `$VERTEX_HOME`, else `~/.vertex`: the folder `vertex`
+/// keeps its package cache in, so one folder holds the whole toolchain.
+/// Installing again replaces the binaries and the library, and clears the
+/// cache.
+fn install(root: &Path, args: &[String]) -> bool {
+    let prefix = match install_prefix(args) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            return false;
+        }
+    };
+    if !cargo(root, &["build", "--release", "-p", "vsc", "-p", "vertex"]) {
+        return false;
+    }
+    let bin = prefix.join("bin");
+    let lib = prefix.join("lib/vsc");
+    let vsc = bin.join(format!("vsc{}", std::env::consts::EXE_SUFFIX));
+    println!("$ install {}", prefix.display());
+    let copied = (|| -> std::io::Result<()> {
+        fs::create_dir_all(&bin)?;
+        for name in ["vsc", "vertex"] {
+            let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+            replace_file(&root.join("target/release").join(&file), &bin.join(&file))?;
+        }
+        for stale in [lib.join("library"), lib.join("cache")] {
+            if stale.exists() {
+                fs::remove_dir_all(&stale)?;
+            }
+        }
+        for name in ["core", "alloc", "std"] {
+            copy_dir(&root.join("library").join(name).join("src"), &lib.join("library").join(name).join("src"))?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = copied {
+        eprintln!("could not install into {}: {e}", prefix.display());
+        return false;
+    }
+
+    // Builds std's metadata into PREFIX/lib/vsc/cache now, while PREFIX is
+    // writable, rather than on the first compile.
+    println!("$ vsc (core, alloc and std metadata)");
+    let probe_dir = std::env::temp_dir().join(format!("vertex-install-{}", std::process::id()));
+    let probe = probe_dir.join("main.vs");
+    let warmed = fs::create_dir_all(&probe_dir).is_ok()
+        && fs::write(&probe, "package main\n\nfunc main() {}\n").is_ok()
+        && Command::new(&vsc)
+            .args(["--emit=metadata", "--crate-type", "bin", "-o"])
+            .arg(probe_dir.join("main.vmeta"))
+            .arg(&probe)
+            .status()
+            .is_ok_and(|s| s.success());
+    let _ = fs::remove_dir_all(&probe_dir);
+    if !warmed || !lib.join("cache").is_dir() {
+        eprintln!("installed, but {} could not build the standard library's metadata", vsc.display());
+        return false;
+    }
+
+    println!("installed vsc and vertex in {}", bin.display());
+    let on_path = std::env::var_os("PATH").is_some_and(|path| {
+        let want = fs::canonicalize(&bin).unwrap_or_else(|_| bin.clone());
+        std::env::split_paths(&path).any(|p| fs::canonicalize(&p).unwrap_or(p) == want)
+    });
+    if !on_path {
+        println!("\n{} isn't on your PATH yet. Add it in your shell's profile:", bin.display());
+        if cfg!(windows) {
+            println!("    [Environment]::SetEnvironmentVariable(\"Path\", \"{};\" + [Environment]::GetEnvironmentVariable(\"Path\", \"User\"), \"User\")", bin.display());
+        } else {
+            println!("    export PATH=\"{}:$PATH\"", bin.display());
+        }
+    }
+    true
+}
+
+/// `--prefix DIR`, else `$VERTEX_HOME`, else `~/.vertex`.
+fn install_prefix(args: &[String]) -> Result<PathBuf, String> {
+    let mut prefix = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--prefix" => prefix = Some(PathBuf::from(it.next().ok_or("`--prefix` requires a directory")?)),
+            other => return Err(format!("unknown argument `{other}` for `./x install`")),
+        }
+    }
+    if let Some(p) = prefix {
+        return Ok(std::path::absolute(&p).unwrap_or(p));
+    }
+    if let Some(home) = std::env::var_os("VERTEX_HOME").filter(|h| !h.is_empty()) {
+        return Ok(PathBuf::from(home));
+    }
+    ["HOME", "USERPROFILE"]
+        .iter()
+        .find_map(|v| std::env::var_os(v).filter(|h| !h.is_empty()))
+        .map(|h| PathBuf::from(h).join(".vertex"))
+        .ok_or_else(|| "no home folder: pass `--prefix DIR`".to_string())
+}
+
+/// Copies `from` over `to` by way of a file beside it, so a running copy of
+/// the old binary (or macOS's signature cache for it) never sees a
+/// half-written file.
+fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    let tmp = to.with_file_name(format!(".{}.new", to.file_name().unwrap().to_string_lossy()));
+    fs::copy(from, &tmp)?;
+    fs::rename(&tmp, to)
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let dest = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &dest)?;
+        } else {
+            fs::copy(entry.path(), dest)?;
+        }
+    }
+    Ok(())
 }

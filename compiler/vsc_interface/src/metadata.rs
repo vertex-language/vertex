@@ -2,7 +2,8 @@
 //! compilation (rustc's `creader` and `locator`).
 //!
 //! `--extern name=path.vmeta` names a library's metadata. core, alloc and
-//! std are found in a cache next to vsc, one folder per configuration that
+//! std are found in a cache next to vsc (`PREFIX/lib/vsc/cache` once
+//! installed; see `std_cache_root`), one folder per configuration that
 //! changes their contents (target, `--cfg`, panic strategy, debug
 //! assertions, overflow checks). A missing or stale one is built there, by
 //! running vsc on core, then alloc, then std, each against the metadata of
@@ -42,8 +43,21 @@ fn std_cache_dir(sess: &Session, cfg: &Cfg) -> Option<PathBuf> {
     sess.target_info.triple.hash(&mut h);
     sess.opts.cg.overflow_checks().hash(&mut h);
     let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?.join("lib").join("vertex").join(format!("std-{:016x}", h.finish()));
-    Some(dir)
+    Some(std_cache_root(exe.parent()?).join(format!("std-{:016x}", h.finish())))
+}
+
+/// Where std's metadata folders go for a vsc in `bin_dir`. An installed
+/// vsc (`./x install`: `PREFIX/bin/vsc` beside `PREFIX/lib/vsc/library`)
+/// keeps them in `PREFIX/lib/vsc/cache`; a vsc in a build folder keeps them
+/// beside itself, so debug and release builds each have their own.
+fn std_cache_root(bin_dir: &Path) -> PathBuf {
+    if bin_dir.file_name().is_some_and(|n| n == "bin")
+        && let Some(prefix) = bin_dir.parent()
+        && prefix.join("lib/vsc/library").is_dir()
+    {
+        return prefix.join("lib/vsc/cache");
+    }
+    bin_dir.join("lib").join("vertex")
 }
 
 /// Whether `path` holds metadata this vsc wrote from sources unchanged since.

@@ -15,10 +15,13 @@ rust-version = "1.98"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/vertex-language/vertex"
 
-# Every dependency is a path inside this repository. Outside crates are only
-# allowed through the allowlist in src/tools/tidy/src/deps.rs.
+# Every dependency is a path inside this repository, or a crate of the Vertex
+# project's own from git (obsidian, the native backend, locked to a commit in
+# Cargo.lock; `cargo update -p obsidian` moves it to obsidian's latest).
+# Other outside crates are only allowed through the allowlist in
+# src/tools/tidy/src/deps.rs.
 [workspace.dependencies]
-obsidian = { path = "../obsidian" }
+obsidian = { git = "https://github.com/vertex-language/obsidian" }
 vsc_abi = { path = "compiler/vsc_abi" }
 vsc_arena = { path = "compiler/vsc_arena" }
 vsc_ast = { path = "compiler/vsc_ast" }

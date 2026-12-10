@@ -4,25 +4,36 @@
 #
 #   docs/snippets/check.sh
 #
-# `http.vs` and `crypto.vs` use the official packages from sibling checkouts
-# (HTTP and CRYPTO, default ../http and ../crypto). The server in `http.vs` is
-# built, not run.
+# `http.vs` and `crypto.vs` add the official packages from git, as a user's
+# `vertex add` would. Set HTTP or CRYPTO to a checkout to use it instead
+# (`HTTP=../http docs/snippets/check.sh`). The server in `http.vs` is built,
+# not run.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 vertex=${VERTEX:-$root/target/debug/vertex}
-http=${HTTP:-$root/../http}
-crypto=${CRYPTO:-$root/../crypto}
+
+# source_of CHECKOUT URL: `path = "CHECKOUT"` when it's set, else `git = "URL"`.
+source_of() {
+    if [ -n "$1" ]; then
+        printf 'path = "%s"' "$(cd "$1" && pwd)"
+    else
+        printf 'git = "%s"' "$2"
+    fi
+}
+http=$(source_of "${HTTP:-}" https://github.com/vertex-language/http)
+crypto=$(source_of "${CRYPTO:-}" https://github.com/vertex-language/crypto)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# package NAME [DEPENDENCY PATH]: a package folder with a vs.mod.
+# package NAME [DEPENDENCY SOURCE]: a package folder with a vs.mod, SOURCE
+# being `git = "URL"` or `path = "DIR"`.
 package() {
     mkdir -p "$work/$1/src"
     printf '[package]\nname = "%s"\nversion = "0.1.0"\n' "$1" > "$work/$1/vs.mod"
     if [ $# -eq 3 ]; then
-        printf '\n[dependencies]\n%s = { path = "%s" }\n' "$2" "$3" >> "$work/$1/vs.mod"
+        printf '\n[dependencies]\n%s = { %s }\n' "$2" "$3" >> "$work/$1/vs.mod"
     fi
 }
 

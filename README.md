@@ -22,23 +22,81 @@ and Android. This repository also holds Vertex's core, alloc and standard librar
 
 ## Quickstart
 
-### Build vsc
+### Install Vertex
 
-`vsc` builds from two sibling checkouts: this repository and
-[`obsidian`](https://github.com/vertex-language/obsidian), its native backend.
-Install [rustup](https://rustup.rs), then run the following:
+Vertex is built from source. You need [rustup](https://rustup.rs) and `git`.
+Cargo fetches [`obsidian`](https://github.com/vertex-language/obsidian), the
+native backend, at the commit in `Cargo.lock`. Obsidian writes objects and
+links programs itself, so no C toolchain, Xcode or Visual Studio is needed.
 
 ```bash
-mkdir vertex-src && cd vertex-src
 git clone https://github.com/vertex-language/vertex
-git clone https://github.com/vertex-language/obsidian
-cd vertex && ./x build
+cd vertex && ./x install
 ```
 
-`rustup` picks the right Rust toolchain for you. The build writes `vertex`
-(`target/release/vertex`) and the compiler `vsc` (`target/release/vsc`).
-`./x build --debug` builds unoptimized binaries in `target/debug` instead, for
-working on the compiler; they compile Vertex code about 14 times slower.
+On Windows, run `.\x.ps1 install` instead. `rustup` picks the right Rust
+toolchain for you.
+
+`./x install` builds a release `vsc` and `vertex`, then installs them along
+with the standard library into `~/.vertex`. Add its `bin` folder to your
+`PATH` (the installer prints the line to add to your shell's profile):
+
+```bash
+export PATH="$HOME/.vertex/bin:$PATH"
+vertex --version
+```
+
+Everything Vertex installs or caches lives in that one folder:
+
+| | |
+| :--- | :--- |
+| `~/.vertex/bin` | `vertex` and `vsc` |
+| `~/.vertex/lib/vsc/library` | The sources of `core`, `alloc` and `std` |
+| `~/.vertex/lib/vsc/cache` | Compiled metadata for the standard library, built at install |
+| `~/.vertex/git` | Git packages that `vertex add --git` fetches, shared by every project |
+
+Set `VERTEX_HOME` to move it, or pass `./x install --prefix DIR` to install
+somewhere else. The installed toolchain doesn't need the checkout: you can
+move or delete it afterwards.
+
+To update, pull and install again; this replaces the binaries and the
+library and rebuilds the cache. To uninstall, delete `~/.vertex`.
+
+> [!NOTE]
+> Why not `cargo install`? It installs only a binary, and `vsc` also needs the
+> standard library's sources and a writable cache beside them. `./x install`
+> installs all three together.
+
+### Build for compiler work
+
+`./x build` builds `vertex` and `vsc` into `target/release` without
+installing them. `./x build --debug` builds unoptimized binaries in
+`target/debug` instead; they compile Vertex code about 14 times slower.
+
+To build against a local checkout of obsidian while you change both, override
+the git dependency in a `.cargo/config.toml` outside this repository (Cargo
+reads it from any parent folder, such as the one holding both checkouts):
+
+```toml
+[patch."https://github.com/vertex-language/obsidian"]
+obsidian = { path = "obsidian" }
+```
+
+Once your obsidian change is pushed, remove the override and run
+`cargo update -p obsidian` to lock the new commit in `Cargo.lock`.
+
+### Set up your editor
+
+[`vscode-vertex`](https://github.com/vertex-language/vscode-vertex) adds
+syntax highlighting to VS Code for `.vs` files and ` ```vertex ` blocks in
+Markdown. Package and install it from its checkout:
+
+```bash
+git clone https://github.com/vertex-language/vscode-vertex
+cd vscode-vertex
+npx @vscode/vsce package
+code --install-extension vscode-vertex-*.vsix
+```
 
 ### Run your first program
 
