@@ -30,9 +30,7 @@ struct UnusedMustUse<'a, 'tcx> {
 /// `@mustUse` on `def`: `Some(message)`, the message empty when none is
 /// given.
 fn must_use(tcx: TyCtxt<'_>, def: DefId) -> Option<Option<Symbol>> {
-    let local = def.as_local()?;
-    let attr = tcx.owner_attrs(local).iter().find(|a| a.name() == Some(sym::mustUse))?;
-    Some(attr.value_str())
+    tcx.must_use_attr(def)
 }
 
 impl<'tcx> UnusedMustUse<'_, 'tcx> {

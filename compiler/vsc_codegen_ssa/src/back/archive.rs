@@ -1,4 +1,4 @@
-//! Static archive (`ar`) creation for `staticlib` / `rlib` crate types (`rustc_codegen_ssa::back::archive`).
+//! Static archive (`ar`) creation for the `staticlib` and `lib` crate types (`rustc_codegen_ssa::back::archive`).
 
 use std::fs;
 use std::path::{Path, PathBuf};

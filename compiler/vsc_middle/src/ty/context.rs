@@ -17,7 +17,7 @@ use vsc_data_structures::{FxHashMap, FxHashSet};
 use vsc_errors::{DiagCtxt, ErrCode};
 use vsc_hir::def::DefKind;
 use vsc_hir::{self as hir, LangItem};
-use vsc_index::IndexVec;
+use vsc_index::{Idx, IndexVec};
 use vsc_session::ParseSess;
 use vsc_session::config::TargetInfo;
 use vsc_span::def_id::{CRATE_DEF_ID, DefId, LocalDefId};
@@ -79,6 +79,13 @@ pub struct GlobalCtxt<'tcx> {
     lang_items: OnceCell<&'tcx LanguageItems>,
     missing_lang_items: RefCell<FxHashSet<LangItem>>,
     caches: QueryCaches<'tcx>,
+    pub(crate) impl_index: super::impls::ImplIndexCell,
+    /// For each definition, whether it belongs to a dependency (core,
+    /// alloc, std or an `--extern` crate) rather than the crate being
+    /// compiled. See [`TyCtxt::is_dependency_def`].
+    dependency_defs: OnceCell<Vec<bool>>,
+    /// The definitions loaded from metadata, if any.
+    cstore: OnceCell<&'tcx dyn crate::cstore::CrateStore<'tcx>>,
 }
 
 #[derive(Default)]
@@ -239,8 +246,72 @@ impl<'tcx> TyCtxt<'tcx> {
             lang_items: OnceCell::new(),
             missing_lang_items: RefCell::new(FxHashSet::default()),
             caches: QueryCaches::default(),
+            impl_index: Default::default(),
+            dependency_defs: OnceCell::new(),
+            cstore: OnceCell::new(),
         });
         TyCtxt { gcx }
+    }
+
+    /// Installs the store of definitions loaded from metadata. Call it once,
+    /// right after making the context, before any query runs.
+    pub fn set_crate_store(self, store: &'tcx dyn crate::cstore::CrateStore<'tcx>) {
+        if self.gcx.cstore.set(store).is_err() {
+            panic!("the crate store is already set");
+        }
+    }
+
+    /// The crate store, if `def` was loaded from metadata.
+    #[inline]
+    pub fn loaded(self, def: DefId) -> Option<&'tcx dyn crate::cstore::CrateStore<'tcx>> {
+        let gcx: &'tcx GlobalCtxt<'tcx> = self.gcx;
+        let store = *gcx.cstore.get()?;
+        def.as_local().is_some_and(|l| store.owns(l)).then_some(store)
+    }
+
+    /// Whether `def` has a body whose MIR can be built or loaded.
+    pub fn has_body(self, def: DefId) -> bool {
+        if let Some(cs) = self.loaded(def) {
+            return cs.has_body(def);
+        }
+        def.as_local().is_some_and(|l| self.body_owned_by(l).is_some())
+    }
+
+    /// The name in an `@intrinsic("name")` attribute on `def`.
+    pub fn intrinsic_name(self, def: DefId) -> Option<Symbol> {
+        if let Some(cs) = self.loaded(def) {
+            return cs.intrinsic_name(def);
+        }
+        let local = def.as_local()?;
+        self.owner_attrs(local).iter().find_map(|a| {
+            let vsc_ast::AttrKind::Normal(n) = &a.kind else { return None };
+            if a.name()?.as_str() != "intrinsic" {
+                return None;
+            }
+            match &n.args {
+                vsc_ast::AttrArgs::Delimited(d) => {
+                    let text = vsc_ast_pretty::pprust::tts_to_string(&d.tokens);
+                    Some(Symbol::intern(text.trim().trim_matches('"')))
+                }
+                _ => None,
+            }
+        })
+    }
+
+    /// `@mustUse` on `def`: `Some(message)`, the message `None` when none
+    /// is given.
+    pub fn must_use_attr(self, def: DefId) -> Option<Option<Symbol>> {
+        if let Some(cs) = self.loaded(def) {
+            return cs.must_use(def);
+        }
+        let local = def.as_local()?;
+        let attr = self.owner_attrs(local).iter().find(|a| a.name() == Some(vsc_span::sym::mustUse))?;
+        Some(attr.value_str())
+    }
+
+    /// The native libraries the loaded crates link.
+    pub fn loaded_native_libs(self) -> Vec<(String, Option<String>)> {
+        self.gcx.cstore.get().map(|s| s.native_libs()).unwrap_or_default()
     }
 
     pub fn dcx(self) -> &'tcx DiagCtxt {
@@ -365,6 +436,9 @@ impl<'tcx> TyCtxt<'tcx> {
     /// `def_span` gives a function); other definitions' spans as they are.
     pub fn fn_def_span(self, def: DefId) -> Span {
         use crate::hir::map::Node;
+        if let Some(cs) = self.loaded(def) {
+            return cs.fn_def_span(self, def);
+        }
         match def.as_local().and_then(|l| self.hir_node(l)) {
             Some(Node::Item(vsc_hir::Item { kind: vsc_hir::ItemKind::Fn { sig, .. }, .. })) => sig.span,
             Some(Node::AssocItem(vsc_hir::AssocItem { kind: vsc_hir::AssocItemKind::Fn(sig, _), .. })) => sig.span,
@@ -396,6 +470,69 @@ impl<'tcx> TyCtxt<'tcx> {
             cur = self.defs[d].parent;
         }
         self.crate_name
+    }
+
+    /// Whether `def` comes from a dependency: core, alloc, std or an
+    /// `--extern` crate, which vsc merges into the crate it compiles. Their
+    /// item signatures are read as usual, but their bodies are checked when
+    /// the dependency itself is compiled, not by every crate that uses it,
+    /// as in Rust: the whole-crate checking passes skip them, and their MIR
+    /// is built only if code generation needs it.
+    pub fn is_dependency_def(self, def: LocalDefId) -> bool {
+        let deps = self.gcx.dependency_defs.get_or_init(|| {
+            // A definition belongs to a dependency when one of its ancestors
+            // is the root package of an extern crate (`hir::Crate::
+            // extern_roots`); everything else is the crate being compiled.
+            let n = self.gcx.defs.len();
+            let mut memo: Vec<Option<bool>> = vec![None; n];
+            for &root in &self.gcx.hir_crate.extern_roots {
+                memo[root.index()] = Some(true);
+            }
+            let mut chain = Vec::new();
+            for start in 0..n {
+                let mut cur = start;
+                let answer = loop {
+                    if let Some(known) = memo[cur] {
+                        break known;
+                    }
+                    match self.gcx.defs[<LocalDefId as Idx>::new(cur)].parent {
+                        Some(p) => {
+                            chain.push(cur);
+                            cur = p.index();
+                        }
+                        None => {
+                            memo[cur] = Some(false);
+                            break false;
+                        }
+                    }
+                };
+                memo[start] = Some(answer);
+                for i in chain.drain(..) {
+                    memo[i] = Some(answer);
+                }
+            }
+            memo.into_iter().map(|m| m.unwrap_or(false)).collect()
+        });
+        deps[def.index()]
+    }
+
+    /// Whether the whole-crate checking passes should check `def`'s body:
+    /// everything in the crate being compiled, and with
+    /// `-Z check-dependency-bodies` the dependencies' too.
+    pub fn should_check_body(self, def: LocalDefId) -> bool {
+        // Loaded definitions have no bodies to check: their crate checked
+        // them when it was compiled.
+        if self.loaded(def.to_def_id()).is_some() {
+            return false;
+        }
+        self.options.unstable_opts.check_dependency_bodies || !self.is_dependency_def(def)
+    }
+
+    /// The MIR compile-time evaluation runs: as built, or for a definition
+    /// loaded from metadata, as stored (optimized; the interpreter treats
+    /// drops and storage markers as no-ops).
+    pub fn mir_for_ctfe(self, def: DefId) -> &'tcx crate::mir::Body<'tcx> {
+        if self.loaded(def).is_some() { self.optimized_mir(def) } else { self.mir_built(def) }
     }
 
     pub fn opt_parent(self, def: DefId) -> Option<DefId> {
@@ -475,7 +612,10 @@ impl<'tcx> TyCtxt<'tcx> {
 
     /// An impl's self type's name, from the HIR (asking for its type here
     /// could be a cycle).
-    fn impl_self_name(self, imp: LocalDefId) -> String {
+    pub fn impl_self_name(self, imp: LocalDefId) -> String {
+        if let Some(cs) = self.loaded(imp.to_def_id()) {
+            return cs.impl_self_name(imp.to_def_id()).unwrap_or_else(|| "{implementation}".to_string());
+        }
         if let Some(Node::Item(hir::Item { kind: hir::ItemKind::Impl(i), .. })) = self.hir_node(imp) {
             if let hir::TyKind::Path(hir::QPath::Resolved(None, p)) = &i.self_ty.kind {
                 return p.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>().join(".");
@@ -490,7 +630,12 @@ impl<'tcx> TyCtxt<'tcx> {
 
     pub fn lang_items(self) -> &'tcx LanguageItems {
         self.gcx.lang_items.get_or_init(|| {
-            let items = (self.gcx.providers.lang_items)(self);
+            let mut items = (self.gcx.providers.lang_items)(self);
+            if let Some(store) = self.gcx.cstore.get() {
+                for (item, def) in store.lang_items() {
+                    items.items.entry(item).or_insert(def);
+                }
+            }
             self.gcx.arena.lang_items.alloc(items)
         })
     }
@@ -532,7 +677,7 @@ impl<'tcx> TyCtxt<'tcx> {
     pub fn generics_of(self, def: DefId) -> &'tcx Generics {
         self.caches.generics_of.get(
             def,
-            || self.gcx.arena.generics.alloc((self.providers.generics_of)(self, def)),
+            || self.gcx.arena.generics.alloc(match self.loaded(def) { Some(cs) => cs.generics_of(self, def), None => (self.providers.generics_of)(self, def) }),
             || {
                 self.report_cycle("the generics of", def);
                 self.gcx.arena.generics.alloc(Generics {
@@ -549,7 +694,7 @@ impl<'tcx> TyCtxt<'tcx> {
     pub fn type_of(self, def: DefId) -> Ty<'tcx> {
         self.caches.type_of.get(
             def,
-            || (self.providers.type_of)(self, def),
+            || match self.loaded(def) { Some(cs) => cs.type_of(self, def), None => (self.providers.type_of)(self, def) },
             || {
                 self.report_cycle("the type of", def);
                 self.types.error
@@ -560,7 +705,7 @@ impl<'tcx> TyCtxt<'tcx> {
     pub fn fn_sig(self, def: DefId) -> PolyFnSig<'tcx> {
         self.caches.fn_sig.get(
             def,
-            || (self.providers.fn_sig)(self, def),
+            || match self.loaded(def) { Some(cs) => cs.fn_sig(self, def), None => (self.providers.fn_sig)(self, def) },
             || {
                 self.report_cycle("the signature of", def);
                 let io = self.mk_type_list(&[self.types.error]);
@@ -572,7 +717,7 @@ impl<'tcx> TyCtxt<'tcx> {
     pub fn predicates_of(self, def: DefId) -> GenericPredicates<'tcx> {
         self.caches.predicates_of.get(
             def,
-            || (self.providers.predicates_of)(self, def),
+            || match self.loaded(def) { Some(cs) => cs.predicates_of(self, def), None => (self.providers.predicates_of)(self, def) },
             || {
                 self.report_cycle("the predicates of", def);
                 GenericPredicates { parent: None, predicates: &[] }
@@ -583,7 +728,7 @@ impl<'tcx> TyCtxt<'tcx> {
     pub fn adt_def(self, def: DefId) -> AdtDef<'tcx> {
         self.caches.adt_def.get(
             def,
-            || AdtDef(self.gcx.arena.adt_defs.alloc((self.providers.adt_def)(self, def))),
+            || AdtDef(self.gcx.arena.adt_defs.alloc(match self.loaded(def) { Some(cs) => cs.adt_def(self, def), None => (self.providers.adt_def)(self, def) })),
             || unreachable!("an ADT's definition doesn't depend on itself"),
         )
     }
@@ -591,7 +736,7 @@ impl<'tcx> TyCtxt<'tcx> {
     pub fn impl_trait_ref(self, def: DefId) -> Option<TraitRef<'tcx>> {
         self.caches.impl_trait_ref.get(
             def,
-            || (self.providers.impl_trait_ref)(self, def),
+            || match self.loaded(def) { Some(cs) => cs.impl_trait_ref(self, def), None => (self.providers.impl_trait_ref)(self, def) },
             || {
                 self.report_cycle("the trait implemented by", def);
                 None
@@ -638,19 +783,19 @@ impl<'tcx> TyCtxt<'tcx> {
     pub fn optimized_mir(self, def: DefId) -> &'tcx crate::mir::Body<'tcx> {
         self.caches.optimized_mir.get(
             def,
-            || self.gcx.arena.mir.alloc((self.providers.optimized_mir)(self, def)),
+            || self.gcx.arena.mir.alloc(match self.loaded(def) { Some(cs) => cs.optimized_mir(self, def), None => (self.providers.optimized_mir)(self, def) }),
             || panic!("cycle computing optimized_mir({def:?})"),
         )
     }
 
     pub fn closure_upvars(self, def: DefId) -> &'tcx [Ty<'tcx>] {
-        self.caches.closure_upvars.get(def, || (self.providers.closure_upvars)(self, def), || &[])
+        self.caches.closure_upvars.get(def, || match self.loaded(def) { Some(cs) => cs.closure_upvars(self, def), None => (self.providers.closure_upvars)(self, def) }, || &[])
     }
 
     pub fn coroutine_layout(self, def: DefId) -> &'tcx crate::mir::CoroutineLayout<'tcx> {
         self.caches.coroutine_layout.get(
             def,
-            || self.gcx.arena.coroutine_layouts.alloc((self.providers.coroutine_layout)(self, def)),
+            || self.gcx.arena.coroutine_layouts.alloc(match self.loaded(def) { Some(cs) => cs.coroutine_layout(self, def), None => (self.providers.coroutine_layout)(self, def) }),
             || self.gcx.arena.coroutine_layouts.alloc(crate::mir::CoroutineLayout::default()),
         )
     }
@@ -658,13 +803,29 @@ impl<'tcx> TyCtxt<'tcx> {
     pub fn item_bounds(self, def: DefId) -> GenericPredicates<'tcx> {
         self.caches.item_bounds.get(
             def,
-            || (self.providers.item_bounds)(self, def),
+            || match self.loaded(def) { Some(cs) => cs.item_bounds(self, def), None => (self.providers.item_bounds)(self, def) },
             || GenericPredicates { parent: None, predicates: &[] },
         )
     }
 
     /// Looks up the concrete hidden type inferred for an opaque `impl Trait` / `async func` return type.
+    /// Whether a closure is `Fn`, `FnMut` or `FnOnce`: from type checking
+    /// its body, or from its crate's metadata.
+    pub fn closure_kind(self, closure: DefId) -> crate::ty::ClosureKind {
+        if let Some(cs) = self.loaded(closure) {
+            return cs.closure_kind(closure);
+        }
+        self.typeck(closure)
+            .closure_kinds
+            .get(&closure.expect_local())
+            .copied()
+            .unwrap_or(crate::ty::ClosureKind::Fn)
+    }
+
     pub fn opaque_hidden_ty(self, opaque_def: DefId) -> Option<Ty<'tcx>> {
+        if let Some(cs) = self.loaded(opaque_def) {
+            return cs.opaque_hidden_ty(self, opaque_def);
+        }
         let local = opaque_def.as_local()?;
         let parent = self.opt_parent(opaque_def)?;
         let root = self.typeck_root_def_id(parent);
@@ -782,13 +943,13 @@ impl<'tcx> TyCtxt<'tcx> {
     pub fn repr_options(self, def: DefId) -> vsc_abi::ReprOptions {
         self.caches.repr_options.get(
             def,
-            || (self.providers.repr_options)(self, def),
+            || match self.loaded(def) { Some(cs) => cs.repr_options(self, def), None => (self.providers.repr_options)(self, def) },
             vsc_abi::ReprOptions::default,
         )
     }
 
     pub fn adt_destructor(self, def: DefId) -> Option<DefId> {
-        self.caches.adt_destructor.get(def, || (self.providers.adt_destructor)(self, def), || None)
+        self.caches.adt_destructor.get(def, || match self.loaded(def) { Some(cs) => cs.adt_destructor(self, def), None => (self.providers.adt_destructor)(self, def) }, || None)
     }
 
     pub fn layout_of(
@@ -855,7 +1016,7 @@ impl<'tcx> TyCtxt<'tcx> {
     ) -> &'tcx crate::middle::codegen_fn_attrs::CodegenFnAttrs {
         self.caches.codegen_fn_attrs.get(
             def,
-            || self.gcx.arena.codegen_fn_attrs.alloc((self.providers.codegen_fn_attrs)(self, def)),
+            || self.gcx.arena.codegen_fn_attrs.alloc(match self.loaded(def) { Some(cs) => cs.codegen_fn_attrs(self, def), None => (self.providers.codegen_fn_attrs)(self, def) }),
             || self.gcx.arena.codegen_fn_attrs.alloc(Default::default()),
         )
     }
@@ -991,7 +1152,7 @@ impl<'tcx> TyCtxt<'tcx> {
     pub fn associated_items(self, def: DefId) -> &'tcx [AssocItem] {
         self.caches.associated_items.get(
             def,
-            || self.gcx.arena.assoc_items.alloc((self.providers.associated_items)(self, def)).as_slice(),
+            || self.gcx.arena.assoc_items.alloc(match self.loaded(def) { Some(cs) => cs.associated_items(self, def), None => (self.providers.associated_items)(self, def) }).as_slice(),
             || &[],
         )
     }

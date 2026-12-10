@@ -184,7 +184,7 @@ pub fn default_configuration_with_panic(
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum CrateType {
     Executable,
-    Rlib,
+    Lib,
     Dylib,
     Cdylib,
     Staticlib,
@@ -195,7 +195,7 @@ impl CrateType {
     pub fn parse(s: &str) -> Result<Self, String> {
         match s {
             "bin" => Ok(CrateType::Executable),
-            "lib" | "rlib" => Ok(CrateType::Rlib),
+            "lib" => Ok(CrateType::Lib),
             "dylib" => Ok(CrateType::Dylib),
             "cdylib" => Ok(CrateType::Cdylib),
             "staticlib" => Ok(CrateType::Staticlib),
@@ -207,7 +207,7 @@ impl CrateType {
     pub fn as_str(self) -> &'static str {
         match self {
             CrateType::Executable => "bin",
-            CrateType::Rlib => "rlib",
+            CrateType::Lib => "lib",
             CrateType::Dylib => "dylib",
             CrateType::Cdylib => "cdylib",
             CrateType::Staticlib => "staticlib",
@@ -249,7 +249,7 @@ impl OutputType {
             OutputType::Assembly => "s",
             OutputType::ObsIr => "obs",
             OutputType::Mir => "mir",
-            OutputType::Metadata => "rmeta",
+            OutputType::Metadata => "vmeta",
             OutputType::Object => "o",
             OutputType::Exe => "",
             OutputType::DepInfo => "d",
@@ -396,6 +396,14 @@ impl CodegenOptions {
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct UnstableOptions {
     pub parse_only: bool,
+    /// `-Z time-passes`: print how long each compiler pass takes.
+    pub time_passes: bool,
+    /// `-Z check-dependency-bodies`: also type check and borrow check the
+    /// function bodies of core, alloc, std and `--extern` crates.
+    pub check_dependency_bodies: bool,
+    /// Parse core, alloc and std from source even when their metadata
+    /// (`.vmeta`) is available.
+    pub std_from_source: bool,
     pub dump_resolutions: bool,
     pub dump_signatures: bool,
     pub dump_types: bool,

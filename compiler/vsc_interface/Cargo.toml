@@ -18,6 +18,7 @@ vsc_hir.workspace = true
 vsc_hir_analysis.workspace = true
 vsc_hir_typeck.workspace = true
 vsc_index.workspace = true
+vsc_metadata.workspace = true
 vsc_middle.workspace = true
 vsc_mir_build.workspace = true
 vsc_mir_transform.workspace = true

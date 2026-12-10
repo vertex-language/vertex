@@ -20,7 +20,7 @@ pub trait CodegenBackend: Send + Sync {
         vec![
             CrateType::Executable,
             CrateType::Dylib,
-            CrateType::Rlib,
+            CrateType::Lib,
             CrateType::Staticlib,
             CrateType::Cdylib,
         ]

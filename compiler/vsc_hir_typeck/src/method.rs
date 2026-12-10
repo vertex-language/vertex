@@ -60,25 +60,46 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         self.tcx.erase_regions(self.tcx.instantiate(self.tcx.type_of(def), args))
     }
 
-    fn inherent_impls(&self) -> Vec<DefId> {
-        self.tcx
-            .defs
-            .iter_enumerated()
-            .filter(|(_, d)| d.kind == DefKind::Impl { of_trait: false })
-            .map(|(id, _)| id.to_def_id())
-            .collect()
+    /// The inherent impls whose self type might unify with `ty`, from the
+    /// crate's impl index.
+    fn inherent_impls(&self, ty: Ty<'tcx>) -> Vec<DefId> {
+        match self.tcx.impl_index() {
+            Some(index) => index.inherent_impls.for_self_ty(self.infcx.shallow_resolve(ty)),
+            None => self
+                .tcx
+                .defs
+                .iter_enumerated()
+                .filter(|(_, d)| d.kind == DefKind::Impl { of_trait: false })
+                .map(|(id, _)| id.to_def_id())
+                .collect(),
+        }
     }
 
+    /// The traits with an associated item named `name` that `want`
+    /// accepts, and that item.
     fn traits_with_item(&self, name: Ident, want: impl Fn(AssocKind) -> bool) -> Vec<(DefId, DefId)> {
         let tcx = self.tcx;
-        tcx.defs
-            .iter_enumerated()
-            .filter(|(_, d)| d.kind == DefKind::Trait)
-            .filter_map(|(id, _)| {
-                let t = id.to_def_id();
-                tcx.associated_items(t).iter().find(|i| i.name == name.name && want(i.kind)).map(|i| (t, i.def_id))
-            })
-            .collect()
+        match tcx.impl_index() {
+            Some(index) => {
+                // The first matching item of each trait, as the scan found.
+                let mut out: Vec<(DefId, DefId)> = Vec::new();
+                for &(t, item, kind) in index.traits_with_item(name.name) {
+                    if want(kind) && out.last().is_none_or(|&(last, _)| last != t) {
+                        out.push((t, item));
+                    }
+                }
+                out
+            }
+            None => tcx
+                .defs
+                .iter_enumerated()
+                .filter(|(_, d)| d.kind == DefKind::Trait)
+                .filter_map(|(id, _)| {
+                    let t = id.to_def_id();
+                    tcx.associated_items(t).iter().find(|i| i.name == name.name && want(i.kind)).map(|i| (t, i.def_id))
+                })
+                .collect(),
+        }
     }
 
     /// Does `ty` implement the trait (or might it, once types are known)?
@@ -98,7 +119,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         let tcx = self.tcx;
         let infcx = self.infcx;
         let mut inherent = Vec::new();
-        for imp in self.inherent_impls() {
+        for imp in self.inherent_impls(ty) {
             let Some(item) = tcx.associated_items(imp).iter().find(|i| i.name == name.name && want(i.kind)) else { continue };
             let matches = infcx.probe(|| {
                 let args = infcx.fresh_args_for_item(imp);

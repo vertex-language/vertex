@@ -86,13 +86,22 @@ pub(crate) fn resolve_imports(r: &mut Resolver<'_>, krate: &Crate) {
     // matching packages up the std layers (`core` → `alloc` → `std`) before
     // resolving user crates so user imports see unified packages (e.g.
     // `import { Layout, alloc, System } from "alloc"`).
+    // When the crate being compiled is itself one of them (building std),
+    // it belongs to the first group: resolved after the re-exports, its own
+    // imports would collide with the names they copied in.
+    let root_is_std = std_crates.contains(&r.crate_name);
     for ext in &krate.extern_crates {
         if std_crates.contains(&ext.name.name) {
             resolve_package(r, ext);
         }
     }
+    if root_is_std {
+        resolve_package(r, &krate.root);
+    }
     reexport_std_layers(r);
-    resolve_package(r, &krate.root);
+    if !root_is_std {
+        resolve_package(r, &krate.root);
+    }
     for ext in &krate.extern_crates {
         if !std_crates.contains(&ext.name.name) {
             resolve_package(r, ext);

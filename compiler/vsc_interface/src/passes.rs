@@ -9,7 +9,8 @@ use vsc_codegen_ssa::CrateInfo;
 use vsc_codegen_ssa::back::link::output_path_for_crate_type;
 use vsc_codegen_ssa::traits::CodegenBackend;
 use vsc_const_eval::{Output as MiriOutput, RunResult};
-use vsc_index::IndexVec;
+use vsc_index::{Idx, IndexVec};
+use vsc_metadata::{CrateMetadata, DepInfo, MetadataStore};
 use vsc_middle::arena::Arena;
 use vsc_middle::query::Providers;
 use vsc_middle::ty::{CtxtInputs, DefInfo, TyCtxt};
@@ -49,7 +50,9 @@ pub struct AnalysisOutcome {
 }
 
 /// Parses, configures (`@cfg`), expands built-ins, and assigns AST node IDs.
-pub fn parse(sess: &Session, input: &Input) -> vsc_ast::Crate {
+/// Dependencies with metadata (`.vmeta`) are loaded rather than parsed:
+/// they come back with the crate, their source files registered.
+pub fn parse(sess: &Session, input: &Input) -> (vsc_ast::Crate, Vec<CrateMetadata>) {
     let mut cfg = default_configuration_with_panic(
         &sess.target_info,
         sess.opts.debug_assertions,
@@ -99,10 +102,16 @@ pub fn parse(sess: &Session, input: &Input) -> vsc_ast::Crate {
     if let Some(p) = auto_std.as_deref() {
         std_libs.push(("std", p));
     }
-    match vsc_expand::expand_crate_with_externs(&sess.psess, path, &ecfg, &externs, &std_libs) {
+    let mut opened = crate::metadata::open_externs(sess);
+    opened.extend(sess.time("find std metadata", || crate::metadata::std_metadata(sess, &cfg)));
+    let names: Vec<&str> = opened.iter().map(|c| c.name.as_str()).collect();
+    let krate = match vsc_expand::expand_crate_with_metadata(&sess.psess, path, &ecfg, &externs, &std_libs, &names) {
         Ok(krate) => krate,
         Err(err) => sess.dcx().fatal(format!("couldn't read `{}`: {err}", path.display())),
-    }
+    };
+    let parsed: Vec<Symbol> = krate.extern_crates.iter().map(|p| p.name.name).chain([krate.root.name.name]).collect();
+    let crates = sess.time("load metadata", || crate::metadata::load(sess, &cfg, &krate.loaded_crates, &parsed, opened));
+    (krate, crates)
 }
 
 /// Locates `library/core/src/core.vs`.
@@ -138,8 +147,17 @@ pub fn find_library(sess: &Session, name: &str) -> Option<std::path::PathBuf> {
 }
 
 /// Resolves names and lowers the expanded AST crate to HIR.
-pub fn resolve_and_lower(sess: &Session, krate: &vsc_ast::Crate) -> (ResolverOutputs, vsc_hir::Crate) {
-    let outputs = vsc_resolve::resolve_crate(&sess.psess, krate);
+pub fn resolve_and_lower(
+    sess: &Session,
+    krate: &vsc_ast::Crate,
+    metadata: &mut [CrateMetadata],
+) -> (ResolverOutputs, vsc_hir::Crate) {
+    let loaded: Vec<_> = metadata.iter().map(|c| c.resolver_data(metadata)).collect();
+    let outputs = vsc_resolve::resolve_crate_with(&sess.psess, krate, &loaded);
+    // Where each crate's definitions landed.
+    for (cdata, root) in metadata.iter_mut().zip(&outputs.loaded_roots) {
+        cdata.base = root.index();
+    }
     if sess.opts.unstable_opts.dump_resolutions {
         print!("{}", vsc_resolve::dump::dump_resolutions(krate, &outputs, &sess.psess.source_map));
     }
@@ -152,6 +170,7 @@ pub fn create_and_enter_global_ctxt<T, F>(
     compiler: &Compiler,
     hir: &vsc_hir::Crate,
     resolved: &ResolverOutputs,
+    metadata: Vec<CrateMetadata>,
     f: F,
 ) -> T
 where
@@ -190,7 +209,44 @@ where
         },
         compiler.sess.opts.clone(),
     );
+    if !metadata.is_empty() {
+        // Lives as long as the compilation; the process ends with it.
+        tcx.set_crate_store(Box::leak(Box::new(MetadataStore::new(metadata))));
+    }
     f(tcx)
+}
+
+/// What the metadata writer needs to know of the crates loaded from
+/// metadata: taken before they move into the `TyCtxt`.
+pub fn metadata_deps(metadata: &[CrateMetadata]) -> Vec<DepInfo> {
+    metadata
+        .iter()
+        .map(|c| DepInfo {
+            name: c.name.to_string(),
+            fingerprint: c.fingerprint,
+            base: c.base,
+            len: c.def_count,
+            file_starts: c.file_starts.clone(),
+        })
+        .collect()
+}
+
+/// Writes the crate's metadata (`--emit=metadata`).
+pub fn write_metadata(tcx: TyCtxt<'_>, sess: &Session, resolved: &ResolverOutputs, deps: &[DepInfo]) {
+    let outputs = sess.output_filenames(tcx.crate_name.as_str(), None);
+    let OutFileName::Real(path) = outputs.path(OutputType::Metadata) else {
+        sess.dcx().fatal("metadata can't be written to standard output");
+    };
+    let bytes = sess.time("encode metadata", || vsc_metadata::encode_metadata(tcx, resolved, deps));
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(err) = fs::create_dir_all(parent)
+    {
+        sess.dcx().fatal(format!("failed to create output directory `{}`: {err}", parent.display()));
+    }
+    if let Err(err) = fs::write(&path, bytes) {
+        sess.dcx().fatal(format!("failed to write metadata `{}`: {err}", path.display()));
+    }
 }
 
 /// Handles crate-aware `--print` requests. Returns `true` when compilation should stop
@@ -253,9 +309,11 @@ pub fn handle_session_prints(sess: &Session, crate_name: Symbol) -> bool {
 /// Runs signature checking, type checking, THIR/MIR building, borrow checking,
 /// and optional MIR interpretation or dumps.
 pub fn analysis(tcx: TyCtxt<'_>, sess: &Session, unpretty_thir: bool) -> AnalysisOutcome {
-    tcx.lang_items();
-    vsc_passes::loops::check_crate(tcx);
-    vsc_hir_analysis::check_crate(tcx);
+    sess.time("lang items and loop checks", || {
+        tcx.lang_items();
+        vsc_passes::loops::check_crate(tcx);
+    });
+    sess.time("item types and signatures", || vsc_hir_analysis::check_crate(tcx));
     if sess.opts.unstable_opts.dump_signatures {
         print!("{}", vsc_hir_analysis::dump::dump_signatures(tcx));
     }
@@ -263,7 +321,7 @@ pub fn analysis(tcx: TyCtxt<'_>, sess: &Session, unpretty_thir: bool) -> Analysi
         return AnalysisOutcome { panicked: false, stop_before_codegen: true };
     }
 
-    vsc_hir_typeck::check_crate(tcx);
+    sess.time("type check bodies", || vsc_hir_typeck::check_crate(tcx));
     if sess.opts.unstable_opts.dump_types {
         print!("{}", vsc_hir_typeck::dump::dump_types(tcx));
     }
@@ -274,12 +332,12 @@ pub fn analysis(tcx: TyCtxt<'_>, sess: &Session, unpretty_thir: bool) -> Analysi
     if unpretty_thir {
         print!("{}", vsc_mir_build::thir_tree(tcx));
     }
-    vsc_mir_build::check_crate(tcx);
+    sess.time("THIR checks", || vsc_mir_build::check_crate(tcx));
     if sess.dcx().has_errors().is_some() {
         return AnalysisOutcome { panicked: false, stop_before_codegen: true };
     }
 
-    vsc_mir_build::build_mir(tcx);
+    sess.time("build MIR", || vsc_mir_build::build_mir(tcx));
     if sess.opts.unstable_opts.validate_mir {
         vsc_mir_build::validate_all(tcx);
     }
@@ -317,10 +375,10 @@ pub fn analysis(tcx: TyCtxt<'_>, sess: &Session, unpretty_thir: bool) -> Analysi
     }
 
     if !dump_or_unpretty {
-        vsc_borrowck::check_crate(tcx);
+        sess.time("borrow check", || vsc_borrowck::check_crate(tcx));
         vsc_passes::entry::check_runtime_attrs(tcx);
         if sess.dcx().has_errors().is_none() {
-            vsc_mir_transform::check_crate_coroutines(tcx);
+            sess.time("coroutine checks", || vsc_mir_transform::check_crate_coroutines(tcx));
         }
     }
     if sess.dcx().has_errors().is_some() {

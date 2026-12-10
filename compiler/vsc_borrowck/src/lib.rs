@@ -29,7 +29,7 @@ pub fn check_crate(tcx: TyCtxt<'_>) {
     for (local, info) in tcx.defs.iter_enumerated() {
         let has_body = tcx.body_owned_by(local).is_some()
             || matches!(info.kind, DefKind::Closure | DefKind::Coroutine);
-        if has_body && info.kind != DefKind::InlineConst {
+        if has_body && info.kind != DefKind::InlineConst && tcx.should_check_body(local) {
             tcx.mir_borrowck(local.to_def_id());
         }
     }

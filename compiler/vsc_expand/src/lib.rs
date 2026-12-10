@@ -47,6 +47,21 @@ pub fn expand_crate_with_externs(
     externs: &[(String, PathBuf)],
     std_libs: &[(&str, &Path)],
 ) -> std::io::Result<Crate> {
+    expand_crate_with_metadata(psess, root, ecfg, externs, std_libs, &[])
+}
+
+/// As [`expand_crate_with_externs`], where the crates named in `metadata`
+/// will be loaded from their `.vmeta` files rather than parsed. A standard
+/// library crate in it is still only used if the root wants it; the ones
+/// to load end up in `Crate::loaded_crates`.
+pub fn expand_crate_with_metadata(
+    psess: &ParseSess,
+    root: &Path,
+    ecfg: &ExpansionConfig<'_>,
+    externs: &[(String, PathBuf)],
+    std_libs: &[(&str, &Path)],
+    metadata: &[&str],
+) -> std::io::Result<Crate> {
     let mut krate = module::load_crate(psess, root, ecfg.crate_name)?;
     let root_name = krate.root.name.name.as_str().to_string();
     let mut loaded: Vec<String> = vec![root_name.clone()];
@@ -57,6 +72,13 @@ pub fn expand_crate_with_externs(
         loaded.push(name.clone());
         let ext = module::load_extern_crate(psess, name, path)?;
         krate.extern_crates.push(ext);
+    }
+    for &name in metadata {
+        let is_std_lib = std_libs.iter().any(|&(n, _)| n == name) || matches!(name, "core" | "alloc" | "std");
+        if !is_std_lib && name != root_name && !loaded.iter().any(|l| l == name) {
+            loaded.push(name.to_string());
+            krate.loaded_crates.push(Symbol::intern(name));
+        }
     }
     let no_core = root_name == "core" || has_package_attr(&krate.root, "noCore");
     let no_alloc = no_core || root_name == "alloc" || has_package_attr(&krate.root, "noStd");
@@ -69,8 +91,12 @@ pub fn expand_crate_with_externs(
         };
         if wanted && !loaded.iter().any(|l| l == name) {
             loaded.push(name.to_string());
-            let ext = module::load_extern_crate(psess, name, path)?;
-            krate.extern_crates.push(ext);
+            if metadata.contains(&name) {
+                krate.loaded_crates.push(Symbol::intern(name));
+            } else {
+                let ext = module::load_extern_crate(psess, name, path)?;
+                krate.extern_crates.push(ext);
+            }
         }
     }
     config::StripUnconfigured { psess, cfg: ecfg.cfg }.visit_crate(&mut krate);

@@ -31,7 +31,7 @@ pub fn codegen_and_write_module(
                 | CrateType::Staticlib
                 | CrateType::Dylib
                 | CrateType::Cdylib
-                | CrateType::Rlib
+                | CrateType::Lib
         )
     });
 

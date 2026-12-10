@@ -11,6 +11,9 @@ mod tests;
 
 use vsc_middle::query::Providers;
 
+pub use instance::foreign_mod_abi;
+pub use layout::eval_const_def_int;
+
 pub fn provide(providers: &mut Providers) {
     providers.repr_options = attrs::repr_options;
     providers.adt_destructor = attrs::adt_destructor;

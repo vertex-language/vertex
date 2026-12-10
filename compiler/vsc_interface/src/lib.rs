@@ -5,6 +5,7 @@
 //! backend behind [`Config`], [`Compiler`], [`run_compiler`], and [`Linker`].
 
 pub mod interface;
+pub mod metadata;
 pub mod passes;
 pub mod queries;
 

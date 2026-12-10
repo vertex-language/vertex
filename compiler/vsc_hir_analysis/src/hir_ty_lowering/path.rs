@@ -406,6 +406,8 @@ impl<'tcx> ItemCtxt<'tcx> {
                 },
                 GenericParamDefKind::Const { .. } => match ci.next() {
                     Some(hir::GenericArg::Const(c)) => GenericArg::Const(self.lower_const_arg(c)),
+                    // In a body, leaving it out infers it, as for types.
+                    None if self.elided == ElidedRegions::Body => GenericArg::Const(self.fresh_const()),
                     _ => GenericArg::Const(tcx.mk_const(ConstKind::Error)),
                 },
             };

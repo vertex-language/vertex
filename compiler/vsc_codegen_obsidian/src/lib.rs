@@ -47,17 +47,19 @@ pub struct OngoingCodegen {
     pub modules: Vec<ModuleCodegen<OwnedObsModule>>,
 }
 
+use vsc_session::time_pass;
+
 impl CodegenBackend for ObsidianCodegenBackend {
     fn name(&self) -> &'static str {
         "obsidian"
     }
 
     fn codegen_crate<'tcx>(&self, tcx: TyCtxt<'tcx>) -> Box<dyn Any> {
-        let cgus = tcx.collect_and_partition_mono_items(());
-        let modules: Vec<ModuleCodegen<OwnedObsModule>> = cgus
-            .iter()
-            .map(|cgu| base::compile_codegen_unit(tcx, cgu))
-            .collect();
+        let time = tcx.options.unstable_opts.time_passes;
+        let cgus = time_pass(time, "monomorphize and partition", || tcx.collect_and_partition_mono_items(()));
+        let modules: Vec<ModuleCodegen<OwnedObsModule>> = time_pass(time, "lower MIR to Obsidian IR", || {
+            cgus.iter().map(|cgu| base::compile_codegen_unit(tcx, cgu)).collect()
+        });
 
         Box::new(OngoingCodegen { modules })
     }
@@ -74,10 +76,12 @@ impl CodegenBackend for ObsidianCodegenBackend {
             .expect("expected OngoingCodegen from ObsidianCodegenBackend::codegen_crate");
 
         let mut compiled_modules = Vec::with_capacity(ongoing.modules.len());
-        for module in ongoing.modules {
-            let compiled = back::write::codegen_and_write_module(sess, outputs, module);
-            compiled_modules.push(compiled);
-        }
+        sess.time("Obsidian: optimize, select instructions, write objects", || {
+            for module in ongoing.modules {
+                let compiled = back::write::codegen_and_write_module(sess, outputs, module);
+                compiled_modules.push(compiled);
+            }
+        });
 
         CompiledModules {
             modules: compiled_modules,

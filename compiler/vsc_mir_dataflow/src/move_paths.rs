@@ -27,6 +27,15 @@ vsc_index::newtype_index! {
 /// (`Class<T>`, `class` types, `Func<F>`).
 pub fn type_is_copy<'tcx>(tcx: TyCtxt<'tcx>, param_env: &ParamEnv<'tcx>, ty: Ty<'tcx>) -> bool {
     let ty = tcx.erase_regions(ty);
+    if let Some(&known) = param_env.copy_cache.borrow().get(&ty) {
+        return known;
+    }
+    let is_copy = compute_type_is_copy(tcx, param_env, ty);
+    param_env.copy_cache.borrow_mut().insert(ty, is_copy);
+    is_copy
+}
+
+fn compute_type_is_copy<'tcx>(tcx: TyCtxt<'tcx>, param_env: &ParamEnv<'tcx>, ty: Ty<'tcx>) -> bool {
     match *ty.kind() {
         TyKind::Bool
         | TyKind::Char

@@ -18,7 +18,8 @@ pub(crate) fn expand_derives(psess: &ParseSess, krate: &mut Crate) {
     // Only expand derives when the standard library is available (not `@noCore`,
     // unless this crate itself is `core`).
     let has_core = krate.root.name.name.as_str() == "core"
-        || krate.extern_crates.iter().any(|e| e.name.name.as_str() == "core");
+        || krate.extern_crates.iter().any(|e| e.name.name.as_str() == "core")
+        || krate.loaded_crates.iter().any(|n| n.as_str() == "core");
     let is_std_crate = matches!(krate.root.name.name.as_str(), "core" | "alloc" | "std");
     expand_package(psess, &mut krate.root, has_core, is_std_crate);
     for ext in &mut krate.extern_crates {

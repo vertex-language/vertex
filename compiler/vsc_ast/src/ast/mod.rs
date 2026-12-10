@@ -30,6 +30,9 @@ pub type AttrVec = Vec<Attribute>;
 pub struct Crate {
     pub root: Package,
     pub extern_crates: Vec<Package>,
+    /// Dependencies loaded from metadata (`.vmeta`) instead of parsed: only
+    /// their names are here, for expansion to know they're present.
+    pub loaded_crates: Vec<vsc_span::Symbol>,
     pub id: NodeId,
     pub span: Span,
 }

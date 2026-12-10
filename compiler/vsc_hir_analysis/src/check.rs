@@ -11,6 +11,10 @@ use vsc_span::def_id::DefId;
 pub(crate) fn check_items(tcx: TyCtxt<'_>) {
     for (local, info) in tcx.defs.iter_enumerated() {
         let def = local.to_def_id();
+        // A crate loaded from metadata was checked when it was built.
+        if tcx.loaded(def).is_some() {
+            continue;
+        }
         match info.kind {
             DefKind::Struct | DefKind::Enum | DefKind::Union | DefKind::Class => {
                 tcx.predicates_of(def);

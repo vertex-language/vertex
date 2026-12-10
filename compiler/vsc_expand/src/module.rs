@@ -34,7 +34,7 @@ pub fn load_crate(psess: &ParseSess, root: &Path, crate_name: Option<&str>) -> s
         dir,
         span,
     };
-    Ok(Crate { root: root_pkg, extern_crates: Vec::new(), id: DUMMY_NODE_ID, span })
+    Ok(Crate { root: root_pkg, extern_crates: Vec::new(), loaded_crates: Vec::new(), id: DUMMY_NODE_ID, span })
 }
 
 /// Loads an external source crate from one of its `.vs` files, or from its

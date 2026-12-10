@@ -36,6 +36,7 @@ pub fn check_crate(tcx: TyCtxt<'_>) {
     for (local, info) in tcx.defs.iter_enumerated() {
         if body_of(tcx, local).is_none()
             || matches!(info.kind, DefKind::Closure | DefKind::Coroutine | DefKind::InlineConst)
+            || !tcx.should_check_body(local)
         {
             continue;
         }
@@ -59,12 +60,13 @@ pub fn thir_tree(tcx: TyCtxt<'_>) -> String {
     out
 }
 
-/// Builds every body's MIR (function literals' too).
+/// Builds every body's MIR (function literals' too). Dependencies' bodies
+/// are left to code generation, which builds the ones it uses.
 pub fn build_mir(tcx: TyCtxt<'_>) {
     for (local, info) in tcx.defs.iter_enumerated() {
         let has_body = body_of(tcx, local).is_some()
             || matches!(info.kind, DefKind::Closure | DefKind::Coroutine);
-        if has_body && info.kind != DefKind::InlineConst {
+        if has_body && info.kind != DefKind::InlineConst && tcx.should_check_body(local) {
             tcx.mir_built(local.to_def_id());
         }
     }
@@ -98,7 +100,8 @@ pub fn validate_all(tcx: TyCtxt<'_>) {
     for (local, info) in tcx.defs.iter_enumerated() {
         let has_body = body_of(tcx, local).is_some()
             || matches!(info.kind, DefKind::Closure | DefKind::Coroutine);
-        if !has_body || info.kind == DefKind::InlineConst {
+        // Loaded crates' MIR was validated when they were built.
+        if !has_body || info.kind == DefKind::InlineConst || tcx.loaded(local.to_def_id()).is_some() {
             continue;
         }
         let body = tcx.mir_built(local.to_def_id());

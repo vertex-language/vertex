@@ -58,6 +58,7 @@ pub fn check_crate(tcx: TyCtxt<'_>) {
     for (local, info) in tcx.defs.iter_enumerated() {
         if body_of(tcx, local).is_some()
             && !matches!(info.kind, DefKind::Closure | DefKind::Coroutine | DefKind::InlineConst)
+            && tcx.should_check_body(local)
         {
             tcx.typeck(local.to_def_id());
         }
@@ -168,12 +169,24 @@ pub struct FnCtxt<'a, 'tcx> {
 pub enum Expectation<'tcx> {
     None,
     HasType(Ty<'tcx>),
+    /// The operand of `as`: only a hint, which a number literal takes when
+    /// it fits (`0xffffffff as uint32` is a `uint32`, as in rustc's
+    /// `ExpectCastableToType`).
+    CastableToType(Ty<'tcx>),
 }
 
 impl<'tcx> Expectation<'tcx> {
     pub fn only_has_type(self) -> Option<Ty<'tcx>> {
         match self {
             Expectation::HasType(t) => Some(t),
+            Expectation::None | Expectation::CastableToType(_) => None,
+        }
+    }
+
+    /// The type, whether required or only hinted.
+    pub fn to_option(self) -> Option<Ty<'tcx>> {
+        match self {
+            Expectation::HasType(t) | Expectation::CastableToType(t) => Some(t),
             Expectation::None => None,
         }
     }
@@ -387,7 +400,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             .map(|a| match *a {
                 GenericArg::Type(t) => GenericArg::Type(self.infcx.replace_fresh(self.tcx.erase_regions(t))),
                 GenericArg::Region(_) => GenericArg::Region(self.tcx.regions.re_erased),
-                c => c,
+                GenericArg::Const(c) => GenericArg::Const(self.infcx.replace_fresh_const(c)),
             })
             .collect();
         self.tcx.mk_args(&v)

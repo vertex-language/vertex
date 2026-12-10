@@ -5,7 +5,11 @@ func main() {
     let b: int32 = 5
     println("{} {} {} {} {}", a + b, a - b, a * b, a / b, a % b)
     let x: uint8 = 200
-    println("{} {} {}", x as int8, -1 as uint32, 300 as uint8)
+    // A literal under `as` takes the cast's type (`-1 as uint32` is an
+    // error, as in rustc), so the wrapping casts go through variables.
+    let minusOne: int32 = -1
+    let big: int32 = 300
+    println("{} {} {}", x as int8, minusOne as uint32, big as uint8)
     let max: int64 = 9223372036854775807
     println("{} {}", max as float64, 3.99 as int32)
     println("{} {} {}", (1 as uint32) << 5, (0xF0 as uint8) >> 4, !(0 as uint16))

@@ -21,6 +21,7 @@ pub mod fold;
 pub mod instance;
 pub mod layout;
 mod generics;
+mod impls;
 mod print;
 mod typeck_results;
 
@@ -30,6 +31,7 @@ use std::hash::{Hash, Hasher};
 pub use adt::{AdtDef, AdtDefData, AdtKind, FieldDef, VariantDef};
 pub use context::{CommonRegions, CommonTypes, CtxtInputs, DefInfo, GlobalCtxt, TyCtxt};
 pub use generics::{GenericParamDef, GenericParamDefKind, Generics};
+pub use impls::{ImplIndex, ImplsBySelf, SimplifiedType};
 pub use instance::{Instance, InstanceKind, principal_trait, unwrap_unsizing_types, vtable_methods};
 pub use layout::TyAndLayout;
 pub use typeck_results::{Adjust, Adjustment, AwaitInfo, OverloadedDeref, TypeckResults};
@@ -280,6 +282,11 @@ impl<'tcx> FnSig<'tcx> {
 }
 
 pub type PolyFnSig<'tcx> = Binder<'tcx, FnSig<'tcx>>;
+
+/// `ConstKind::Infer` numbers from here up are placeholders for const
+/// arguments left out in a body, made while lowering types; type checking
+/// replaces each with a real inference variable (`InferCtxt::replace_fresh`).
+pub const FRESH_CONST_BASE: u32 = 1 << 31;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ConstKind<'tcx> {

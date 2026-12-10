@@ -1,0 +1,18 @@
+[package]
+name = "vsc_metadata"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+vsc_abi.workspace = true
+vsc_ast.workspace = true
+vsc_data_structures.workspace = true
+vsc_hir.workspace = true
+vsc_index.workspace = true
+vsc_middle.workspace = true
+vsc_resolve.workspace = true
+vsc_session.workspace = true
+vsc_span.workspace = true
+vsc_ty_utils.workspace = true

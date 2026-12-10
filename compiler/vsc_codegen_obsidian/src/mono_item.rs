@@ -3,7 +3,7 @@
 use vsc_abi::{FieldsShape, VariantIdx, Variants};
 use vsc_codegen_ssa::mir::{OperandRef, OperandValue, PlaceRef, PlaceValue, align_for_offset};
 use vsc_middle::mono::{MonoItem, MonoItemData};
-use vsc_middle::ty::{ClosureKind, Instance, InstanceKind, Ty, TyKind};
+use vsc_middle::ty::{Instance, InstanceKind, Ty, TyKind};
 
 use crate::builder::{Builder, eval_array_len};
 use crate::callee::{codegen_return, emit_abi_call, unpack_abi_args_into_places};
@@ -67,13 +67,7 @@ fn codegen_closure_once_shim<'tcx>(
 
     // Call the body in its own kind (`Fn` or `FnMut`): either takes the
     // environment by pointer, so the shim's reference works for both.
-    let own_kind = cx
-        .tcx
-        .typeck(closure_def)
-        .closure_kinds
-        .get(&closure_def.expect_local())
-        .copied()
-        .unwrap_or(ClosureKind::Fn);
+    let own_kind = cx.tcx.closure_kind(closure_def);
     let target_inst = Instance::resolve_closure(cx.tcx, closure_def, instance.args, own_kind);
     let target_fn = cx.get_fn(target_inst);
     let target_abi = cx.fn_abi_of_instance(target_inst);

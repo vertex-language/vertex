@@ -135,8 +135,22 @@ impl<'tcx> InferCtxt<'tcx> {
                     _ => fold::super_fold_ty(self, t),
                 }
             }
+            fn fold_const(&mut self, c: Const<'tcx>) -> Const<'tcx> {
+                match *c.kind() {
+                    ConstKind::Infer(v) if v >= vsc_middle::ty::FRESH_CONST_BASE => self.0.next_const_var(),
+                    _ => fold::super_fold_const(self, c),
+                }
+            }
         }
         R(self).fold_ty(ty)
+    }
+
+    /// `replace_fresh` for a lowered const argument.
+    pub fn replace_fresh_const(&self, c: Const<'tcx>) -> Const<'tcx> {
+        match *c.kind() {
+            ConstKind::Infer(v) if v >= vsc_middle::ty::FRESH_CONST_BASE => self.next_const_var(),
+            _ => c,
+        }
     }
 
     fn bind(&self, kind: VarKind, v: u32, ty: Ty<'tcx>) {

@@ -56,6 +56,11 @@ impl FieldDef {
 }
 
 impl<'tcx> AdtDef<'tcx> {
+    /// The definition itself, for metadata.
+    pub fn data(self) -> &'tcx AdtDefData {
+        self.0
+    }
+
     pub fn did(self) -> DefId {
         self.0.did
     }

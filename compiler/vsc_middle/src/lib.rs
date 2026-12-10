@@ -7,6 +7,7 @@
 //! in rustc. There is no incremental cache yet.
 
 pub mod arena;
+pub mod cstore;
 pub mod hir;
 pub mod middle;
 pub mod mir;

@@ -52,12 +52,8 @@ pub fn codegen_fn<'tcx>(
     data: &MonoItemData,
 ) {
     let def_id = instance.def_id();
-    let has_body = if let Some(local) = def_id.as_local() {
-        cx.tcx.body_owned_by(local).is_some()
-            || matches!(cx.tcx.def_kind(def_id), DefKind::Closure | DefKind::Coroutine)
-    } else {
-        false
-    };
+    let has_body = def_id.is_local()
+        && (cx.tcx.has_body(def_id) || matches!(cx.tcx.def_kind(def_id), DefKind::Closure | DefKind::Coroutine));
     let llfn = cx.get_fn(instance);
     if !has_body {
         return;

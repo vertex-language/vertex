@@ -21,7 +21,12 @@ fn vertex_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_vertex"))
 }
 
+/// The compiler `vertex` runs: `VERTEX_TEST_VSC` (`./x test` sets it to
+/// the vsc it just built), else the one next to this `vertex`.
 fn vsc_bin() -> PathBuf {
+    if let Some(v) = std::env::var_os("VERTEX_TEST_VSC") {
+        return PathBuf::from(v);
+    }
     let v = vertex_bin();
     let name = if cfg!(windows) { "vsc.exe" } else { "vsc" };
     v.with_file_name(name)

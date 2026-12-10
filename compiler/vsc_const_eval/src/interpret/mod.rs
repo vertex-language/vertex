@@ -503,10 +503,10 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
     /// anonymous constant.
     fn eval_const_item(&mut self, d: DefId, args: GenericArgsRef<'tcx>) -> InterpResult<Value<'tcx>> {
         let (d, args) = self.resolve(d, args);
-        if !d.is_local() || self.tcx.body_owned_by(d.expect_local()).is_none() {
+        if !self.tcx.has_body(d) {
             return self.unsupported(format!("evaluating `{}`, which has no body", self.tcx.def_path_str(d)));
         }
-        let body = self.tcx.mir_built(d);
+        let body = self.tcx.mir_for_ctfe(d);
         self.call_body(body, args, Vec::new(), Vec::new())
     }
 
@@ -518,7 +518,7 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
         if foreign {
             return self.unsupported(format!("using extern static `{}`", self.tcx.def_path_str(d)));
         }
-        let body = self.tcx.mir_built(d);
+        let body = self.tcx.mir_for_ctfe(d);
         let v = self.call_body(body, &[], Vec::new(), Vec::new())?;
         let a = self.allocate(v);
         self.statics.insert(d, a);
@@ -821,14 +821,14 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                     return Ok(());
                 }
                 let Some(local) = def.as_local() else { return self.unsupported("calling a function from another crate") };
-                if tcx.body_owned_by(local).is_none() && tcx.def_kind(def) != DefKind::Closure {
+                if !tcx.has_body(local.to_def_id()) && tcx.def_kind(def) != DefKind::Closure {
                     let what = match tcx.opt_parent(def).map(|p| tcx.def_kind(p)) {
                         Some(DefKind::ForeignMod) => "foreign function",
                         _ => "function without a body",
                     };
                     return self.unsupported(format!("calling {what} `{}`", tcx.def_path_str(def)));
                 }
-                let body = tcx.mir_built(def);
+                let body = tcx.mir_for_ctfe(def);
                 self.push_frame(body, args, vals, Some((dest, target)), Vec::new());
                 Ok(())
             }
@@ -837,7 +837,7 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                 let env = self.allocate(Value::Closure { def, args, captures });
                 let mut all = vec![Value::Ptr(Pointer { alloc: env, path: Vec::new() })];
                 all.extend(vals);
-                let body = tcx.mir_built(def);
+                let body = tcx.mir_for_ctfe(def);
                 self.push_frame(body, args, all, Some((dest, target)), vec![env]);
                 Ok(())
             }
@@ -880,21 +880,7 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
         if let Some(n) = self.intrinsic_names.get(&def) {
             return *n;
         }
-        let name = def.as_local().and_then(|l| {
-            self.tcx.owner_attrs(l).iter().find_map(|a| {
-                let vsc_ast::AttrKind::Normal(n) = &a.kind else { return None };
-                if a.name()?.as_str() != "intrinsic" {
-                    return None;
-                }
-                match &n.args {
-                    vsc_ast::AttrArgs::Delimited(d) => {
-                        let text = vsc_ast_pretty::pprust::tts_to_string(&d.tokens);
-                        Some(Symbol::intern(text.trim().trim_matches('"')))
-                    }
-                    _ => None,
-                }
-            })
-        });
+        let name = self.tcx.intrinsic_name(def);
         self.intrinsic_names.insert(def, name);
         name
     }

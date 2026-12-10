@@ -36,7 +36,9 @@ cd vertex && ./x build
 ```
 
 `rustup` picks the right Rust toolchain for you. The build writes `vertex`
-(`target/debug/vertex`) and the compiler `vsc` (`target/debug/vsc`).
+(`target/release/vertex`) and the compiler `vsc` (`target/release/vsc`).
+`./x build --debug` builds unoptimized binaries in `target/debug` instead, for
+working on the compiler; they compile Vertex code about 14 times slower.
 
 ### Run your first program
 

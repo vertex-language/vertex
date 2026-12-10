@@ -9,6 +9,22 @@ use vsc_target::spec::{PanicStrategy, Target};
 use crate::ParseSess;
 use crate::config::{CrateType, Options, OutFileName, OutputFilenames, TargetInfo};
 
+static TIME_DEPTH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// [`Session::time`] for code that has the flag but no `Session`.
+pub fn time_pass<R>(enabled: bool, what: &str, f: impl FnOnce() -> R) -> R {
+    use std::sync::atomic::Ordering;
+    if !enabled {
+        return f();
+    }
+    let depth = TIME_DEPTH.fetch_add(1, Ordering::Relaxed);
+    let start = std::time::Instant::now();
+    let r = f();
+    TIME_DEPTH.fetch_sub(1, Ordering::Relaxed);
+    eprintln!("time: {:>8.3}s  {}{what}", start.elapsed().as_secs_f64(), "  ".repeat(depth));
+    r
+}
+
 /// Shared state for a single compiler invocation (`rustc_session::Session`).
 pub struct Session {
     pub opts: Options,
@@ -30,6 +46,12 @@ impl Session {
         let target = target_info.to_target()?;
         let sysroot = resolve_sysroot(&opts);
         Ok(Self { opts, host, target, target_info, psess, sysroot })
+    }
+
+    /// Runs `f`, and with `-Z time-passes` prints how long it took, indented
+    /// by how many timed passes enclose it (rustc's `Session::time`).
+    pub fn time<R>(&self, what: &str, f: impl FnOnce() -> R) -> R {
+        time_pass(self.opts.unstable_opts.time_passes, what, f)
     }
 
     #[inline]

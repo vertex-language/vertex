@@ -70,6 +70,11 @@ fn eval_hir_const_int(tcx: TyCtxt<'_>, expr: &hir::Expr) -> Option<i128> {
         hir::ExprKind::Block(b, _) => b.expr.as_deref().and_then(|e| eval_hir_const_int(tcx, e)),
         hir::ExprKind::Path(hir::QPath::Resolved(_, p)) => {
             if let hir::def::Res::Def(DefKind::Const | DefKind::AssocConst, def_id) = p.res
+                && let Some(cs) = tcx.loaded(def_id)
+            {
+                return cs.const_int(def_id);
+            }
+            if let hir::def::Res::Def(DefKind::Const | DefKind::AssocConst, def_id) = p.res
                 && let Some(local) = def_id.as_local()
                 && let Some(body_id) = tcx.body_owned_by(local)
             {
@@ -84,7 +89,12 @@ fn eval_hir_const_int(tcx: TyCtxt<'_>, expr: &hir::Expr) -> Option<i128> {
     }
 }
 
-fn eval_const_def_int(tcx: TyCtxt<'_>, def_id: DefId) -> Option<i128> {
+/// The value of a constant whose body is a simple integer expression: an
+/// enum discriminant, an array length.
+pub fn eval_const_def_int(tcx: TyCtxt<'_>, def_id: DefId) -> Option<i128> {
+    if let Some(cs) = tcx.loaded(def_id) {
+        return cs.const_int(def_id);
+    }
     let local = def_id.as_local()?;
     let body_id = match tcx.hir_node(local)? {
         vsc_middle::hir::map::Node::AnonConst(ac) => ac.body,

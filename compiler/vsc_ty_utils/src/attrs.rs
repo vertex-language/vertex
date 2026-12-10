@@ -145,11 +145,18 @@ fn parse_repr_tokens(tokens: &[TokenTree], repr: &mut ReprOptions) {
 
 pub(crate) fn adt_destructor(tcx: TyCtxt<'_>, def_id: DefId) -> Option<DefId> {
     let drop_trait = tcx.lang_items().get(LangItem::Drop)?;
-    for (local, info) in tcx.defs.iter_enumerated() {
-        if info.kind != (DefKind::Impl { of_trait: true }) {
-            continue;
-        }
-        let imp_def = local.to_def_id();
+    // Only the `Drop` impls, from the crate's impl index; walking every
+    // definition here, once per type, was a hot spot in monomorphization.
+    let drop_impls: Vec<DefId> = match tcx.impl_index() {
+        Some(index) => index.trait_impls(drop_trait).all.clone(),
+        None => tcx
+            .defs
+            .iter_enumerated()
+            .filter(|(_, info)| info.kind == (DefKind::Impl { of_trait: true }))
+            .map(|(local, _)| local.to_def_id())
+            .collect(),
+    };
+    for imp_def in drop_impls {
         let Some(trait_ref) = tcx.impl_trait_ref(imp_def) else {
             continue;
         };

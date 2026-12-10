@@ -86,12 +86,7 @@ fn fn_sig_for_instance<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> ty:
             let env_ty = match instance.def {
                 InstanceKind::ClosureOnceShim { .. } => ty,
                 _ => {
-                    let closure_kind = tcx
-                        .typeck(def_id)
-                        .closure_kinds
-                        .get(&def_id.expect_local())
-                        .copied()
-                        .unwrap_or(ty::ClosureKind::Fn);
+                    let closure_kind = tcx.closure_kind(def_id);
                     match closure_kind {
                         ty::ClosureKind::Fn => {
                             tcx.mk_ref(tcx.regions.re_erased, ty, Mutability::Not)

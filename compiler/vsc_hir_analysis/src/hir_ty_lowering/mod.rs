@@ -333,7 +333,7 @@ impl<'tcx> ItemCtxt<'tcx> {
                         .map(|i| match g.param_at(i, self.tcx).kind {
                             GenericParamDefKind::Lifetime => GenericArg::Region(self.tcx.regions.re_erased),
                             GenericParamDefKind::Type { .. } => GenericArg::Type(self.fresh_ty()),
-                            GenericParamDefKind::Const { .. } => GenericArg::Const(self.tcx.mk_const(ConstKind::Error)),
+                            GenericParamDefKind::Const { .. } => GenericArg::Const(self.fresh_const()),
                         })
                         .collect();
                     return self.tcx.mk_adt(adt, self.tcx.mk_args(&args));
@@ -356,6 +356,14 @@ impl<'tcx> ItemCtxt<'tcx> {
     fn fresh_ty(&mut self) -> Ty<'tcx> {
         self.fresh += 1;
         self.tcx.mk_ty(TyKind::Infer(InferTy::Fresh(self.fresh - 1)))
+    }
+
+    /// A const argument left out in a body (`Buf { bytes }` for a
+    /// `Buf<const N: uint>`): a placeholder that type checking replaces with
+    /// an inference variable, as `fresh_ty` is for types.
+    pub(crate) fn fresh_const(&mut self) -> Const<'tcx> {
+        self.fresh += 1;
+        self.tcx.mk_const(ConstKind::Infer(vsc_middle::ty::FRESH_CONST_BASE + self.fresh - 1))
     }
 
     pub fn lower_array_len(&mut self, c: &hir::AnonConst) -> Const<'tcx> {

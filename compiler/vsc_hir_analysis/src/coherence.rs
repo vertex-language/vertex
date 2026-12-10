@@ -50,7 +50,9 @@ pub(crate) fn check(tcx: TyCtxt<'_>) {
         match info.kind {
             DefKind::Impl { of_trait: false } => {}
             DefKind::Impl { of_trait: true } => {
-                check_duplicates_within(tcx, def);
+                if tcx.loaded(def).is_none() {
+                    check_duplicates_within(tcx, def);
+                }
                 continue;
             }
             _ => continue,

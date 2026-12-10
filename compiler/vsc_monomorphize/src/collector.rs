@@ -42,7 +42,7 @@ pub fn collect_crate_mono_items<'tcx>(tcx: TyCtxt<'tcx>) -> FxHashSet<MonoItem<'
     }
 
     let is_library = tcx.options.crate_types.iter().any(|ct| {
-        matches!(ct, CrateType::Rlib | CrateType::Dylib | CrateType::Cdylib | CrateType::Staticlib)
+        matches!(ct, CrateType::Lib | CrateType::Dylib | CrateType::Cdylib | CrateType::Staticlib)
     });
 
     for (local, info) in tcx.defs.iter_enumerated() {
@@ -52,7 +52,10 @@ pub fn collect_crate_mono_items<'tcx>(tcx: TyCtxt<'tcx>) -> FxHashSet<MonoItem<'
             continue;
         }
         let is_exported = attrs.contains_extern_indicator() || attrs.used();
-        let is_pub_non_generic = is_library && matches!(info.kind, DefKind::Fn | DefKind::AssocFn);
+        // A library's own functions are roots; its dependencies' are code
+        // generated only where the library uses them.
+        let is_pub_non_generic =
+            is_library && matches!(info.kind, DefKind::Fn | DefKind::AssocFn) && !tcx.is_dependency_def(local);
 
         if is_exported || is_pub_non_generic {
             match info.kind {
@@ -82,9 +85,7 @@ pub fn collect_crate_mono_items<'tcx>(tcx: TyCtxt<'tcx>) -> FxHashSet<MonoItem<'
                 collect_instance(tcx, instance, &mut visited, &mut worklist);
             }
             MonoItem::Static(def_id) => {
-                if let Some(local) = def_id.as_local()
-                    && tcx.body_owned_by(local).is_some()
-                {
+                if tcx.has_body(def_id) {
                     collect_body(
                         tcx,
                         Instance::mono(tcx, def_id),
@@ -173,9 +174,8 @@ fn collect_instance<'tcx>(
         | InstanceKind::FnPtrShim(def_id, _)
         | InstanceKind::ReifyShim(def_id)
         | InstanceKind::VTableShim(def_id) => {
-            if let Some(local) = def_id.as_local()
-                && (tcx.body_owned_by(local).is_some()
-                    || matches!(tcx.defs[local].kind, DefKind::Closure | DefKind::Coroutine))
+            if tcx.has_body(def_id)
+                || def_id.as_local().is_some_and(|l| matches!(tcx.defs[l].kind, DefKind::Closure | DefKind::Coroutine))
             {
                 let body = tcx.optimized_mir(def_id);
                 collect_body(tcx, instance, body, visited, worklist);

@@ -232,12 +232,7 @@ impl<'tcx> Instance<'tcx> {
         requested_kind: ClosureKind,
     ) -> Self {
         let erased = tcx.erase_regions_args(args);
-        let closure_kind = tcx
-            .typeck(def_id)
-            .closure_kinds
-            .get(&def_id.expect_local())
-            .copied()
-            .unwrap_or(ClosureKind::Fn);
+        let closure_kind = tcx.closure_kind(def_id);
         // rustc's `needs_fn_once_shim`: only a call through `FnOnce` of a
         // closure that takes its environment by reference needs the by-value
         // shim. A `Fn` closure called through `FnMut` takes `&mut env` where

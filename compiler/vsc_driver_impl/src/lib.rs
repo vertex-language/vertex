@@ -16,6 +16,7 @@ use vsc_interface::{
     Config, Input, Linker, create_and_enter_global_ctxt, handle_session_prints, passes,
     resolve_and_lower,
 };
+use vsc_session::config::OutputType;
 use vsc_session::{ParseSess, Session};
 use vsc_span::SourceMap;
 
@@ -66,7 +67,7 @@ pub fn run_compiler(args: &[String]) -> ExitCode {
 
     vsc_interface::run_compiler(config, |compiler| {
         let sess = &compiler.sess;
-        let krate = passes::parse(sess, &input);
+        let (krate, mut metadata) = sess.time("parse and expand (with dependencies)", || passes::parse(sess, &input));
 
         if let Some(unpretty_ast) = unpretty.filter(|u| u.is_ast()) {
             print_crate(&sess.psess, &krate, unpretty_ast);
@@ -76,7 +77,8 @@ pub fn run_compiler(args: &[String]) -> ExitCode {
         let mut program_panicked = false;
         let stop_after_parse = parse_only || unpretty.is_some_and(Unpretty::is_ast);
         if !stop_after_parse {
-            let (resolved, hir) = resolve_and_lower(sess, &krate);
+            let (resolved, hir) =
+                sess.time("resolve and lower to HIR", || resolve_and_lower(sess, &krate, &mut metadata));
             if handle_session_prints(sess, resolved.crate_name) {
                 return if compiler.dcx().has_errors().is_some() {
                     compiler.dcx().print_error_count();
@@ -93,22 +95,32 @@ pub fn run_compiler(args: &[String]) -> ExitCode {
                 // don't repeat earlier ones.
                 None | Some(Unpretty::ThirTree) if compiler.dcx().has_errors().is_none() => {
                     let unpretty_thir = unpretty == Some(Unpretty::ThirTree);
+                    let deps = passes::metadata_deps(&metadata);
                     let (outcome, linker) =
-                        create_and_enter_global_ctxt(compiler, &hir, &resolved, |tcx| {
-                            let outcome = passes::analysis(tcx, sess, unpretty_thir);
+                        create_and_enter_global_ctxt(compiler, &hir, &resolved, metadata, |tcx| {
+                            let outcome = sess.time("analysis", || passes::analysis(tcx, sess, unpretty_thir));
+                            if sess.opts.output_types.contains_key(OutputType::Metadata)
+                                && !unpretty_thir
+                                && !outcome.panicked
+                                && sess.dcx().has_errors().is_none()
+                            {
+                                passes::write_metadata(tcx, sess, &resolved, &deps);
+                            }
                             let linker = (!outcome.stop_before_codegen && !outcome.panicked)
                                 .then(|| {
-                                    Linker::codegen_and_build_linker(
-                                        tcx,
-                                        sess,
-                                        compiler.codegen_backend.as_ref(),
-                                    )
+                                    sess.time("codegen", || {
+                                        Linker::codegen_and_build_linker(
+                                            tcx,
+                                            sess,
+                                            compiler.codegen_backend.as_ref(),
+                                        )
+                                    })
                                 });
                             (outcome, linker)
                         });
                     program_panicked = outcome.panicked;
                     if let Some(linker) = linker {
-                        linker.link(sess, compiler.codegen_backend.as_ref());
+                        sess.time("write objects and link", || linker.link(sess, compiler.codegen_backend.as_ref()));
                     }
                 }
                 None | Some(Unpretty::Ast | Unpretty::AstTree | Unpretty::ThirTree) => {}

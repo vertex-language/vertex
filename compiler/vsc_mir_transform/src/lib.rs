@@ -24,20 +24,12 @@ pub fn provide(providers: &mut Providers) {
 /// Checks every coroutine in the root crate for blocking `sync` lock guards
 /// held across `.await` points (`lockAcrossAwait` lint).
 pub fn check_crate_coroutines(tcx: TyCtxt<'_>) {
-    use vsc_span::def_id::CRATE_DEF_ID;
-
     for (local, info) in tcx.defs.iter_enumerated() {
-        if info.kind != DefKind::Coroutine {
+        // A lint: only for the crate being compiled, never its dependencies.
+        if info.kind != DefKind::Coroutine || tcx.is_dependency_def(local) {
             continue;
         }
         let def_id = local.to_def_id();
-        let mut root = def_id;
-        while let Some(p) = tcx.opt_parent(root) {
-            root = p;
-        }
-        if root != CRATE_DEF_ID.to_def_id() {
-            continue;
-        }
         if tcx.is_lint_allowed(def_id, vsc_span::sym::lockAcrossAwait) {
             continue;
         }

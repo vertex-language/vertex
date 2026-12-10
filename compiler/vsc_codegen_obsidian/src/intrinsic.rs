@@ -18,20 +18,7 @@ pub fn intrinsic_name<'tcx>(
     cx: &crate::context::CodegenCx<'tcx>,
     def_id: DefId,
 ) -> Option<Symbol> {
-    let local = def_id.as_local()?;
-    cx.tcx.owner_attrs(local).iter().find_map(|a| {
-        let vsc_ast::AttrKind::Normal(n) = &a.kind else {
-            return None;
-        };
-        if a.name()?.as_str() != "intrinsic" {
-            return None;
-        }
-        if let vsc_ast::AttrArgs::Delimited(d) = &n.args {
-            let text = vsc_ast_pretty::pprust::tts_to_string(&d.tokens);
-            return Some(Symbol::intern(text.trim().trim_matches('"')));
-        }
-        None
-    })
+    cx.tcx.intrinsic_name(def_id)
 }
 
 /// Attempts to lower an `InstanceKind::Intrinsic(def_id)` or intercepted lang-item call directly.

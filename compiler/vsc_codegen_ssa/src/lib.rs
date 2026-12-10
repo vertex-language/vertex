@@ -47,19 +47,26 @@ pub struct CrateInfo {
 impl CrateInfo {
     pub fn new(tcx: TyCtxt<'_>) -> Self {
         let mut used_libraries = tcx.options.libs.clone();
+        // `@link` attributes in the crate and the crates parsed with it, then
+        // those of the crates loaded from metadata.
+        let mut links = Vec::new();
         for (local, _) in tcx.defs.iter_enumerated() {
             for attr in tcx.owner_attrs(local) {
-                if let Some((name, kind_str)) = attr.parse_link_attr() {
-                    let kind = match kind_str.as_deref() {
-                        Some("framework") => NativeLibKind::Framework,
-                        Some("dylib") => NativeLibKind::Dylib,
-                        Some("static") => NativeLibKind::Static { bundle: None, whole_archive: None },
-                        _ => NativeLibKind::Unspecified,
-                    };
-                    if !used_libraries.iter().any(|l| l.name == name && l.kind == kind) {
-                        used_libraries.push(NativeLib { name, kind });
-                    }
+                if let Some(link) = attr.parse_link_attr() {
+                    links.push(link);
                 }
+            }
+        }
+        links.extend(tcx.loaded_native_libs());
+        for (name, kind_str) in links {
+            let kind = match kind_str.as_deref() {
+                Some("framework") => NativeLibKind::Framework,
+                Some("dylib") => NativeLibKind::Dylib,
+                Some("static") => NativeLibKind::Static { bundle: None, whole_archive: None },
+                _ => NativeLibKind::Unspecified,
+            };
+            if !used_libraries.iter().any(|l| l.name == name && l.kind == kind) {
+                used_libraries.push(NativeLib { name, kind });
             }
         }
         Self {

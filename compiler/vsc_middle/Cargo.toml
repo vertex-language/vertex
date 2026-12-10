@@ -9,6 +9,7 @@ license.workspace = true
 vsc_abi.workspace = true
 vsc_arena.workspace = true
 vsc_ast.workspace = true
+vsc_ast_pretty.workspace = true
 vsc_data_structures.workspace = true
 vsc_errors.workspace = true
 vsc_hir.workspace = true

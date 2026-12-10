@@ -41,6 +41,7 @@ vsc_index = { path = "compiler/vsc_index" }
 vsc_infer = { path = "compiler/vsc_infer" }
 vsc_interface = { path = "compiler/vsc_interface" }
 vsc_lexer = { path = "compiler/vsc_lexer" }
+vsc_metadata = { path = "compiler/vsc_metadata" }
 vsc_middle = { path = "compiler/vsc_middle" }
 vsc_mir_build = { path = "compiler/vsc_mir_build" }
 vsc_mir_dataflow = { path = "compiler/vsc_mir_dataflow" }

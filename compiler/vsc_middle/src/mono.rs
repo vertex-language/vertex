@@ -87,7 +87,7 @@ impl<'tcx> MonoItem<'tcx> {
         match *self {
             MonoItem::Fn(instance) => {
                 let def_id = instance.def_id();
-                if def_id.is_local() && tcx.body_owned_by(def_id.expect_local()).is_some() {
+                if tcx.has_body(def_id) {
                     let mir = tcx.optimized_mir(def_id);
                     mir.basic_blocks.len().saturating_mul(4).max(1)
                 } else {

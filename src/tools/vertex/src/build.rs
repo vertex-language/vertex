@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use crate::manifest::{self, DepSpec, Manifest, PackageInfo};
-use crate::resolve::{self, ResolvedGraph, UpdateMode};
+use crate::resolve::{self, ResolvedDep, ResolvedGraph, UpdateMode};
 
 pub fn find_vsc() -> PathBuf {
     if let Ok(v) = std::env::var("VSC")
@@ -173,6 +173,7 @@ fn build_package(
     let profile_dir = target_root.join(if release { "release" } else { "debug" });
     fs::create_dir_all(&profile_dir)
         .map_err(|e| format!("could not create `{}`: {e}", profile_dir.display()))?;
+    build_dependencies(&graph, &profile_dir, release)?;
 
     let stem = manifest::binary_stem(&pkg.name);
     if let Some(bin_src) = &targets.bin {
@@ -187,6 +188,7 @@ fn build_package(
                 release,
                 test: false,
                 graph: &graph,
+                deps_from: Some(&profile_dir),
                 extra_extern: None,
             },
         )?;
@@ -194,7 +196,7 @@ fn build_package(
     }
 
     if let Some(lib_src) = &targets.lib {
-        let out = profile_dir.join(format!("lib{}.rlib", stem.replace('-', "_")));
+        let out = profile_dir.join(format!("lib{}.vlib", stem.replace('-', "_")));
         run_vsc(
             &VscInvocation {
                 input: lib_src,
@@ -204,6 +206,7 @@ fn build_package(
                 release,
                 test: false,
                 graph: &graph,
+                deps_from: Some(&profile_dir),
                 extra_extern: None,
             },
         )?;
@@ -240,6 +243,7 @@ pub fn cmd_run(file: Option<&str>, release: bool, prog_args: &[String]) -> Resul
             release,
             test: false,
             graph: &empty,
+            deps_from: None,
             extra_extern: None,
         });
         if let Err(e) = compile_res {
@@ -296,6 +300,8 @@ fn test_package(
     let profile_dir = target_root.join(if release { "release" } else { "debug" }).join("deps");
     fs::create_dir_all(&profile_dir)
         .map_err(|e| format!("could not create `{}`: {e}", profile_dir.display()))?;
+    let base_dir = profile_dir.parent().unwrap_or(&profile_dir).to_path_buf();
+    build_dependencies(&graph, &base_dir, release)?;
 
     let stem = manifest::binary_stem(&pkg.name);
     let unit_root = targets
@@ -317,6 +323,7 @@ fn test_package(
         release,
         test: true,
         graph: &graph,
+        deps_from: Some(&base_dir),
         extra_extern: None,
     })?;
     let code = run_binary(&unit_bin, filters)?;
@@ -337,6 +344,7 @@ fn test_package(
             release,
             test: true,
             graph: &graph,
+            deps_from: Some(&base_dir),
             extra_extern: Some((&pkg.name, lib_root)),
         })?;
         let code = run_binary(&test_bin, filters)?;
@@ -399,6 +407,116 @@ pub fn cmd_clean() -> Result<(), String> {
     Ok(())
 }
 
+/// Where a dependency's metadata is written.
+fn dep_metadata(profile_dir: &Path, dep: &ResolvedDep) -> PathBuf {
+    // Scoped names (`@acme/web`) hold `/`: escape them into one file name.
+    let file_name = dep.name.replace('%', "%25").replace('@', "%40").replace('/', "%2F");
+    profile_dir.join("deps").join(format!("{file_name}.vmeta"))
+}
+
+/// Builds each dependency once, as its own crate, into metadata
+/// (`deps/<name>.vmeta`), as cargo builds each dependency's `.rmeta`.
+///
+/// That build checks the dependency's bodies, and crates using it load its
+/// metadata instead of parsing it again. Dependencies are built in order,
+/// each against the metadata of those it depends on; a stamp records the
+/// sources and compiler they were built with, so later builds skip them
+/// until either changes.
+fn build_dependencies(graph: &ResolvedGraph, profile_dir: &Path, release: bool) -> Result<(), String> {
+    if graph.deps.is_empty() {
+        return Ok(());
+    }
+    let vsc = find_vsc();
+    let mut key = crate::sha256::Sha256::new();
+    key.update(if release { b"release" } else { b"debug" });
+    if let Ok(meta) = fs::metadata(&vsc) {
+        let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+        key.update(format!("{}:{}:{:?}", vsc.display(), meta.len(), mtime).as_bytes());
+    }
+    for dep in &graph.deps {
+        key.update(dep.name.as_bytes());
+        key.update(crate::sha256::hash_package_dir(&dep.dir)?.as_bytes());
+    }
+    let stamp = crate::sha256::hex(&key.finalize());
+
+    let deps_dir = profile_dir.join("deps");
+    fs::create_dir_all(&deps_dir).map_err(|e| format!("could not create `{}`: {e}", deps_dir.display()))?;
+    let stamp_path = deps_dir.join("stamp");
+    if fs::read_to_string(&stamp_path).is_ok_and(|s| s == stamp)
+        && graph.deps.iter().all(|d| dep_metadata(profile_dir, d).is_file())
+    {
+        return Ok(());
+    }
+    let _ = fs::remove_file(&stamp_path);
+    for dep in build_order(graph)? {
+        let root = manifest::discover_targets(&dep.dir)
+            .lib
+            .ok_or_else(|| format!("dependency `{}` has no library in `{}`", dep.name, dep.dir.display()))?;
+        let mut cmd = Command::new(&vsc);
+        cmd.arg("--crate-name").arg(&dep.name);
+        cmd.arg("--crate-type").arg("lib");
+        cmd.arg("--emit=metadata");
+        if release {
+            cmd.arg("-O");
+        }
+        // Only what the dependency itself depends on, directly or not: any
+        // other package could import this one, which isn't an extern here.
+        for other in dependency_closure(graph, dep)? {
+            cmd.arg("--extern").arg(format!("{}={}", other.name, dep_metadata(profile_dir, other).display()));
+        }
+        cmd.arg("-o").arg(dep_metadata(profile_dir, dep));
+        cmd.arg(&root);
+        let status = cmd.status().map_err(|e| format!("failed to run `{}`: {e}", vsc.display()))?;
+        if !status.success() {
+            return Err(format!("dependency `{}` failed to compile", dep.name));
+        }
+    }
+    fs::write(&stamp_path, &stamp).map_err(|e| format!("could not write `{}`: {e}", stamp_path.display()))?;
+    Ok(())
+}
+
+/// The dependencies, each after every dependency it has.
+fn build_order(graph: &ResolvedGraph) -> Result<Vec<&ResolvedDep>, String> {
+    let mut order: Vec<&ResolvedDep> = Vec::new();
+    while order.len() < graph.deps.len() {
+        let before = order.len();
+        for dep in &graph.deps {
+            if order.iter().any(|d| d.name == dep.name) {
+                continue;
+            }
+            let needs = dependency_closure(graph, dep)?;
+            if needs.iter().all(|n| order.iter().any(|d| d.name == n.name)) {
+                order.push(dep);
+            }
+        }
+        if order.len() == before {
+            return Err("dependencies depend on each other in a cycle".to_string());
+        }
+    }
+    Ok(order)
+}
+
+/// The packages in `graph` that `dep` depends on, directly or through
+/// others, from their `vs.mod` files. A package without one has none.
+fn dependency_closure<'g>(graph: &'g ResolvedGraph, dep: &ResolvedDep) -> Result<Vec<&'g ResolvedDep>, String> {
+    let mut seen: Vec<&ResolvedDep> = Vec::new();
+    let mut stack = vec![dep.dir.clone()];
+    while let Some(dir) = stack.pop() {
+        let manifest_path = dir.join("vs.mod");
+        if !manifest_path.is_file() {
+            continue;
+        }
+        for name in Manifest::load(&manifest_path)?.dependencies.keys() {
+            let Some(found) = graph.deps.iter().find(|d| &d.name == name) else { continue };
+            if found.name != dep.name && !seen.iter().any(|d| d.name == found.name) {
+                seen.push(found);
+                stack.push(found.dir.clone());
+            }
+        }
+    }
+    Ok(seen)
+}
+
 struct VscInvocation<'a> {
     input: &'a Path,
     crate_name: &'a str,
@@ -407,6 +525,8 @@ struct VscInvocation<'a> {
     release: bool,
     test: bool,
     graph: &'a ResolvedGraph,
+    /// The profile folder holding the dependencies' metadata.
+    deps_from: Option<&'a Path>,
     extra_extern: Option<(&'a str, &'a Path)>,
 }
 
@@ -422,8 +542,11 @@ fn run_vsc(inv: &VscInvocation<'_>) -> Result<(), String> {
         cmd.arg("--test");
     }
     for dep in &inv.graph.deps {
-        cmd.arg("--extern")
-            .arg(format!("{}={}", dep.name, dep.lib_root.display()));
+        let location = match inv.deps_from {
+            Some(dir) => dep_metadata(dir, dep),
+            None => dep.lib_root.clone(),
+        };
+        cmd.arg("--extern").arg(format!("{}={}", dep.name, location.display()));
     }
     if let Some((name, path)) = inv.extra_extern {
         cmd.arg("--extern").arg(format!("{name}={}", path.display()));

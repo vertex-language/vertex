@@ -83,7 +83,7 @@ Options:
     -V, --version           Print the version
     -vV                     Print verbose version information
         --crate-name NAME   Name of the crate
-        --crate-type TYPE   bin, lib, rlib, staticlib, dylib, cdylib
+        --crate-type TYPE   bin, lib, staticlib, dylib, cdylib
         --edition 2024      Vertex has one edition; 2024 is accepted
         --error-format FMT  human or short
         --color WHEN        auto, always or never
@@ -102,6 +102,12 @@ Options:
     -g                      Equivalent to -C debuginfo=2
         --print INFO        Compiler information to print on stdout
     -Z parse-only           Stop after parsing
+    -Z time-passes          Print how long each compiler pass takes
+    -Z check-dependency-bodies
+                            Also check the function bodies of core, alloc, std
+                            and --extern crates (normally checked when built)
+    -Z std-from-source      Parse core, alloc and std even when their metadata
+                            (.vmeta) is available
     -Z dump-resolutions     Print what every path resolved to
     -Z dump-signatures      Print every item's type or signature
     -Z dump-types           Print the types inferred in every body
@@ -260,6 +266,9 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
                 let z = short_value("-Z", a, &mut it)?;
                 match z.as_str() {
                     "parse-only" => sess.unstable_opts.parse_only = true,
+                    "time-passes" => sess.unstable_opts.time_passes = true,
+                    "check-dependency-bodies" => sess.unstable_opts.check_dependency_bodies = true,
+                    "std-from-source" => sess.unstable_opts.std_from_source = true,
                     "dump-resolutions" => sess.unstable_opts.dump_resolutions = true,
                     "dump-signatures" => sess.unstable_opts.dump_signatures = true,
                     "dump-types" => sess.unstable_opts.dump_types = true,

@@ -54,11 +54,7 @@ pub(crate) fn resolve_instance_raw<'tcx>(
         }
         DefKind::Fn => {
             let parent = tcx.parent(def_id);
-            if let Some(local) = parent.as_local()
-                && let Some(vsc_middle::hir::map::Node::Item(item)) = tcx.hir_node(local)
-                && let vsc_hir::ItemKind::ForeignMod { abi: Some(abi), .. } = &item.kind
-                && abi.as_str() == "rust-intrinsic"
-            {
+            if foreign_mod_abi(tcx, parent).is_some_and(|abi| abi.as_str() == "rust-intrinsic") {
                 return Some(Instance { def: InstanceKind::Intrinsic(def_id), args });
             }
         }
@@ -165,5 +161,17 @@ fn closure_trait_kind(tcx: TyCtxt<'_>, trait_id: DefId) -> Option<vsc_middle::ty
         Some(vsc_middle::ty::ClosureKind::FnOnce)
     } else {
         None
+    }
+}
+
+/// The ABI of an `extern` block, as written (`"C"`, `"rust-intrinsic"`).
+pub fn foreign_mod_abi(tcx: TyCtxt<'_>, def: DefId) -> Option<vsc_span::Symbol> {
+    if let Some(cs) = tcx.loaded(def) {
+        return cs.foreign_mod_abi(def);
+    }
+    let local = def.as_local()?;
+    match tcx.hir_node(local) {
+        Some(vsc_middle::hir::map::Node::Item(vsc_hir::Item { kind: vsc_hir::ItemKind::ForeignMod { abi, .. }, .. })) => *abi,
+        _ => None,
     }
 }

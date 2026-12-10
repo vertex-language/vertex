@@ -62,7 +62,7 @@ pub fn link_binary(
                 continue;
             }
             match crate_type {
-                CrateType::Staticlib | CrateType::Rlib => {
+                CrateType::Staticlib | CrateType::Lib => {
                     create_static_library(sess, &objects, &out_path);
                 }
                 CrateType::Executable
@@ -104,13 +104,13 @@ pub fn output_path_for_crate_type(
             );
             outputs.out_directory.join(name)
         }
-        CrateType::Rlib => {
+        CrateType::Lib => {
             if let Some(ref p) = outputs.single_output_file
                 && let Some(path) = p.as_path()
             {
                 return path.to_path_buf();
             }
-            let name = format!("lib{}{}.rlib", outputs.filestem, outputs.extra);
+            let name = format!("lib{}{}.vlib", outputs.filestem, outputs.extra);
             outputs.out_directory.join(name)
         }
         CrateType::Dylib | CrateType::Cdylib | CrateType::ProcMacro => {
@@ -201,7 +201,7 @@ fn invoke_linker(
                 cmd.arg("-pie");
             }
         }
-        CrateType::Staticlib | CrateType::Rlib => unreachable!(),
+        CrateType::Staticlib | CrateType::Lib => unreachable!(),
     }
 
     for obj in objects {

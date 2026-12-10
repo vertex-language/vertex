@@ -19,6 +19,7 @@ pub mod dump;
 mod ident;
 mod imports;
 mod late;
+mod loaded;
 
 #[cfg(test)]
 mod tests;
@@ -30,6 +31,8 @@ use vsc_index::IndexVec;
 use vsc_session::ParseSess;
 use vsc_span::def_id::{CRATE_DEF_ID, LocalDefId};
 use vsc_span::{Span, Symbol};
+
+pub use loaded::{LoadedCrate, LoadedDef, LoadedModule, slot_def_id};
 
 /// Who can see a name (rustc's `ty::Visibility`). Exception 6: `public` is
 /// `Public`, `internal` is `Restricted(crate root)`, and nothing written is
@@ -52,7 +55,7 @@ pub struct DefData {
 
 /// A name in a scope, and what it means.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Binding {
+pub struct Binding {
     pub res: Res,
     pub vis: Visibility,
     pub span: Span,
@@ -60,7 +63,7 @@ pub(crate) struct Binding {
 
 /// A package (with its files' imports), an enum (with its variants) or a
 /// trait (with its associated items).
-pub(crate) struct ModuleData {
+pub struct ModuleData {
     pub kind: DefKind,
     pub name: Symbol,
     /// For a package, its parent package; for an enum or trait, its package.
@@ -73,7 +76,7 @@ pub(crate) struct ModuleData {
 }
 
 #[derive(Default)]
-pub(crate) struct FileScope {
+pub struct FileScope {
     /// (bound name, namespace) → what it names (or `Res::Err` if the import failed).
     pub imports: FxIndexMap<(Symbol, Namespace), (Res, Span)>,
 }
@@ -98,6 +101,13 @@ pub struct ResolverOutputs {
     pub async_fn_defs: FxHashMap<NodeId, (LocalDefId, Option<LocalDefId>)>,
     pub visibilities: FxHashMap<LocalDefId, Visibility>,
     pub crate_name: Symbol,
+    /// Packages, enums and traits with their names, for writing metadata.
+    pub modules: FxHashMap<LocalDefId, ModuleData>,
+    /// Generic parameters of types and traits, for flat receivers.
+    pub generics_of: FxHashMap<LocalDefId, Vec<(Symbol, DefKind)>>,
+    /// The root of each crate loaded from metadata, in the order given:
+    /// its definitions are numbered from there.
+    pub loaded_roots: Vec<LocalDefId>,
 }
 
 pub(crate) struct Resolver<'a> {
@@ -123,6 +133,7 @@ pub(crate) struct Resolver<'a> {
     /// The standard library's `prelude` package, whose names every file can
     /// use without an import.
     prelude: Option<LocalDefId>,
+    loaded_roots: Vec<LocalDefId>,
 }
 
 impl<'a> Resolver<'a> {
@@ -144,6 +155,7 @@ impl<'a> Resolver<'a> {
             extern_crates: FxHashMap::default(),
             missing_crates: FxHashSet::default(),
             prelude: None,
+            loaded_roots: Vec::new(),
         }
     }
 
@@ -193,8 +205,16 @@ impl<'a> Resolver<'a> {
 
 /// Resolves every name in the crate. Errors are reported to the session.
 pub fn resolve_crate(psess: &ParseSess, krate: &Crate) -> ResolverOutputs {
+    resolve_crate_with(psess, krate, &[])
+}
+
+/// Resolves every name in the crate, with dependencies loaded from
+/// metadata as well as those parsed with it. `loaded` is in dependency
+/// order: each crate after the ones it depends on.
+pub fn resolve_crate_with(psess: &ParseSess, krate: &Crate, loaded: &[LoadedCrate]) -> ResolverOutputs {
     let mut r = Resolver::new(psess, krate.root.name.name);
     def_collector::collect_definitions(&mut r, krate);
+    loaded::add_loaded_crates(&mut r, loaded);
     build_reduced_graph::build(&mut r, krate);
     imports::resolve_imports(&mut r, krate);
     r.prelude = r.find_prelude();
@@ -210,5 +230,8 @@ pub fn resolve_crate(psess: &ParseSess, krate: &Crate) -> ResolverOutputs {
         async_fn_defs: r.async_fn_defs,
         visibilities: r.visibilities,
         crate_name: r.crate_name,
+        modules: r.modules,
+        generics_of: r.generics_of,
+        loaded_roots: r.loaded_roots,
     }
 }

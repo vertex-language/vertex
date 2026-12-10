@@ -21,6 +21,9 @@ use vsc_span::def_id::DefId;
 #[derive(Clone, Debug, Default)]
 pub struct ParamEnv<'tcx> {
     pub clauses: Vec<Clause<'tcx>>,
+    /// Which types are `Copy` under these clauses, as `type_is_copy` found
+    /// (rustc's `is_copy_raw` query). Borrow checking asks for every operand.
+    pub copy_cache: std::cell::RefCell<vsc_data_structures::FxHashMap<Ty<'tcx>, bool>>,
 }
 
 impl<'tcx> ParamEnv<'tcx> {
@@ -38,7 +41,7 @@ impl<'tcx> ParamEnv<'tcx> {
             d = p.parent;
         }
         elaborate(tcx, &mut clauses);
-        ParamEnv { clauses }
+        ParamEnv { clauses, copy_cache: Default::default() }
     }
 }
 
@@ -197,37 +200,35 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
         self.infcx.tcx
     }
 
-    /// Whether `imp` is a negative trait impl (`implement !Trait for T`).
-    fn is_negative_impl(&self, imp: DefId) -> bool {
-        let Some(local) = imp.as_local() else { return false };
-        matches!(
-            self.tcx().hir_node(local),
-            Some(vsc_middle::hir::map::Node::Item(vsc_hir::Item {
-                kind: vsc_hir::ItemKind::Impl(vsc_hir::Impl { negative: true, .. }),
-                ..
-            }))
-        )
+    /// The positive impls of a trait in this crate that might apply to
+    /// `self_ty`, from the crate's impl index.
+    pub fn trait_impls(&self, trait_def: DefId, self_ty: Ty<'tcx>) -> Vec<DefId> {
+        let tcx = self.tcx();
+        match tcx.impl_index() {
+            Some(index) => index.trait_impls(trait_def).for_self_ty(self.infcx.shallow_resolve(self_ty)),
+            None => self.scan_trait_impls(trait_def, false),
+        }
     }
 
-    /// The positive impls of a trait in this crate.
-    pub fn trait_impls(&self, trait_def: DefId) -> Vec<DefId> {
+    /// The negative impls (`implement !Trait for T`) of a trait in this
+    /// crate that might apply to `self_ty`.
+    fn negative_trait_impls(&self, trait_def: DefId, self_ty: Ty<'tcx>) -> Vec<DefId> {
+        let tcx = self.tcx();
+        match tcx.impl_index() {
+            Some(index) => index.negative_trait_impls(trait_def).for_self_ty(self.infcx.shallow_resolve(self_ty)),
+            None => self.scan_trait_impls(trait_def, true),
+        }
+    }
+
+    /// Walks every definition for a trait's impls: only while the impl
+    /// index is itself being built.
+    fn scan_trait_impls(&self, trait_def: DefId, negative: bool) -> Vec<DefId> {
         let tcx = self.tcx();
         tcx.defs
             .iter_enumerated()
             .filter(|(_, d)| d.kind == DefKind::Impl { of_trait: true })
             .map(|(id, _)| id.to_def_id())
-            .filter(|&i| !self.is_negative_impl(i) && tcx.impl_trait_ref(i).is_some_and(|t| t.def_id == trait_def))
-            .collect()
-    }
-
-    /// The negative impls (`implement !Trait for T`) of a trait in this crate.
-    fn negative_trait_impls(&self, trait_def: DefId) -> Vec<DefId> {
-        let tcx = self.tcx();
-        tcx.defs
-            .iter_enumerated()
-            .filter(|(_, d)| d.kind == DefKind::Impl { of_trait: true })
-            .map(|(id, _)| id.to_def_id())
-            .filter(|&i| self.is_negative_impl(i) && tcx.impl_trait_ref(i).is_some_and(|t| t.def_id == trait_def))
+            .filter(|&i| tcx.is_negative_impl(i) == negative && tcx.impl_trait_ref(i).is_some_and(|t| t.def_id == trait_def))
             .collect()
     }
 
@@ -402,7 +403,7 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
         }
         if let Some(auto_kind) = auto_trait_kind(self.tcx(), tr.def_id) {
             // Check explicit negative impls first (`implement !Unpin for PhantomPinned`).
-            for imp in self.negative_trait_impls(tr.def_id) {
+            for imp in self.negative_trait_impls(tr.def_id, self_ty) {
                 let matches_neg = infcx.probe(|| {
                     let (args, impl_tr) = self.fresh_impl(imp);
                     if infcx.unify_args(impl_tr.args, tr.args).is_err() {
@@ -419,7 +420,7 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
             }
             // Check explicit positive impls before structural fallback.
             let mut pos_applicable = Vec::new();
-            for imp in self.trait_impls(tr.def_id) {
+            for imp in self.trait_impls(tr.def_id, self_ty) {
                 let may_apply = infcx.probe(|| {
                     let (args, impl_tr) = self.fresh_impl(imp);
                     if infcx.unify_args(impl_tr.args, tr.args).is_err() {
@@ -447,7 +448,7 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
         }
 
         let mut applicable = Vec::new();
-        for imp in self.trait_impls(tr.def_id) {
+        for imp in self.trait_impls(tr.def_id, self_ty) {
             let may_apply = infcx.probe(|| {
                 let (args, impl_tr) = self.fresh_impl(imp);
                 if infcx.unify_args(impl_tr.args, tr.args).is_err() {
@@ -696,7 +697,7 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
                 let Some(last) = args.last() else { return None };
                 let TyKind::FnPtr(sig) = *last.expect_ty().kind() else { return None };
                 let known = self.infcx.closure_kinds.borrow().get(&def).copied();
-                let kind = known.or_else(|| tcx.typeck(def).closure_kinds.get(&def.expect_local()).copied()).unwrap_or(ClosureKind::Fn);
+                let kind = known.unwrap_or_else(|| tcx.closure_kind(def));
                 Some((sig.value, kind))
             }
             TyKind::FnDef(def, args) => {

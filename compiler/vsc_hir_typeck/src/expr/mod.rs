@@ -104,7 +104,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             hir::ExprKind::Unary(op, x) => self.check_unop(e, *op, x, expected),
             hir::ExprKind::Cast(x, t) => {
                 let to = self.lower_ty(t);
-                let from = self.check_expr(x);
+                let from = self.check_expr_with_expectation(x, Expectation::CastableToType(to));
                 self.deferred_casts.borrow_mut().push((x.hir_id, e.span, from, to));
                 to
             }
@@ -272,7 +272,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
 
     fn check_lit(&self, lit: &vsc_ast::token::Lit, expected: Expectation<'tcx>, span: Span) -> Ty<'tcx> {
         let tcx = self.tcx;
-        let expected = expected.only_has_type().map(|t| self.infcx.shallow_resolve(t));
+        let expected = expected.to_option().map(|t| self.infcx.shallow_resolve(t));
         match lit.kind {
             LitKind::Bool => tcx.types.bool,
             LitKind::Char => tcx.types.char,
