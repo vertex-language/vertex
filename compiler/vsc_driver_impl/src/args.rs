@@ -76,14 +76,14 @@ pub enum Parsed {
 const USAGE: &str = "\
 Usage: vsc [OPTIONS] INPUT
 
-INPUT is the crate root: its folder's .vs files form the root package.
+INPUT is the module root: its folder's .vs files form the root package.
 
 Options:
     -h, --help              Print this help
     -V, --version           Print the version
     -vV                     Print verbose version information
-        --crate-name NAME   Name of the crate
-        --crate-type TYPE   bin, lib, staticlib, dylib, cdylib
+        --module-name NAME  Name of the module
+        --module-type TYPE  bin, lib, staticlib, dylib, cdylib
         --edition 2024      Vertex has one edition; 2024 is accepted
         --error-format FMT  human or short
         --color WHEN        auto, always or never
@@ -94,7 +94,7 @@ Options:
     -o FILENAME             Write output to <filename>
         --out-dir DIR       Write output to compiler-chosen filename in <dir>
     -L [KIND=]PATH          Add a directory to the library search path
-    -l [KIND=]NAME          Link the generated crate(s) to the specified native library NAME
+    -l [KIND=]NAME          Link the generated module(s) to the specified native library NAME
         --extern NAME[=PATH] Specify where an external library is located
         --sysroot PATH      Override the system root
     -C OPT[=VALUE]          Set a codegen option (opt-level, debuginfo, linker, link-arg, codegen-units, panic, ...)
@@ -105,7 +105,7 @@ Options:
     -Z time-passes          Print how long each compiler pass takes
     -Z check-dependency-bodies
                             Also check the function bodies of core, alloc, std
-                            and --extern crates (normally checked when built)
+                            and --extern modules (normally checked when built)
     -Z std-from-source      Parse core, alloc and std even when their metadata
                             (.vmeta) is available
     -Z dump-resolutions     Print what every path resolved to
@@ -116,7 +116,7 @@ Options:
     -Z run-mir              Run `main` in the MIR interpreter
     -Z unpretty=ast         Print the parsed source as Vertex
     -Z unpretty=ast-tree    Print the parsed AST
-    -Z unpretty=hir         Print the crate after lowering to HIR
+    -Z unpretty=hir         Print the module after lowering to HIR
     -Z unpretty=hir-tree    Print the HIR
     -Z unpretty=thir-tree   Print every body's THIR
 ";
@@ -170,11 +170,13 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
                 sess.debug_assertions = false;
             }
             "-g" => sess.cg.debuginfo = DebugInfo::Full,
-            _ if a == "--crate-name" || a.starts_with("--crate-name=") => {
-                sess.crate_name = Some(value("--crate-name", a, &mut it)?);
+            _ if flag(a, &["--module-name", "--crate-name"]).is_some() => {
+                let name = flag(a, &["--module-name", "--crate-name"]).unwrap();
+                sess.crate_name = Some(value(name, a, &mut it)?);
             }
-            _ if a == "--crate-type" || a.starts_with("--crate-type=") => {
-                for ty in value("--crate-type", a, &mut it)?.split(',') {
+            _ if flag(a, &["--module-type", "--crate-type"]).is_some() => {
+                let name = flag(a, &["--module-type", "--crate-type"]).unwrap();
+                for ty in value(name, a, &mut it)?.split(',') {
                     sess.crate_types.push(CrateType::parse(ty)?);
                 }
             }
@@ -333,10 +335,17 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
     }))
 }
 
+/// Which of `names` the argument `a` is, as `--name VALUE` or `--name=VALUE`.
+/// The first name is the flag's own; the rest are older spellings that still
+/// work (Rust's `--crate-name` for `--module-name`).
+fn flag(a: &str, names: &[&'static str]) -> Option<&'static str> {
+    names.iter().copied().find(|n| a == *n || a.strip_prefix(n).is_some_and(|rest| rest.starts_with('=')))
+}
+
 fn parse_search_path(raw: &str) -> Result<SearchPath, String> {
     let (kind, dir) = match raw.split_once('=') {
         Some(("native", p)) => (SearchPathKind::Native, p),
-        Some(("crate", p)) => (SearchPathKind::Crate, p),
+        Some(("module" | "crate", p)) => (SearchPathKind::Crate, p),
         Some(("dependency", p)) => (SearchPathKind::Dependency, p),
         Some(("framework", p)) => (SearchPathKind::Framework, p),
         Some(("all", p)) => (SearchPathKind::All, p),
@@ -365,7 +374,7 @@ fn parse_extern(sess: &mut SessOptions, raw: &str) -> Result<(), String> {
         None => (raw, None),
     };
     if name.is_empty() {
-        return Err("`--extern` crate name cannot be empty".to_string());
+        return Err("`--extern` module name cannot be empty".to_string());
     }
     let is_ident = |s: &str| {
         let mut chars = s.chars();
@@ -392,7 +401,7 @@ fn parse_print_request(raw: &str) -> Result<PrintRequest, String> {
         "sysroot" => Ok(PrintRequest::Sysroot),
         "target-libdir" => Ok(PrintRequest::TargetLibdir),
         "file-names" => Ok(PrintRequest::FileNames),
-        "crate-name" => Ok(PrintRequest::CrateName),
+        "module-name" | "crate-name" => Ok(PrintRequest::CrateName),
         "native-static-libs" => Ok(PrintRequest::NativeStaticLibs),
         other => Err(format!("unknown print request: `{other}`")),
     }
@@ -621,12 +630,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn accepts_rust_crate_flag_spellings() {
+        let args: Vec<String> =
+            ["main.vs", "--crate-name", "app", "--crate-type=lib"].into_iter().map(String::from).collect();
+        let Parsed::Run(opts) = parse(&args).unwrap() else {
+            panic!("expected Run");
+        };
+        assert_eq!(opts.sess.crate_name.as_deref(), Some("app"));
+        assert_eq!(opts.sess.crate_types, vec![CrateType::Lib]);
+    }
+
+    #[test]
     fn parses_native_codegen_flags() {
         let args: Vec<String> = [
             "main.vs",
             "-o",
             "build/app",
-            "--crate-type=bin",
+            "--module-type=bin",
             "--emit=link,obs-ir",
             "-C",
             "opt-level=3",

@@ -69,7 +69,7 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
             }
         }
         panic!(
-            "`{}` belongs to a crate that was parsed, not loaded from metadata, so metadata can't refer to it",
+            "`{}` belongs to a module that was parsed, not loaded from metadata, so metadata can't refer to it",
             self.tcx.def_path_str(d)
         )
     }

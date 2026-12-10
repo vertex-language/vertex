@@ -27,11 +27,11 @@ crypto=$(source_of "${CRYPTO:-}" https://github.com/vertex-language/crypto)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# package NAME [DEPENDENCY SOURCE]: a package folder with a vs.mod, SOURCE
+# module NAME [DEPENDENCY SOURCE]: a module folder with a vs.mod, SOURCE
 # being `git = "URL"` or `path = "DIR"`.
-package() {
+module() {
     mkdir -p "$work/$1/src"
-    printf '[package]\nname = "%s"\nversion = "0.1.0"\n' "$1" > "$work/$1/vs.mod"
+    printf '[module]\nname = "%s"\nversion = "0.1.0"\n' "$1" > "$work/$1/vs.mod"
     if [ $# -eq 3 ]; then
         printf '\n[dependencies]\n%s = { %s }\n' "$2" "$3" >> "$work/$1/vs.mod"
     fi
@@ -52,7 +52,7 @@ for f in "$here"/*.vs; do
 done
 
 step package-*
-package geo
+module geo
 cp "$here/package-main.vs" "$work/geo/src/main.vs"
 mkdir -p "$work/geo/src/geometry"
 cp "$here/package-geometry.vs" "$work/geo/src/geometry/geometry.vs"
@@ -60,19 +60,19 @@ cp "$here/package-geometry.vs" "$work/geo/src/geometry/geometry.vs"
 echo ok
 
 step tests
-package math
+module math
 cp "$here/tests.vs" "$work/math/src/math.vs"
 (cd "$work/math" && "$vertex" test > out.txt) || { echo FAILED; exit 1; }
 echo ok
 
 step crypto
-package cryptodemo crypto "$crypto"
+module cryptodemo crypto "$crypto"
 cp "$here/crypto.vs" "$work/cryptodemo/src/main.vs"
 (cd "$work/cryptodemo" && "$vertex" run > out.txt) || { echo FAILED; exit 1; }
 echo ok
 
 step http
-package hellohttp http "$http"
+module hellohttp http "$http"
 cp "$here/http.vs" "$work/hellohttp/src/main.vs"
 (cd "$work/hellohttp" && "$vertex" build > out.txt) || { echo FAILED; exit 1; }
 echo ok

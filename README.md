@@ -14,7 +14,7 @@ and Android. This repository also holds Vertex's core, alloc and standard librar
 ### What's inside
 
 1. [**Compiler**](compiler): the `vsc` driver and every stage from parsing to code generation
-1. [**Package tool**](src/tools/vertex): the `vertex` command (`new`, `build`, `run`, `test`, `add`, `update`)
+1. [**Module tool**](src/tools/vertex): the `vertex` command (`new`, `build`, `run`, `test`, `add`, `update`)
 1. [**Standard libraries**](library): `core`, `alloc` and `std` (`io`, `fs`, `bytes`, `net`, `task`, `thread`, `sync`, `channel`, `time`, `collections`, …)
 1. [**Build tool**](src/bootstrap): `./x`, which builds, tests and formats the workspace
 1. [**Tests**](tests): diagnostics checked stage by stage, and programs checked against Rust
@@ -53,7 +53,7 @@ Everything Vertex installs or caches lives in that one folder:
 | `~/.vertex/bin` | `vertex` and `vsc` |
 | `~/.vertex/lib/vsc/library` | The sources of `core`, `alloc` and `std` |
 | `~/.vertex/lib/vsc/cache` | Compiled metadata for the standard library, built at install |
-| `~/.vertex/git` | Git packages that `vertex add --git` fetches, shared by every project |
+| `~/.vertex/git` | Git modules that `vertex add --git` fetches, shared by every project |
 
 Set `VERTEX_HOME` to move it, or pass `./x install --prefix DIR` to install
 somewhere else. The installed toolchain doesn't need the checkout: you can
@@ -110,7 +110,7 @@ Then run it with `vertex`:
 vertex run hello.vs
 ```
 
-Or create a package with a `vs.mod` manifest:
+Or create a module with a `vs.mod` manifest:
 
 ```bash
 vertex new hello
@@ -229,9 +229,9 @@ Import packages by path. `import "fs"` binds `fs`, and
 
 <img src="docs/assets/snippets/files.png" alt="Writing notes.txt with fs.writeTextBlocking, reading it back, and printing each numbered line" width="100%">
 
-## Use the official packages
+## Use the official modules
 
-Packages the Vertex project publishes have bare names, like std's, and are
+Modules the Vertex project publishes have bare names, like std's, and are
 added with `vertex add`. They're written in Vertex, with no C underneath.
 
 | | |
@@ -255,10 +255,14 @@ vertex add crypto --git https://github.com/vertex-language/crypto
 
 <img src="docs/assets/snippets/crypto.png" alt="Hashing with Sha256, signing and verifying with Hmac, deriving a key with Hkdf, then sealing and opening a message with ChaCha20Poly1305" width="100%">
 
-## Organize code into packages
+## Organize code into packages and modules
 
 A folder is a package, and every `.vs` file in it belongs to it, with no list
 of files to keep. A program starts at `func main()` in package `main`.
+
+A module is a folder with a `vs.mod` and every package under it, as in Go.
+A module is built as one unit, has one version, and is what `vertex add`
+adds as a dependency.
 
 ```
 geo/
@@ -281,15 +285,16 @@ No file name is special: the `package` line decides what a folder builds.
 `package main` is a program, and any other name is a library.
 
 Names are private to their package unless you mark them `internal` (visible to
-the whole library) or `public` (visible to everyone).
+the whole module) or `public` (visible to everyone).
 
 An import path says who owns what it names: a bare name (`"fs"`, `"http"`) is
-the Vertex project's, `"@acme/web"` is a community package under its owner's
-scope, and `"./geometry"` or `"../shared"` is one of your own folders.
+the Vertex project's, `"@acme/web"` is a community module under its owner's
+scope, and `"./geometry"` or `"../shared"` is one of your own module's folders.
 
 ### Manage dependencies
 
-Add path or git dependencies to `vs.mod` (locked with SHA-256 checksums in `vs.sum`):
+Add other modules as path or git dependencies in `vs.mod` (locked with SHA-256
+checksums in `vs.sum`):
 
 ```bash
 vertex add sample --git https://github.com/vertex-language/sample --tag v0.1.0
@@ -329,7 +334,7 @@ Use `vertex` for day-to-day development (`new`, `init`, `build`, `run`, `test`,
 | `vsc main.vs -o app` | Compile and link a program |
 | `-O`, `-C opt-level=3` | Optimize |
 | `-g` | Include debug information |
-| `--crate-type=lib` | Build a library |
+| `--module-type=lib` | Build a library |
 | `--extern name=path` | Use a library |
 | `--test` | Build the tests |
 | `--emit=metadata` | Check without generating code |
@@ -390,8 +395,8 @@ them all, and `node docs/snippets/render.js` draws the cards.
 | [`vertex-language`](https://github.com/vertex-language/vertex-language) | The language: tour, examples and home page |
 | [`vertex`](https://github.com/vertex-language/vertex) | The compiler, `vsc`, and the core library |
 | [`obsidian`](https://github.com/vertex-language/obsidian) | The native backend: code generation and linking |
-| [`http`](https://github.com/vertex-language/http) | The official HTTP package |
-| [`crypto`](https://github.com/vertex-language/crypto) | The official cryptography package |
+| [`http`](https://github.com/vertex-language/http) | The official HTTP module |
+| [`crypto`](https://github.com/vertex-language/crypto) | The official cryptography module |
 | [`vscode-vertex`](https://github.com/vertex-language/vscode-vertex) | Editor support |
 | [`website`](https://github.com/vertex-language/website) | The website |
 

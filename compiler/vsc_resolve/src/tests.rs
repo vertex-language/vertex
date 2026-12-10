@@ -114,7 +114,7 @@ fn imports_are_per_file() {
 }
 
 #[test]
-fn missing_crates() {
+fn missing_packages() {
     let (_, errors) = one(
         "package main\nimport \"signal\"\nimport \"http\"\nimport \"@acme/web\"\nimport \"./nothere\"\nimport \"../up\"\nimport \"std/io\"\n",
     );
@@ -124,7 +124,7 @@ fn missing_crates() {
     assert!(errors.contains("add `http` to `[dependencies]` in `vs.mod`"), "{errors}");
     assert!(errors.contains("error[E0463]: can't find package `@acme/web`"), "{errors}");
     assert!(errors.contains("error[E0432]: unresolved import `./nothere`"), "{errors}");
-    assert!(errors.contains("`../` goes above the crate root"), "{errors}");
+    assert!(errors.contains("`../` goes above the module root"), "{errors}");
     assert!(errors.contains("standard library paths don't start with `std/`"), "{errors}");
     assert!(errors.contains("write `import \"io\"`"), "{errors}");
 }

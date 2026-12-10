@@ -112,7 +112,7 @@ fn resolve_deps(
         if let Some(prev) = resolved.get(name) {
             if prev.source != dep.source {
                 return Err(format!(
-                    "conflicting sources for dependency `{name}`:\n  {}\n  {}\n(phase 1 allows one version of each package per build)",
+                    "conflicting sources for dependency `{name}`:\n  {}\n  {}\n(phase 1 allows one version of each module per build)",
                     prev.source, dep.source
                 ));
             }
@@ -249,7 +249,7 @@ fn fetch_one(
             })
         }
         DepSpec::Registry { version } => Err(format!(
-            "dependency `{name} = \"{version}\"` requires the package registry (phase 2); use a `git` or `path` dependency for now"
+            "dependency `{name} = \"{version}\"` requires the module registry (phase 2); use a `git` or `path` dependency for now"
         )),
     }
 }

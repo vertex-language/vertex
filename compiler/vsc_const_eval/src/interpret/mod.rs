@@ -820,7 +820,7 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                     }
                     return Ok(());
                 }
-                let Some(local) = def.as_local() else { return self.unsupported("calling a function from another crate") };
+                let Some(local) = def.as_local() else { return self.unsupported("calling a function from another module") };
                 if !tcx.has_body(local.to_def_id()) && tcx.def_kind(def) != DefKind::Closure {
                     let what = match tcx.opt_parent(def).map(|p| tcx.def_kind(p)) {
                         Some(DefKind::ForeignMod) => "foreign function",
@@ -920,7 +920,7 @@ pub fn run_main(tcx: TyCtxt<'_>, out: &mut dyn Output) -> RunResult {
 pub fn run_main_with_limit(tcx: TyCtxt<'_>, out: &mut dyn Output, step_limit: u64) -> RunResult {
     let main = tcx.defs.iter_enumerated().find(|(_, d)| d.kind == DefKind::Fn && d.name.as_str() == "main" && d.parent == Some(vsc_span::def_id::CRATE_DEF_ID));
     let Some((main, _)) = main else {
-        tcx.dcx().struct_err("`main` function not found in the crate").with_code(vsc_errors::ErrCode(601)).emit();
+        tcx.dcx().struct_err("`main` function not found in the module").with_code(vsc_errors::ErrCode(601)).emit();
         return RunResult::Failed;
     };
     let body = tcx.mir_built(main.to_def_id());

@@ -176,7 +176,7 @@ fn resolve_import(r: &mut Resolver<'_>, module: LocalDefId, file: usize, import:
     let Some(path) = ImportPath::parse(text) else {
         r.dcx()
             .struct_span_err(import.path_span, format!("invalid import path `{text}`"))
-            .with_note("an import path is a package (`\"fs\"`, `\"sync/atomic\"`), a scoped package (`\"@acme/web\"`), or a folder of this crate (`\"./geometry\"`, `\"../shared\"`)")
+            .with_note("an import path is a package (`\"fs\"`, `\"sync/atomic\"`), a scoped package (`\"@acme/web\"`), or a folder of this module (`\"./geometry\"`, `\"../shared\"`)")
             .emit();
         return;
     };
@@ -253,7 +253,7 @@ fn resolve_import(r: &mut Resolver<'_>, module: LocalDefId, file: usize, import:
                                 .with_code(ErrCode(603))
                                 .with_span_label(item.ident.span, format!("private {}", b.res.descr()))
                                 .with_span_note(b.span, format!("the {} `{}` is defined here", b.res.descr(), item.ident))
-                                .with_help("make it `public`, or `internal` to share it within the crate")
+                                .with_help("make it `public`, or `internal` to share it within the module")
                                 .emit();
                         }
                         if bound.name != kw::Underscore {
@@ -371,8 +371,8 @@ fn climb(r: &mut Resolver<'_>, module: LocalDefId, up: usize, import: &Import) -
                 r.dcx()
                     .struct_span_err(import.path_span, format!("unresolved import `{}`", import.path))
                     .with_code(ErrCode(432))
-                    .with_span_label(import.path_span, "`../` goes above the crate root")
-                    .with_note("`../` reaches this crate's other packages; import another crate by its name")
+                    .with_span_label(import.path_span, "`../` goes above the module root")
+                    .with_note("`../` reaches this module's other packages; import another module by its name")
                     .emit();
                 return None;
             }
@@ -468,7 +468,7 @@ fn report_missing_package(r: &mut Resolver<'_>, name: &str, import: &Import, loc
     let label = if known_std {
         "the standard library isn't available yet"
     } else {
-        "not in the standard library or this crate's dependencies"
+        "not in the standard library or this module's dependencies"
     };
     let mut err = r
         .dcx()

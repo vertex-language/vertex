@@ -27,7 +27,7 @@ error: requires the `String` lang item
 6 | func f(s: string) {} //~ ERROR requires the `String` lang item
   |           ^^^^^^
   |
-  = note: the standard library defines it; until vsc can build `library/`, a crate can define it with `@lang("String")` on a struct
+  = note: the standard library defines it; until vsc can build `library/`, a module can define it with `@lang("String")` on a struct
 
 error: aborting due to 4 previous errors
 

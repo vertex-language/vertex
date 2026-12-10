@@ -421,7 +421,7 @@ impl<'tcx> TyCtxt<'tcx> {
 
     #[track_caller]
     fn info(self, def: DefId) -> &'tcx DefInfo {
-        &self.gcx.defs[def.as_local().unwrap_or_else(|| panic!("{def:?} is in another crate, which vsc can't read yet"))]
+        &self.gcx.defs[def.as_local().unwrap_or_else(|| panic!("{def:?} is in another module, which vsc can't read yet"))]
     }
 
     pub fn def_kind(self, def: DefId) -> DefKind {
@@ -650,7 +650,7 @@ impl<'tcx> TyCtxt<'tcx> {
             self.dcx()
                 .struct_span_err(span, format!("requires the `{}` lang item", item.name()))
                 .with_note(format!(
-                    "the standard library defines it; until vsc can build `library/`, a crate can define it with `@lang(\"{}\")` on a {}",
+                    "the standard library defines it; until vsc can build `library/`, a module can define it with `@lang(\"{}\")` on a {}",
                     item.name(),
                     item.target()
                 ))

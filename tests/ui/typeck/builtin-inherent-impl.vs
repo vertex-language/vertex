@@ -1,4 +1,4 @@
-// Only the standard library crates can define methods for a built-in type.
+// Only the standard library modules can define methods for a built-in type.
 
 package main
 

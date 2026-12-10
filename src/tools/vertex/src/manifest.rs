@@ -52,29 +52,29 @@ pub struct PackageTargets {
     pub tests: Option<PathBuf>,
 }
 
-/// Validates a package name: a bare name (`http`, `my-app`) or a scoped name
+/// Validates a module name: a bare name (`http`, `my-app`) or a scoped name
 /// (`@acme/web`).
 pub fn validate_package_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
-        return Err("package name cannot be empty".to_string());
+        return Err("module name cannot be empty".to_string());
     }
     if let Some(rest) = name.strip_prefix('@') {
         let mut parts = rest.split('/');
         let (Some(scope), Some(pkg), None) = (parts.next(), parts.next(), parts.next()) else {
             return Err(format!(
-                "invalid scoped package name `{name}`: expected `@scope/name`"
+                "invalid scoped module name `{name}`: expected `@scope/name`"
             ));
         };
         if !valid_segment(scope) || !valid_segment(pkg) {
             return Err(format!(
-                "invalid scoped package name `{name}`: scope and name must start with a letter and use lowercase letters, digits, `-` or `_`"
+                "invalid scoped module name `{name}`: scope and name must start with a letter and use lowercase letters, digits, `-` or `_`"
             ));
         }
         return Ok(());
     }
     if !valid_segment(name) {
         return Err(format!(
-            "invalid package name `{name}`: must start with a lowercase letter and use lowercase letters, digits, `-` or `_` (or `@scope/name`)"
+            "invalid module name `{name}`: must start with a lowercase letter and use lowercase letters, digits, `-` or `_` (or `@scope/name`)"
         ));
     }
     Ok(())
@@ -87,7 +87,7 @@ fn valid_segment(s: &str) -> bool {
         && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
-/// The short binary / crate-file stem derived from a package name:
+/// The short binary / metadata-file stem derived from a module name:
 /// `"@acme/web"` -> `"web"`, `"hello"` -> `"hello"`.
 pub fn binary_stem(name: &str) -> &str {
     name.rsplit('/').next().unwrap_or(name)
@@ -108,12 +108,17 @@ impl Manifest {
     pub fn parse(text: &str) -> Result<Self, String> {
         let doc = toml::parse(text)?;
 
-        let package = if let Some(val) = doc.get("package") {
-            let tbl = val.as_table().ok_or("`[package]` must be a table")?;
+        // `[module]` describes the module; `[package]` is its older name and
+        // still reads the same.
+        if doc.contains_key("module") && doc.contains_key("package") {
+            return Err("use `[module]`; `[package]` is its older name, so a manifest can't have both".to_string());
+        }
+        let package = if let Some((key, val)) = doc.get_key_value("module").or_else(|| doc.get_key_value("package")) {
+            let tbl = val.as_table().ok_or_else(|| format!("`[{key}]` must be a table"))?;
             let name = tbl
                 .get("name")
                 .and_then(Value::as_str)
-                .ok_or("`[package]` is missing `name`")?
+                .ok_or_else(|| format!("`[{key}]` is missing `name`"))?
                 .to_string();
             validate_package_name(&name)?;
             let version = tbl
@@ -146,7 +151,7 @@ impl Manifest {
         };
 
         if package.is_none() && workspace.is_none() {
-            return Err("manifest must contain a `[package]` or `[workspace]` table".to_string());
+            return Err("manifest must contain a `[module]` or `[workspace]` table".to_string());
         }
 
         let mut dependencies = BTreeMap::new();
@@ -176,7 +181,7 @@ impl Manifest {
     pub fn render(&self) -> String {
         let mut out = String::new();
         if let Some(pkg) = &self.package {
-            out.push_str("[package]\n");
+            out.push_str("[module]\n");
             let _ = writeln!(out, "name = {}", toml::format_str(&pkg.name));
             let _ = writeln!(out, "version = {}", toml::format_str(&pkg.version));
             if let Some(v) = &pkg.vertex {

@@ -126,7 +126,7 @@ fn build_std_crate(sess: &Session, name: &str, src: &Path, dir: &Path, out: &Pat
     let opts = &sess.opts;
     let mut cmd = Command::new(exe);
     cmd.env(BUILDING_STD, "1")
-        .args(["--crate-name", name, "--crate-type", "lib", "--emit=metadata", "-o"])
+        .args(["--module-name", name, "--module-type", "lib", "--emit=metadata", "-o"])
         .arg(&tmp)
         .arg(src)
         .arg("-C")

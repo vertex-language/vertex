@@ -18,11 +18,11 @@ const USAGE: &str = "\
 Usage: vertex <COMMAND> [OPTIONS]
 
 Commands:
-    new NAME [--lib]                Create a new package in folder NAME
-    init [--lib] [--name NAME]      Initialize a package in the current folder
-    build [--release]               Compile the current package and its dependencies
+    new NAME [--lib]                Create a new module in folder NAME
+    init [--lib] [--name NAME]      Initialize a module in the current folder
+    build [--release]               Compile the current module and its dependencies
     run [FILE.vs] [--release] [-- ARGS]
-                                    Build and run the package, or run a single .vs file
+                                    Build and run the module, or run a single .vs file
     test [FILTER...] [--release]    Build and run tests
     add NAME (--path DIR | --git URL [--rev R | --tag T | --branch B] [--dir SUBDIR])
                                     Add a dependency to vs.mod

@@ -1,6 +1,6 @@
 // Import paths: bare names are the Vertex project's (std and official
 // packages), `@scope/name` is a community package, `./` and `../` are this
-// crate's own folders.
+// module's own folders.
 
 import "json" //~ ERROR can't find package `json`
 import "std/io" //~ ERROR unresolved import `std/io`

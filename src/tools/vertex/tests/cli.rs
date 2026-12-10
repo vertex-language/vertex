@@ -237,7 +237,7 @@ fn git_dependency_tag_lock_checksum_and_update() {
     run_git(&repo, &["init", "-b", "main"]);
     fs::write(
         repo.join("vs.mod"),
-        "[package]\nname = \"greeter\"\nversion = \"0.1.0\"\n",
+        "[module]\nname = \"greeter\"\nversion = \"0.1.0\"\n",
     )
     .unwrap();
     fs::write(

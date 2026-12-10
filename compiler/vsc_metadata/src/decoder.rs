@@ -304,7 +304,7 @@ pub fn load_crates(
             return Ok(i);
         }
         if stack.iter().any(|s| s == name) {
-            return Err(format!("crates depend on each other in a cycle: {} -> {name}", stack.join(" -> ")));
+            return Err(format!("modules depend on each other in a cycle: {} -> {name}", stack.join(" -> ")));
         }
         let mut cdata = match opened.iter().position(|c| c.name.as_str() == name) {
             Some(i) => opened.remove(i),

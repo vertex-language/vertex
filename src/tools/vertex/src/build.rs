@@ -57,7 +57,7 @@ pub fn cmd_new(name: &str, lib: bool) -> Result<(), String> {
         .map_err(|e| format!("could not create `{}`: {e}", dir.display()))?;
     scaffold_project(&dir, name, lib)?;
     let kind = if lib { "library" } else { "application" };
-    println!("Created {kind} package `{name}` in `{}`", dir.display());
+    println!("Created {kind} module `{name}` in `{}`", dir.display());
     Ok(())
 }
 
@@ -84,7 +84,7 @@ pub fn cmd_init(lib: bool, explicit_name: Option<&str>) -> Result<(), String> {
     };
     scaffold_project(&cwd, &name, lib)?;
     let kind = if lib { "library" } else { "application" };
-    println!("Initialized {kind} package `{name}`");
+    println!("Initialized {kind} module `{name}`");
     Ok(())
 }
 
@@ -167,7 +167,7 @@ fn build_package(
     let pkg = m
         .package
         .as_ref()
-        .ok_or("manifest has no `[package]` section")?;
+        .ok_or("manifest has no `[module]` section")?;
     let graph = resolve::resolve(dir, m, lock_path, UpdateMode::Locked)?;
     let targets = manifest::discover_targets(dir);
     let profile_dir = target_root.join(if release { "release" } else { "debug" });
@@ -259,7 +259,7 @@ pub fn cmd_run(file: Option<&str>, release: bool, prog_args: &[String]) -> Resul
     let (dir, m) = Manifest::find_from(&cwd)?;
     let (target_root, lock_path) = target_and_lock_roots(&dir);
     let bin = build_package(&dir, &m, &target_root, &lock_path, release)?
-        .ok_or("cannot run a library: only a `package main` package is a program")?;
+        .ok_or("cannot run a library: only a module whose root package is `package main` is a program")?;
     run_binary(&bin, prog_args)
 }
 
@@ -294,7 +294,7 @@ fn test_package(
     let pkg = m
         .package
         .as_ref()
-        .ok_or("manifest has no `[package]` section")?;
+        .ok_or("manifest has no `[module]` section")?;
     let graph = resolve::resolve(dir, m, lock_path, UpdateMode::Locked)?;
     let targets = manifest::discover_targets(dir);
     let profile_dir = target_root.join(if release { "release" } else { "debug" }).join("deps");
@@ -453,8 +453,8 @@ fn build_dependencies(graph: &ResolvedGraph, profile_dir: &Path, release: bool) 
             .lib
             .ok_or_else(|| format!("dependency `{}` has no library in `{}`", dep.name, dep.dir.display()))?;
         let mut cmd = Command::new(&vsc);
-        cmd.arg("--crate-name").arg(&dep.name);
-        cmd.arg("--crate-type").arg("lib");
+        cmd.arg("--module-name").arg(&dep.name);
+        cmd.arg("--module-type").arg("lib");
         cmd.arg("--emit=metadata");
         if release {
             cmd.arg("-O");
@@ -533,8 +533,8 @@ struct VscInvocation<'a> {
 fn run_vsc(inv: &VscInvocation<'_>) -> Result<(), String> {
     let vsc = find_vsc();
     let mut cmd = Command::new(&vsc);
-    cmd.arg("--crate-name").arg(inv.crate_name);
-    cmd.arg("--crate-type").arg(inv.crate_type);
+    cmd.arg("--module-name").arg(inv.crate_name);
+    cmd.arg("--module-type").arg(inv.crate_type);
     if inv.release {
         cmd.arg("-O");
     }

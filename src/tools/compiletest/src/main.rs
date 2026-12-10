@@ -165,7 +165,7 @@ fn run_ui_test(config: &Config, test: &Path) -> Result<(), String> {
 
     let output = Command::new(&config.vsc)
         // Every test also checks that its MIR is well formed.
-        .args(["--color=never", "--emit=metadata", "--crate-name=test", "-Z", "validate-mir"])
+        .args(["--color=never", "--emit=metadata", "--module-name=test", "-Z", "validate-mir"])
         .args(&flags)
         .arg(file_name)
         .current_dir(&work)
@@ -272,7 +272,7 @@ fn run_pair_test(config: &Config, test: &Path) -> Result<(), String> {
     std::fs::write(work.join("main.vs"), &src).map_err(|e| e.to_string())?;
     std::fs::copy(config.root.join("tests/auxiliary/minicore.vs"), work.join("minicore.vs")).map_err(|e| e.to_string())?;
     let output = Command::new(&config.vsc)
-        .args(["--color=never", "--crate-name=test", "-Z", "validate-mir", "-Z", "run-mir", "main.vs"])
+        .args(["--color=never", "--module-name=test", "-Z", "validate-mir", "-Z", "run-mir", "main.vs"])
         .current_dir(&work)
         .output()
         .map_err(|e| format!("couldn't run vsc: {e}"))?;

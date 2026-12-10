@@ -92,10 +92,12 @@ func main() {
 ```
 
 A folder is a package, and every `.vs` file in it belongs to it. `func main()` in package
-`main` is the entry point.
+`main` is the entry point. A module is a folder with a `vs.mod` and every package under
+it, as in Go (Rust's crate): it's built as one unit, has one version, and is what a
+dependency names.
 
 No file name is special, so there's no `lib.vs` (Rust's `lib.rs`). The `package`
-line decides what a crate builds, as in Go: `package main` is a program, any other name a
+line decides what a module builds, as in Go: `package main` is a program, any other name a
 library. By convention the file that documents a package is named after it
 (`http/src/http.vs`, `std/src/io/io.vs`), and a program's `func main()` is in `main.vs`.
 
@@ -103,19 +105,19 @@ An import path says who owns the code it names:
 
 | Path | Names | Example |
 | --- | --- | --- |
-| A bare name | The Vertex project: a standard library package, or an official package from `[dependencies]` | `"fs"`, `"sync/atomic"`, `"http"` |
-| `@scope/name` | A community package, under its owner's scope | `"@acme/web"`, `"@acme/web/router"` |
-| `./` or `../` | This crate's own folders, relative to the importing package | `"./geometry"`, `"../shared"` |
+| A bare name | The Vertex project: a standard library package, or a package of an official module from `[dependencies]` | `"fs"`, `"sync/atomic"`, `"http"` |
+| `@scope/name` | A community module's package, under its owner's scope | `"@acme/web"`, `"@acme/web/router"` |
+| `./` or `../` | This module's own folders, relative to the importing package | `"./geometry"`, `"../shared"` |
 
 There's no `std/` prefix: only the Vertex project can publish bare names, so they can't
-collide with std. A crate can also import its own packages by its own name.
+collide with std. A module can also import its own packages by its own name.
 
 > [!NOTE]
 > Use `vertex new`, `vertex run`, `vertex build`, `vertex test`, and
-> `vertex add` (`--path` or `--git`) to work with packages (`vs.mod` and
+> `vertex add` (`--path` or `--git`) to work with modules (`vs.mod` and
 > `vs.sum`); `vertex run file.vs` runs a single file without a manifest.
 > `vsc` stays available for build systems (`--extern NAME=PATH`, `--test`,
-> `--crate-type=lib`) and automatically loads `core`, `alloc` and `std`
+> `--module-type=lib`) and automatically loads `core`, `alloc` and `std`
 > (`"fs"`, `"io"`, `"bytes"`, `"net"`, `"task"`, `"thread"`, `"sync"`,
 > `"channel"`, `"time"`, `"collections"`, …).
 
@@ -1663,7 +1665,7 @@ Attribute names use `camelCase` (`deadCode`, `mustUse`, `exportName`, `trackCall
 | Rust | Vertex | Visible to |
 | --- | --- | --- |
 | `pub` | `public` | everyone |
-| `pub(crate)` | `internal` | every package in the same crate |
+| `pub(crate)` | `internal` | every package in the same module |
 | (nothing) | (nothing) | this package |
 
 ```rust
@@ -2278,7 +2280,7 @@ Notes:
 
 ## Using Vertex from Rust
 
-A Vertex package can be used from Rust as a crate. Names convert to Rust's conventions:
+A Vertex module can be used from Rust as a crate. Names convert to Rust's conventions:
 
 ```vertex
 // Vertex: geo/src/geo.vs

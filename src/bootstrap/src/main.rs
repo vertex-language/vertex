@@ -157,7 +157,7 @@ fn check_library(root: &Path, profile: Profile) -> bool {
     }
     let vsc = profile.target_dir(root).join("vsc");
     let checked = Command::new(&vsc)
-        .args(["-Z", "check-dependency-bodies", "--emit=metadata", "--crate-type", "bin", "-o"])
+        .args(["-Z", "check-dependency-bodies", "--emit=metadata", "--module-type", "bin", "-o"])
         .arg(dir.join("main.vmeta"))
         .arg(&probe)
         .status()
@@ -168,7 +168,7 @@ fn check_library(root: &Path, profile: Profile) -> bool {
     println!("$ vsc (core, alloc and std metadata)");
     checked
         && Command::new(&vsc)
-            .args(["--emit=metadata", "--crate-type", "bin", "-o"])
+            .args(["--emit=metadata", "--module-type", "bin", "-o"])
             .arg(dir.join("main.vmeta"))
             .arg(&probe)
             .status()
@@ -246,7 +246,7 @@ fn install(root: &Path, args: &[String]) -> bool {
     let warmed = fs::create_dir_all(&probe_dir).is_ok()
         && fs::write(&probe, "package main\n\nfunc main() {}\n").is_ok()
         && Command::new(&vsc)
-            .args(["--emit=metadata", "--crate-type", "bin", "-o"])
+            .args(["--emit=metadata", "--module-type", "bin", "-o"])
             .arg(probe_dir.join("main.vmeta"))
             .arg(&probe)
             .status()

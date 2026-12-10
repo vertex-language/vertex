@@ -88,7 +88,7 @@ pub(crate) fn check(tcx: TyCtxt<'_>) {
                 tcx.dcx()
                     .struct_span_err(span, format!("cannot define inherent methods for `{}`", tcx.ty_to_string(self_ty)))
                     .with_code(ErrCode(390))
-                    .with_span_label(span, "not a struct, enum, union or class of this crate")
+                    .with_span_label(span, "not a struct, enum, union or class of this module")
                     .with_help("define a trait with the methods and implement it for the type")
                     .emit();
             }

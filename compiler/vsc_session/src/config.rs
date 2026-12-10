@@ -200,7 +200,7 @@ impl CrateType {
             "cdylib" => Ok(CrateType::Cdylib),
             "staticlib" => Ok(CrateType::Staticlib),
             "proc-macro" => Ok(CrateType::ProcMacro),
-            other => Err(format!("unknown crate type: `{other}`")),
+            other => Err(format!("unknown module type: `{other}`")),
         }
     }
 

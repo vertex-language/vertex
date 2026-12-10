@@ -2,7 +2,7 @@ error[E0463]: can't find package `json`
  --> $DIR/std-imports.vs:5:8
   |
 5 | import "json" //~ ERROR can't find package `json`
-  |        ^^^^^^ not in the standard library or this crate's dependencies
+  |        ^^^^^^ not in the standard library or this module's dependencies
   |
   = help: add `json` to `[dependencies]` in `vs.mod`, or pass `--extern json=PATH`
 
@@ -26,7 +26,7 @@ error[E0463]: can't find package `@acme/web`
  --> $DIR/std-imports.vs:8:8
   |
 8 | import "@acme/web" //~ ERROR can't find package `@acme/web`
-  |        ^^^^^^^^^^^ not in the standard library or this crate's dependencies
+  |        ^^^^^^^^^^^ not in the standard library or this module's dependencies
   |
   = help: add `@acme/web` to `[dependencies]` in `vs.mod`, or pass `--extern @acme/web=PATH`
 
@@ -40,9 +40,9 @@ error[E0432]: unresolved import `../above`
   --> $DIR/std-imports.vs:10:8
    |
 10 | import "../above" //~ ERROR unresolved import `../above`
-   |        ^^^^^^^^^^ `../` goes above the crate root
+   |        ^^^^^^^^^^ `../` goes above the module root
    |
-   = note: `../` reaches this crate's other packages; import another crate by its name
+   = note: `../` reaches this module's other packages; import another module by its name
 
 error: aborting due to 6 previous errors
 
