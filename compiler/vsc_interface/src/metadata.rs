@@ -90,12 +90,16 @@ pub fn std_metadata(sess: &Session, cfg: &Cfg) -> Vec<CrateMetadata> {
     }
     let Some(dir) = std_cache_dir(sess, cfg) else { return Vec::new() };
     let mut crates = Vec::new();
+    // Once one crate is rebuilt, the ones after it were built against the
+    // old one and are rebuilt too, though their own sources are unchanged.
+    let mut rebuilt = false;
     for name in STD_CRATES {
         let path = dir.join(format!("{name}.vmeta"));
-        if let Some(cdata) = open_fresh(&path) {
+        if !rebuilt && let Some(cdata) = open_fresh(&path) {
             crates.push(cdata);
             continue;
         }
+        rebuilt = true;
         let Some(src) = find_library(sess, name) else { return Vec::new() };
         if !build_std_crate(sess, name, &src, &dir, &path) {
             return Vec::new();
