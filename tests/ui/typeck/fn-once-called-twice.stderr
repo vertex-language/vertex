@@ -1,0 +1,10 @@
+error[E0382]: use of moved value: `take`
+  --> $DIR/fn-once-called-twice.vs:23:13
+   |
+23 |     let d = take() //~ ERROR use of moved value: `take`
+   |             ^^^^^^
+   |
+   = note: value used here after move
+
+error: aborting due to 1 previous error
+

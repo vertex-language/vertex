@@ -300,8 +300,12 @@ impl<'tcx> MoveData<'tcx> {
             let term_loc = Location::new(bb, block_data.statements.len());
             let term = block_data.terminator();
             match &term.kind {
-                TerminatorKind::Call { func: _, args, destination, .. } => {
-                    // `Call { func }` reads the callee by Copy/borrow rather than moving it out.
+                TerminatorKind::Call { func, args, destination, .. } => {
+                    // `Call { func }` reads the callee by Copy/borrow, except a
+                    // `FnOnce` literal, whose call moves it.
+                    if let Operand::Move(_) = func {
+                        data.scan_operand(tcx, param_env, body, term_loc, func);
+                    }
                     for arg in args {
                         data.scan_operand(tcx, param_env, body, term_loc, arg);
                     }

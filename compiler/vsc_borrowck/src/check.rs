@@ -153,8 +153,13 @@ impl<'mir, 'tcx> BorrowckCtxt<'mir, 'tcx> {
     fn check_terminator(&mut self, loc: Location, term: &Terminator<'tcx>) {
         match &term.kind {
             TerminatorKind::Call { func, args, destination, .. } => {
-                // `Call { func }` copies/borrows the callee without consuming it.
-                self.check_operand_as_call_callee(loc, func, term.span);
+                // `Call { func }` copies/borrows the callee without consuming
+                // it, except a `FnOnce` literal, whose call moves it.
+                if let Operand::Move(_) = func {
+                    self.check_operand(loc, func, term.span);
+                } else {
+                    self.check_operand_as_call_callee(loc, func, term.span);
+                }
                 for arg in args {
                     self.check_operand(loc, arg, term.span);
                 }

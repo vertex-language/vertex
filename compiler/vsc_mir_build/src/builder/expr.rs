@@ -6,7 +6,7 @@ use vsc_ast::token::LitKind;
 use vsc_errors::ErrCode;
 use vsc_middle::mir::*;
 use vsc_middle::thir::{self, ExprId, ExprKind, LogicalOp};
-use vsc_middle::ty::{self, FloatTy, Mutability, Ty, TyKind};
+use vsc_middle::ty::{self, ClosureKind, FloatTy, Mutability, Ty, TyKind};
 use vsc_span::Span;
 
 use super::Builder;
@@ -287,9 +287,15 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 self.new_block()
             }
             ExprKind::Call { fun, args, fn_span } => {
-                // Calling a function value doesn't consume it.
+                // Calling a function value doesn't consume it, unless it's a
+                // `FnOnce` literal: its call moves the captures out, so the
+                // value is moved and borrowck rejects a second call.
+                let once = match *self.thir.exprs[*fun].ty.kind() {
+                    TyKind::Closure(def, _) => self.tcx.closure_kind(def) == ClosureKind::FnOnce,
+                    _ => false,
+                };
                 let (mut b, func) = match self.as_operand(block, *fun) {
-                    (b, Operand::Move(p)) => (b, Operand::Copy(p)),
+                    (b, Operand::Move(p)) if !once => (b, Operand::Copy(p)),
                     other => other,
                 };
                 let mut ops = Vec::with_capacity(args.len());
