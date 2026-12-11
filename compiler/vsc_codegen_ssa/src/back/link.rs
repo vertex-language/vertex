@@ -10,7 +10,7 @@ use vsc_session::config::{
     CrateType, NativeLibKind, OutputFilenames, OutputType, SearchPathKind, Strip,
 };
 use vsc_target::spec::apple::{OsVersion, deployment_target_env_var};
-use vsc_target::spec::{Arch, BinaryFormat, Cc, LinkerFlavor};
+use vsc_target::spec::{Arch, BinaryFormat, Cc, LinkerFlavor, Os};
 
 use crate::back::archive::create_static_library;
 use crate::{CompiledModules, CrateInfo};
@@ -148,6 +148,157 @@ fn resolve_linker(sess: &Session) -> PathBuf {
     }
 }
 
+/// The Xcode pieces `ld` needs when vsc runs it itself rather than through
+/// `cc`, which spends about 10ms working them out on every link.
+struct DarwinToolchain {
+    ld: PathBuf,
+    sdk: PathBuf,
+    sdk_version: String,
+    /// `libclang_rt.osx.a`, which `cc` links too.
+    clang_rt: Option<PathBuf>,
+}
+
+impl DarwinToolchain {
+    /// From the cache file, or else from `xcrun` (then cached). The cache is
+    /// keyed by `DEVELOPER_DIR` and checked against the files still being
+    /// there, so `xcode-select -s` to another Xcode needs `VSC_LINK_WITH_CC=1`
+    /// once, or the cache file deleted.
+    fn find() -> Option<DarwinToolchain> {
+        let key = std::env::var("DEVELOPER_DIR").unwrap_or_default();
+        let cache = std::env::temp_dir().join("vsc-darwin-toolchain-v1");
+        if let Ok(text) = fs::read_to_string(&cache) {
+            let lines: Vec<&str> = text.lines().collect();
+            if let [k, ld, sdk, version, rt] = lines[..]
+                && k == key
+                && Path::new(ld).is_file()
+                && Path::new(sdk).is_dir()
+            {
+                return Some(DarwinToolchain {
+                    ld: PathBuf::from(ld),
+                    sdk: PathBuf::from(sdk),
+                    sdk_version: version.to_string(),
+                    clang_rt: (!rt.is_empty()).then(|| PathBuf::from(rt)),
+                });
+            }
+        }
+        let xcrun = |args: &[&str]| -> Option<String> {
+            let out = Command::new("xcrun").args(args).output().ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let s = String::from_utf8(out.stdout).ok()?.trim().to_string();
+            (!s.is_empty()).then_some(s)
+        };
+        let sdk = PathBuf::from(xcrun(&["--sdk", "macosx", "--show-sdk-path"])?);
+        let ld = PathBuf::from(xcrun(&["--sdk", "macosx", "--find", "ld"])?);
+        let settings = fs::read_to_string(sdk.join("SDKSettings.json")).ok()?;
+        let sdk_version = json_string_field(&settings, "Version")?;
+        // `<toolchain>/usr/bin/ld` → `<toolchain>/usr/lib/clang/<n>/lib/darwin/`.
+        let clang_rt = ld
+            .parent()
+            .and_then(|bin| bin.parent())
+            .and_then(|usr| fs::read_dir(usr.join("lib/clang")).ok())
+            .and_then(|dirs| {
+                dirs.flatten()
+                    .map(|d| d.path().join("lib/darwin/libclang_rt.osx.a"))
+                    .find(|p| p.is_file())
+            });
+        let tc = DarwinToolchain { ld, sdk, sdk_version, clang_rt };
+        let text = format!(
+            "{key}\n{}\n{}\n{}\n{}\n",
+            tc.ld.display(),
+            tc.sdk.display(),
+            tc.sdk_version,
+            tc.clang_rt.as_ref().map(|p| p.display().to_string()).unwrap_or_default()
+        );
+        let tmp = cache.with_extension(format!("tmp{}", std::process::id()));
+        if fs::write(&tmp, text).is_ok() && fs::rename(&tmp, &cache).is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        Some(tc)
+    }
+}
+
+/// The string value of `"field": "..."` in a small JSON file.
+fn json_string_field(json: &str, field: &str) -> Option<String> {
+    let at = json.find(&format!("\"{field}\""))? + field.len() + 2;
+    let rest = json[at..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    Some(rest[..rest.find('"')?].to_string())
+}
+
+/// Whether to run `ld` directly for this link: a macOS target that would
+/// go through `cc`, with no linker or `cc`-style link arguments of the
+/// user's or the target's to honour.
+fn use_direct_ld(sess: &Session, crate_type: CrateType) -> bool {
+    let flavor = sess.target.linker_flavor;
+    sess.target.os == Os::MacOs
+        && matches!(flavor, LinkerFlavor::Darwin(Cc::Yes, _))
+        && matches!(sess.target.arch, Arch::AArch64 | Arch::X86_64)
+        && matches!(crate_type, CrateType::Executable | CrateType::Dylib | CrateType::Cdylib)
+        && sess.opts.cg.linker.is_none()
+        && sess.target.linker.is_none()
+        && sess.opts.cg.link_args.is_empty()
+        && !sess.target.pre_link_args.iter().chain(&sess.target.post_link_args).any(|(f, _)| *f == flavor)
+        && std::env::var_os("VSC_LINK_WITH_CC").is_none()
+}
+
+/// Links with `ld` itself, passing what `cc` would have worked out.
+fn invoke_darwin_ld(
+    sess: &Session,
+    crate_type: CrateType,
+    objects: &[PathBuf],
+    crate_info: &CrateInfo,
+    out_path: &Path,
+    tc: &DarwinToolchain,
+) {
+    let mut cmd = Command::new(&tc.ld);
+    let arch = if sess.target.arch == Arch::AArch64 { "arm64" } else { "x86_64" };
+    let min = std::env::var(deployment_target_env_var(&sess.target.os))
+        .ok()
+        .and_then(|v| v.parse::<OsVersion>().ok())
+        .unwrap_or_else(|| OsVersion::minimum_deployment_target(&sess.target));
+    cmd.arg("-arch").arg(arch);
+    cmd.arg("-platform_version").arg("macos").arg(min.to_string()).arg(&tc.sdk_version);
+    cmd.arg("-syslibroot").arg(&tc.sdk);
+    if crate_type != CrateType::Executable {
+        cmd.arg("-dylib");
+    }
+    cmd.args(objects);
+    cmd.arg("-o").arg(out_path);
+    for sp in &sess.opts.search_paths {
+        match sp.kind {
+            SearchPathKind::Framework => cmd.arg(format!("-F{}", sp.dir.display())),
+            _ => cmd.arg(format!("-L{}", sp.dir.display())),
+        };
+    }
+    for lib in &crate_info.used_libraries {
+        match lib.kind {
+            NativeLibKind::Framework => cmd.arg("-framework").arg(&lib.name),
+            _ => cmd.arg(format!("-l{}", lib.name)),
+        };
+    }
+    cmd.arg("-lSystem");
+    if let Some(rt) = &tc.clang_rt {
+        cmd.arg(rt);
+    }
+    match sess.opts.cg.strip {
+        Strip::None => {}
+        Strip::Debuginfo => {
+            cmd.arg("-S");
+        }
+        Strip::Symbols => {
+            cmd.arg("-x");
+        }
+    }
+    for key in &sess.target.link_env_remove {
+        cmd.env_remove(key);
+    }
+    for (k, v) in &sess.target.link_env {
+        cmd.env(k, v);
+    }
+    run_linker(sess, &tc.ld, cmd);
+}
+
 fn invoke_linker(
     sess: &Session,
     crate_type: CrateType,
@@ -155,6 +306,11 @@ fn invoke_linker(
     crate_info: &CrateInfo,
     out_path: &Path,
 ) {
+    if use_direct_ld(sess, crate_type)
+        && let Some(tc) = DarwinToolchain::find()
+    {
+        return invoke_darwin_ld(sess, crate_type, objects, crate_info, out_path, &tc);
+    }
     let linker = resolve_linker(sess);
     let mut cmd = Command::new(&linker);
     let uses_cc = sess.target.linker_flavor.uses_cc();
@@ -274,7 +430,10 @@ fn invoke_linker(
     for (k, v) in &sess.target.link_env {
         cmd.env(k, v);
     }
+    run_linker(sess, &linker, cmd);
+}
 
+fn run_linker(sess: &Session, linker: &Path, mut cmd: Command) {
     match cmd.output() {
         Ok(res) if res.status.success() => {}
         Ok(res) => {
