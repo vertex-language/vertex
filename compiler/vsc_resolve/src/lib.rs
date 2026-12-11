@@ -99,6 +99,9 @@ pub struct ResolverOutputs {
     pub flat_receiver_params: FxHashMap<NodeId, Vec<LocalDefId>>,
     /// For `async func` items/methods: `NodeId` → `(opaque_ty_def_id, coroutine_def_id)`.
     pub async_fn_defs: FxHashMap<NodeId, (LocalDefId, Option<LocalDefId>)>,
+    /// For `async func(...) { … }` literals: closure `NodeId` → the coroutine
+    /// its body returns.
+    pub async_closure_coros: FxHashMap<NodeId, LocalDefId>,
     pub visibilities: FxHashMap<LocalDefId, Visibility>,
     pub crate_name: Symbol,
     /// Packages, enums and traits with their names, for writing metadata.
@@ -116,6 +119,7 @@ pub(crate) struct Resolver<'a> {
     defs: IndexVec<LocalDefId, DefData>,
     node_id_to_def_id: FxHashMap<NodeId, LocalDefId>,
     async_fn_defs: FxHashMap<NodeId, (LocalDefId, Option<LocalDefId>)>,
+    async_closure_coros: FxHashMap<NodeId, LocalDefId>,
     modules: FxHashMap<LocalDefId, ModuleData>,
     /// Item node → (its package, its file index in the package).
     item_file: FxHashMap<NodeId, (LocalDefId, usize)>,
@@ -144,6 +148,7 @@ impl<'a> Resolver<'a> {
             defs: IndexVec::new(),
             node_id_to_def_id: FxHashMap::default(),
             async_fn_defs: FxHashMap::default(),
+            async_closure_coros: FxHashMap::default(),
             modules: FxHashMap::default(),
             item_file: FxHashMap::default(),
             generics_of: FxHashMap::default(),
@@ -228,6 +233,7 @@ pub fn resolve_crate_with(psess: &ParseSess, krate: &Crate, loaded: &[LoadedCrat
         label_res_map: r.label_res_map,
         flat_receiver_params: r.flat_receiver_params,
         async_fn_defs: r.async_fn_defs,
+        async_closure_coros: r.async_closure_coros,
         visibilities: r.visibilities,
         crate_name: r.crate_name,
         modules: r.modules,

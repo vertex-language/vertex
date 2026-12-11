@@ -269,8 +269,14 @@ impl<'ast> Visitor<'ast> for DefCollector<'_, '_> {
 
     fn visit_expr(&mut self, e: &'ast Expr) {
         match &e.kind {
-            ExprKind::Closure(_) => {
+            ExprKind::Closure(c) => {
                 let def = self.create(e.id, None, DefKind::Closure, e.span);
+                // `async func(...) { … }` is a closure whose body is an
+                // async block: the coroutine it returns is its child.
+                if c.asyncness.is_some() {
+                    let coro = self.r.create_def(Some(def), DUMMY_NODE_ID, None, DefKind::Coroutine, e.span);
+                    self.r.async_closure_coros.insert(e.id, coro);
+                }
                 self.with_parent(def, |this| visit::walk_expr(this, e));
             }
             ExprKind::Async(_) => {

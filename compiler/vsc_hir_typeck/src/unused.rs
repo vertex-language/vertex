@@ -163,7 +163,7 @@ impl<'tcx> Visitor<'tcx> for BlockingInAsync<'_, 'tcx> {
                 let prev = self.in_async;
                 self.in_async = matches!(
                     c.kind,
-                    hir::ClosureKind::AsyncFn | hir::ClosureKind::AsyncBlock | hir::ClosureKind::AsyncClosure
+                    hir::ClosureKind::AsyncFn | hir::ClosureKind::AsyncBlock
                 );
                 let body = self.tcx.hir_crate.body(c.body);
                 self.visit_body(body);

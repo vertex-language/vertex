@@ -93,9 +93,19 @@ impl LoweringContext<'_> {
                 hir::ExprKind::Match(Box::new(scrutinee), arms, hir::MatchSource::Normal)
             }
             K::Closure(c) => {
-                let kind = if c.asyncness.is_some() { hir::ClosureKind::AsyncClosure } else { hir::ClosureKind::Closure };
-                let fn_decl = self.lower_fn_decl(&c.fn_decl);
-                let body = self.lower_fn_body(&c.fn_decl, Some(&c.body), e.span);
+                // `async func(params) { body }` lowers as
+                // `func(params) { async { body } }`, with the parameters and
+                // captures moved into the coroutine, as an `async func`'s are.
+                let coro = self.resolver.async_closure_coros.get(&e.id).copied();
+                let kind = hir::ClosureKind::Closure;
+                let mut fn_decl = self.lower_fn_decl(&c.fn_decl);
+                // A written `-> T` is the coroutine's output; the literal
+                // itself returns the coroutine.
+                let coro_output = coro.map(|_| {
+                    let default = hir::FnRetTy::DefaultReturn(c.body.span.shrink_to_lo());
+                    std::mem::replace(&mut fn_decl.output, default)
+                });
+                let body = self.lower_fn_body_with_coro_output(&c.fn_decl, Some(&c.body), e.span, coro, coro_output);
                 hir::ExprKind::Closure(Box::new(hir::Closure {
                     def_id: self.local_def_id(e.id),
                     capture_clause: c.capture_clause,

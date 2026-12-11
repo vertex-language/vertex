@@ -391,3 +391,50 @@ fn programs_inside_a_module_and_edits_that_keep_comments() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+/// Every `tests/std/NAME.vs` is a program using the standard library: run
+/// with `vertex run NAME.vs`, all at once (as `vertex run` must allow), it
+/// must print `NAME.stdout`.
+#[test]
+fn std_programs_print_expected_output() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/std");
+    let mut programs: Vec<PathBuf> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "vs"))
+        .collect();
+    programs.sort();
+    assert!(!programs.is_empty(), "no programs in {}", dir.display());
+    let root = temp_dir("std");
+    let home = root.join("home");
+    let failures: Vec<String> = std::thread::scope(|s| {
+        let handles: Vec<_> = programs
+            .iter()
+            .map(|program| {
+                let (root, home) = (&root, &home);
+                s.spawn(move || {
+                    let name = program.file_stem().unwrap().to_str().unwrap().to_string();
+                    // Each in its own folder, so the files aren't one package.
+                    let work = root.join(&name);
+                    fs::create_dir_all(&work).unwrap();
+                    fs::copy(program, work.join("main.vs")).unwrap();
+                    let out = run_vertex(&work, home, &["run", "main.vs"]);
+                    let expected = fs::read_to_string(program.with_extension("stdout")).unwrap_or_default();
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    if out.status.success() && stdout == expected {
+                        None
+                    } else {
+                        Some(format!(
+                            "{name}: exit {:?}\n--- expected\n{expected}--- stdout\n{stdout}--- stderr\n{}",
+                            out.status.code(),
+                            String::from_utf8_lossy(&out.stderr)
+                        ))
+                    }
+                })
+            })
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().unwrap()).collect()
+    });
+    let _ = fs::remove_dir_all(&root);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

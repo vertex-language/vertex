@@ -703,10 +703,9 @@ pub struct Closure {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ClosureKind {
-    /// `func(…) { … }`
+    /// `func(…) { … }`, and `async func(…) { … }`, whose body is an
+    /// `AsyncFn` coroutine.
     Closure,
-    /// `async func(…) { … }`
-    AsyncClosure,
     /// `async { … }`
     AsyncBlock,
     /// Desugared inner coroutine of an `async func`.

@@ -425,6 +425,19 @@ impl<'a> LoweringContext<'a> {
         span: Span,
         async_coro_def: Option<LocalDefId>,
     ) -> hir::BodyId {
+        self.lower_fn_body_with_coro_output(decl, body, span, async_coro_def, None)
+    }
+
+    /// As [`Self::lower_fn_body_maybe_async`], giving the inner coroutine a
+    /// declared output: an `async func(...) -> T { … }` literal's `T`.
+    pub(crate) fn lower_fn_body_with_coro_output(
+        &mut self,
+        decl: &ast::FnDecl,
+        body: Option<&ast::Block>,
+        span: Span,
+        async_coro_def: Option<LocalDefId>,
+        coro_output: Option<hir::FnRetTy>,
+    ) -> hir::BodyId {
         self.with_new_scopes(|this| {
             let params = decl
                 .inputs
@@ -440,7 +453,7 @@ impl<'a> LoweringContext<'a> {
                     });
                     let fn_decl = hir::FnDecl {
                         inputs: Vec::new(),
-                        output: hir::FnRetTy::DefaultReturn(b.span.shrink_to_lo()),
+                        output: coro_output.unwrap_or(hir::FnRetTy::DefaultReturn(b.span.shrink_to_lo())),
                         c_variadic: false,
                         implicit_self: hir::ImplicitSelfKind::None,
                     };
@@ -463,12 +476,6 @@ impl<'a> LoweringContext<'a> {
             };
             this.record_body(params, value)
         })
-    }
-
-    /// A function's parameters and body. A missing body (already reported by
-    /// the parser) becomes an error expression.
-    pub(crate) fn lower_fn_body(&mut self, decl: &ast::FnDecl, body: Option<&ast::Block>, span: Span) -> hir::BodyId {
-        self.lower_fn_body_maybe_async(decl, body, span, None)
     }
 
     pub(crate) fn lower_param(&mut self, p: &ast::Param) -> hir::Param {

@@ -230,10 +230,19 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         output_ty
     }
 
-    pub(super) fn check_closure(&self, e: &hir::Expr, c: &hir::Closure, expected: Expectation<'tcx>) -> Ty<'tcx> {
+    pub(super) fn check_closure(&self, _e: &hir::Expr, c: &hir::Closure, expected: Expectation<'tcx>) -> Ty<'tcx> {
         let tcx = self.tcx;
         if matches!(c.kind, hir::ClosureKind::AsyncBlock | hir::ClosureKind::AsyncFn) {
-            let out_ty = if c.kind == hir::ClosureKind::AsyncFn {
+            // The coroutine an `async func(...)` literal returns: its output
+            // is what the literal declares, or inferred.
+            let in_literal = c.kind == hir::ClosureKind::AsyncFn
+                && tcx.def_kind(tcx.parent(c.def_id.to_def_id())) == vsc_hir::def::DefKind::Closure;
+            let out_ty = if in_literal {
+                match &c.fn_decl.output {
+                    hir::FnRetTy::Return(t) => self.lower_ty(t),
+                    hir::FnRetTy::DefaultReturn(_) => self.infcx.next_ty_var(),
+                }
+            } else if c.kind == hir::ClosureKind::AsyncFn {
                 // Constrain the inner coroutine's output type from the enclosing `async func`'s declared return type.
                 let mut declared = None;
                 if let Some(&(opaque_local, _, _)) = self.pending_opaques.borrow().last() {
@@ -298,10 +307,6 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             let mut coro_args = parent_args.to_vec();
             coro_args.push(GenericArg::Type(out_ty));
             return tcx.mk_ty(TyKind::Coroutine(c.def_id.to_def_id(), tcx.mk_args(&coro_args)));
-        }
-        if c.kind == hir::ClosureKind::AsyncClosure {
-            self.err(e.span, "`async func(...)` closures aren't supported yet").with_span_label(e.span, "not supported yet").emit();
-            return tcx.types.error;
         }
         let mut io: Vec<Ty<'tcx>> = c.fn_decl.inputs.iter().map(|t| self.lower_ty(t)).collect();
         io.push(match &c.fn_decl.output {

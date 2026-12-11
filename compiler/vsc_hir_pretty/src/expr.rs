@@ -155,7 +155,6 @@ impl<'a> Printer<'a> {
                         self.expr(&body.value);
                         return;
                     }
-                    ClosureKind::AsyncClosure => self.w("async "),
                     ClosureKind::Closure => {}
                 }
                 if c.capture_clause == CaptureBy::Value {

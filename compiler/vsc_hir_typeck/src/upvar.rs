@@ -234,6 +234,25 @@ impl<'hir> Visitor<'hir> for Moves<'_, '_, '_> {
                         }
                     }
                 }
+                // An inner literal or coroutine that owns everything it
+                // captures (an escaping `async` block, or the future an
+                // `async func(...)` literal returns) moves this literal's
+                // non-`Copy` captures into it, so this one can run only once.
+                let all = c.kind == hir::ClosureKind::AsyncFn
+                    || self.fcx.results.borrow().closure_capture_all_by_value.contains(&c.def_id);
+                if all {
+                    struct Paths<'m, 'a, 'b, 'tcx>(&'m mut Moves<'a, 'b, 'tcx>);
+                    impl<'hir> Visitor<'hir> for Paths<'_, '_, '_, '_> {
+                        fn visit_expr(&mut self, e: &'hir hir::Expr) {
+                            if let hir::ExprKind::Path(_) = e.kind {
+                                self.0.mark_if_non_copy_upvar(e);
+                            }
+                            intravisit::walk_expr(self, e);
+                        }
+                    }
+                    let body = self.fcx.tcx.hir_crate.body(c.body);
+                    Paths(self).visit_body(body);
+                }
                 return;
             }
             _ => {}
