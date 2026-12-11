@@ -23,6 +23,7 @@ pub fn codegen_and_write_module(
     sess: &Session,
     outputs: &OutputFilenames,
     mut module: ModuleCodegen<OwnedObsModule>,
+    in_memory: Option<&std::sync::Mutex<Vec<obsidian::obj::Artifact>>>,
 ) -> CompiledModule {
     let needs_link = sess.opts.effective_crate_types().iter().any(|ct| {
         matches!(
@@ -115,6 +116,22 @@ pub fn codegen_and_write_module(
             let _ = fs::copy(&asm_path, explicit);
         }
     }
+
+    // Linking in-process: the object stays in memory, unless it's wanted
+    // as a file too.
+    let keep_file = outputs.outputs.contains_key(OutputType::Object)
+        || sess.opts.cg.save_temps
+        || sess.opts.unstable_opts.save_temps;
+    let emit_obj = if let Some(artifacts) = in_memory
+        && emit_obj
+        && !keep_file
+        && obs_mod.target.arch != obsidian::ir::Arch::Air64
+    {
+        artifacts.lock().unwrap().push(obsidian::compile_module_to_artifact(obs_mod));
+        false
+    } else {
+        emit_obj
+    };
 
     if emit_obj {
         let obj_path = outputs.temp_path(OutputType::Object, Some(&module.name));

@@ -34,11 +34,15 @@ use crate::context::OwnedObsModule;
 
 /// Pure Obsidian codegen backend implementing [`CodegenBackend`].
 #[derive(Default)]
-pub struct ObsidianCodegenBackend;
+pub struct ObsidianCodegenBackend {
+    /// When linking in-process: the compiled modules, which then aren't
+    /// written to object files.
+    artifacts: std::sync::Mutex<Vec<obsidian::obj::Artifact>>,
+}
 
 impl ObsidianCodegenBackend {
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 }
 
@@ -64,13 +68,29 @@ impl CodegenBackend for ObsidianCodegenBackend {
         Box::new(OngoingCodegen { modules })
     }
 
+    fn link(
+        &self,
+        sess: &Session,
+        compiled_modules: CompiledModules,
+        crate_info: CrateInfo,
+        outputs: &OutputFilenames,
+    ) {
+        if back::link::wanted(sess, &crate_info) {
+            let artifacts = std::mem::take(&mut *self.artifacts.lock().unwrap());
+            back::link::link(sess, compiled_modules, artifacts, crate_info, outputs);
+        } else {
+            vsc_codegen_ssa::back::link::link_binary(sess, compiled_modules, crate_info, outputs);
+        }
+    }
+
     fn join_codegen(
         &self,
         ongoing_codegen: Box<dyn Any>,
         sess: &Session,
         outputs: &OutputFilenames,
-        _crate_info: &CrateInfo,
+        crate_info: &CrateInfo,
     ) -> CompiledModules {
+        let in_memory = back::link::wanted(sess, crate_info).then_some(&self.artifacts);
         let ongoing = ongoing_codegen
             .downcast::<OngoingCodegen>()
             .expect("expected OngoingCodegen from ObsidianCodegenBackend::codegen_crate");
@@ -78,7 +98,7 @@ impl CodegenBackend for ObsidianCodegenBackend {
         let mut compiled_modules = Vec::with_capacity(ongoing.modules.len());
         sess.time("Obsidian: optimize, select instructions, write objects", || {
             for module in ongoing.modules {
-                let compiled = back::write::codegen_and_write_module(sess, outputs, module);
+                let compiled = back::write::codegen_and_write_module(sess, outputs, module, in_memory);
                 compiled_modules.push(compiled);
             }
         });

@@ -219,6 +219,19 @@ impl DarwinToolchain {
     }
 }
 
+/// The macOS SDK and its version (`26.2`): `SDKROOT`'s, else the one `xcrun`
+/// finds (cached, as for running `ld` directly). `None` without Xcode or the
+/// Command Line Tools.
+pub fn darwin_sdk() -> Option<(PathBuf, String)> {
+    if let Some(root) = std::env::var_os("SDKROOT").map(PathBuf::from)
+        && let Ok(settings) = fs::read_to_string(root.join("SDKSettings.json"))
+        && let Some(version) = json_string_field(&settings, "Version")
+    {
+        return Some((root, version));
+    }
+    DarwinToolchain::find().map(|tc| (tc.sdk, tc.sdk_version))
+}
+
 /// The string value of `"field": "..."` in a small JSON file.
 fn json_string_field(json: &str, field: &str) -> Option<String> {
     let at = json.find(&format!("\"{field}\""))? + field.len() + 2;

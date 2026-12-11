@@ -21,7 +21,7 @@ repository = "https://github.com/vertex-language/vertex"
 # Other outside crates are only allowed through the allowlist in
 # src/tools/tidy/src/deps.rs.
 [workspace.dependencies]
-obsidian = { git = "https://github.com/vertex-language/obsidian", features = ["parallel"] }
+obsidian = { git = "https://github.com/vertex-language/obsidian", features = ["parallel", "sysroot"] }
 vsc_abi = { path = "compiler/vsc_abi" }
 vsc_arena = { path = "compiler/vsc_arena" }
 vsc_ast = { path = "compiler/vsc_ast" }

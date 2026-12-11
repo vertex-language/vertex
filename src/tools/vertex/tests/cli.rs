@@ -438,3 +438,73 @@ fn std_programs_print_expected_output() {
     let _ = fs::remove_dir_all(&root);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// `-C link-self-contained` (obsidian-ld, in-process) on macOS: the
+/// `tests/std` programs and `tests/link-macos` (frameworks, a data import,
+/// thread-locals, a page of `.bss`) print what they should, and an undefined
+/// symbol is a link error naming it.
+#[cfg(target_os = "macos")]
+#[test]
+fn self_contained_link_on_macos() {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests");
+    let mut programs: Vec<PathBuf> = ["std", "link-macos"]
+        .iter()
+        .flat_map(|d| fs::read_dir(tests.join(d)).unwrap())
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "vs"))
+        .collect();
+    programs.sort();
+    let root = temp_dir("self_contained");
+    let failures: Vec<String> = std::thread::scope(|s| {
+        let handles: Vec<_> = programs
+            .iter()
+            .map(|program| {
+                let root = &root;
+                s.spawn(move || {
+                    let name = program.file_stem().unwrap().to_str().unwrap().to_string();
+                    let work = root.join(&name);
+                    fs::create_dir_all(&work).unwrap();
+                    fs::copy(program, work.join("main.vs")).unwrap();
+                    let build = Command::new(vsc_bin())
+                        .args(["-C", "link-self-contained", "main.vs", "-o", "main"])
+                        .current_dir(&work)
+                        .output()
+                        .unwrap();
+                    if !build.status.success() {
+                        return Some(format!("{name}: build failed\n{}", String::from_utf8_lossy(&build.stderr)));
+                    }
+                    let run = Command::new(work.join("main")).output().unwrap();
+                    let expected = fs::read_to_string(program.with_extension("stdout")).unwrap_or_default();
+                    let stdout = String::from_utf8_lossy(&run.stdout);
+                    if run.status.success() && stdout == expected {
+                        None
+                    } else {
+                        Some(format!(
+                            "{name}: exit {:?}\n--- expected\n{expected}--- stdout\n{stdout}--- stderr\n{}",
+                            run.status.code(),
+                            String::from_utf8_lossy(&run.stderr)
+                        ))
+                    }
+                })
+            })
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().unwrap()).collect()
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    let work = root.join("undefined");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(
+        work.join("main.vs"),
+        "package main\n\nunsafe extern \"C\" {\n    func noSuchFunctionAnywhere() -> int32\n}\n\nfunc main() {\n    println(\"{}\", unsafe { noSuchFunctionAnywhere() })\n}\n",
+    )
+    .unwrap();
+    let build = Command::new(vsc_bin())
+        .args(["-C", "link-self-contained", "main.vs", "-o", "main"])
+        .current_dir(&work)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&build.stderr);
+    assert!(!build.status.success() && stderr.contains("undefined symbol `noSuchFunctionAnywhere`"), "{stderr}");
+    let _ = fs::remove_dir_all(&root);
+}

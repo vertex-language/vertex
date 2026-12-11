@@ -433,6 +433,13 @@ fn parse_codegen_opt(sess: &mut SessOptions, raw: &str) -> Result<(), String> {
             let v = val.ok_or("`-C link-args` requires a value")?;
             sess.cg.link_args.extend(v.split_whitespace().map(str::to_string));
         }
+        "link-self-contained" => {
+            sess.cg.link_self_contained = Some(match val {
+                None | Some("yes" | "y" | "on" | "true") => true,
+                Some("no" | "n" | "off" | "false") => false,
+                Some(v) => return Err(format!("invalid `-C link-self-contained` value `{v}`")),
+            });
+        }
         "codegen-units" => {
             let v = val.ok_or("`-C codegen-units` requires a value")?;
             let n: usize = v
