@@ -9,62 +9,91 @@ import { PartialEq, Eq, PartialOrd, Ord, Ordering as CmpOrdering } from "core/cm
 import { Hash, Hasher } from "core/hash"
 import { Deref, Drop } from "core/ops"
 import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
-import { forget } from "core/mem"
+import { Layout } from "core/alloc"
+import { forget, sizeOf, alignOf } from "core/mem"
+import { read as ptrRead, write as ptrWrite, dropInPlace } from "core/ptr"
 import { AtomicUint, Ordering, fence } from "core/sync/atomic"
-import { Box } from "alloc/boxed"
-
-struct ArcInner<T> {
-    strong: AtomicUint
-    data: T
-}
+import { alloc, dealloc, handleAllocError } from "alloc/alloc"
 
 /// A thread-safe reference-counting pointer (`Arc` = Atomically Reference Counted).
+///
+/// It points at the value itself, as `Box` does, so `Arc<dyn Trait>` and
+/// `Arc<[T]>` are fat pointers. The strong count sits right before the
+/// value, in a header as large as the value's alignment (at least the
+/// count's size).
+@lang("Arc")
 public struct Arc<T> {
-    ptr: *mut ArcInner<T>
-    _marker: PhantomData<ArcInner<T>>
+    ptr: *mut T
+    _marker: PhantomData<T>
 }
 
 unsafe implement<T: Send + Sync> Send for Arc<T> {}
 unsafe implement<T: Send + Sync> Sync for Arc<T> {}
 
+/// How far before a value with alignment `align` its allocation starts.
+func headerSize(align: uint) -> uint {
+    if align > sizeOf<AtomicUint>() { align } else { sizeOf<AtomicUint>() }
+}
+
+/// The allocation for a value of layout `value`, header included.
+func allocationLayout(value: Layout) -> Layout {
+    let align = if value.align() > alignOf<AtomicUint>() { value.align() } else { alignOf<AtomicUint>() }
+    unsafe { Layout.fromSizeAlignUnchecked(headerSize(value.align()) + value.size(), align) }
+}
+
+/// The strong count of the value at `ptr`.
+unsafe func strongOf<a, T>(ptr: *mut T) -> &a AtomicUint {
+    unsafe { &*((ptr as *mut uint8).sub(sizeOf<AtomicUint>()) as *const AtomicUint) }
+}
+
+/// Frees the allocation holding the value at `ptr`, without dropping it.
+unsafe func freeValue<T>(ptr: *mut T, value: Layout) {
+    let start = unsafe { (ptr as *mut uint8).sub(headerSize(value.align())) }
+    unsafe { dealloc(start, allocationLayout(value)) }
+}
+
 implement<T> Arc<T> {
     /// Constructs a new `Arc<T>` on the heap with a strong count of 1.
     public func new(value: T) -> Arc<T> {
-        let inner = Box.new(ArcInner {
-            strong: AtomicUint.new(1),
-            data: value,
-        })
-        Arc {
-            ptr: Box.intoRaw(inner),
-            _marker: PhantomData,
+        let layout = allocationLayout(Layout.new<T>())
+        let raw = unsafe { alloc(layout) }
+        if raw.isNull() {
+            handleAllocError(layout)
         }
+        let ptr = unsafe { raw.add(headerSize(alignOf<T>())) } as *mut T
+        unsafe {
+            ptrWrite((ptr as *mut uint8).sub(sizeOf<AtomicUint>()) as *mut AtomicUint, AtomicUint.new(1))
+            ptrWrite(ptr, value)
+        }
+        Arc { ptr, _marker: PhantomData }
     }
 
     /// Gets the number of strong (`Arc`) pointers to this allocation.
     public func strongCount(this: &Arc<T>) -> uint {
-        unsafe { (*this.ptr).strong.load(Ordering.SeqCst) }
+        unsafe { strongOf(this.ptr).load(Ordering.SeqCst) }
     }
 
     /// Returns `true` if the two `Arc`s point to the same allocation.
     public func ptrEq(a: &Arc<T>, b: &Arc<T>) -> bool {
-        (a.ptr as uint) == (b.ptr as uint)
+        (a.ptr as *mut uint8 as uint) == (b.ptr as *mut uint8 as uint)
     }
 
     /// Returns the inner value if this `Arc` is the sole strong reference;
     /// otherwise returns the `Arc` back in `Err`.
     public func tryUnwrap(this: Arc<T>) -> Result<T, Arc<T>> {
-        if unsafe { (*this.ptr).strong.compareExchange(1, 0, Ordering.Acquire, Ordering.Relaxed) }.isErr() {
+        if unsafe { strongOf(this.ptr).compareExchange(1, 0, Ordering.Acquire, Ordering.Relaxed) }.isErr() {
             return Result.Err(this)
         }
         let ptr = this.ptr
         forget(this)
-        let inner = Box.intoInner(unsafe { Box.fromRaw(ptr) })
-        Result.Ok(inner.data)
+        let value = unsafe { ptrRead(ptr as *const T) }
+        unsafe { freeValue(ptr, Layout.new<T>()) }
+        Result.Ok(value)
     }
 
     /// Returns a raw pointer to the inner value without consuming the `Arc`.
     public func asPtr(this: &Arc<T>) -> *const T {
-        unsafe { &(*this.ptr).data as *const T }
+        this.ptr as *const T
     }
 
     /// Consumes the `Arc`, returning an opaque raw pointer that preserves its strong count.
@@ -77,16 +106,12 @@ implement<T> Arc<T> {
 
     /// Reconstructs an `Arc<T>` from a pointer previously returned by `Arc.intoRawOpaque`.
     public unsafe func fromRawOpaque(ptr: *const ()) -> Arc<T> {
-        Arc {
-            ptr: ptr as *mut ArcInner<T>,
-            _marker: PhantomData,
-        }
+        Arc { ptr: ptr as *mut T, _marker: PhantomData }
     }
 
     /// Increments the strong reference count for an opaque pointer produced by `Arc.intoRawOpaque`.
     public unsafe func incrementStrongOpaque(ptr: *const ()) {
-        let inner = ptr as *mut ArcInner<T>
-        let _ = unsafe { (*inner).strong.fetchAdd(1, Ordering.Relaxed) }
+        let _ = unsafe { strongOf(ptr as *mut T).fetchAdd(1, Ordering.Relaxed) }
     }
 }
 
@@ -94,25 +119,26 @@ implement<T> Deref for Arc<T> {
     type Target = T
 
     func deref(&self) -> &T {
-        unsafe { &(*self.ptr).data }
+        unsafe { &*self.ptr }
     }
 }
 
 implement<T> Clone for Arc<T> {
     func clone(&self) -> Arc<T> {
-        let _ = unsafe { (*self.ptr).strong.fetchAdd(1, Ordering.Relaxed) }
-        Arc {
-            ptr: self.ptr,
-            _marker: PhantomData,
-        }
+        let _ = unsafe { strongOf(self.ptr).fetchAdd(1, Ordering.Relaxed) }
+        Arc { ptr: self.ptr, _marker: PhantomData }
     }
 }
 
 implement<T> Drop for Arc<T> {
     func drop(&mut self) {
-        if unsafe { (*self.ptr).strong.fetchSub(1, Ordering.Release) } == 1 {
+        if unsafe { strongOf(self.ptr).fetchSub(1, Ordering.Release) } == 1 {
             fence(Ordering.Acquire)
-            let _boxed = unsafe { Box.fromRaw(self.ptr) }
+            let layout = Layout.forValue(unsafe { &*self.ptr })
+            unsafe {
+                dropInPlace(self.ptr)
+                freeValue(self.ptr, layout)
+            }
         }
     }
 }

@@ -916,6 +916,15 @@ impl<'tcx> TyCtxt<'tcx> {
             .then_some(method)
     }
 
+    /// Is `def` a pointer that unsizes like `Box` (`Box<T>` to `Box<dyn
+    /// Trait>`, `Box<[T; N]>` to `Box<[T]>`)? Each holds a `*mut T` to the
+    /// value, which turns into a fat pointer.
+    pub fn is_unsizing_pointer(self, def: DefId) -> bool {
+        self.is_lang_item(def, LangItem::OwnedBox)
+            || self.is_lang_item(def, LangItem::Arc)
+            || self.is_lang_item(def, LangItem::Rc)
+    }
+
     /// `Pin<Box<dyn Future<Output = T>>>` (with `+ Send` if `send`), the
     /// future an async trait method returns through `dyn`, where `T` is the
     /// output the opaque `opaque` (instantiated with `args`) declares.

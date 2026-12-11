@@ -372,7 +372,7 @@ pub fn unwrap_unsizing_types<'tcx>(
         | (TyKind::RawPtr(a, _), TyKind::RawPtr(b, _)) => Some((a, b)),
         (TyKind::Adt(da, args_a), TyKind::Adt(db, args_b))
             if da == db
-                && tcx.is_lang_item(da.did(), LangItem::OwnedBox)
+                && tcx.is_unsizing_pointer(da.did())
                 && args_a.len() == 1
                 && args_b.len() == 1 =>
         {

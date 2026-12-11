@@ -136,6 +136,9 @@ lang_items! {
     String: "String", "struct";
     Str: "str", "struct";
     OwnedBox: "ownedBox", "struct";
+    // Unsize like `Box`: `Arc<T>` to `Arc<dyn Trait>`.
+    Arc: "Arc", "struct";
+    Rc: "Rc", "struct";
     CString: "CString", "struct";
     CStr: "CStr", "struct";
     Class: "Class", "struct";

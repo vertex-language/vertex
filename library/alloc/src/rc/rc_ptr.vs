@@ -10,63 +10,90 @@ import { Hash, Hasher } from "core/hash"
 import { Deref, Drop } from "core/ops"
 import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
 import { Cell } from "core/cell"
-import { Box } from "alloc/boxed"
-
-struct RcInner<T> {
-    strong: Cell<uint>
-    data: T
-}
+import { Layout } from "core/alloc"
+import { sizeOf, alignOf } from "core/mem"
+import { write as ptrWrite, dropInPlace } from "core/ptr"
+import { alloc, dealloc, handleAllocError } from "alloc/alloc"
 
 /// A single-threaded reference-counting pointer (`Rc` = Reference Counted).
+///
+/// Laid out like `Arc`: it points at the value, so `Rc<dyn Trait>` is a fat
+/// pointer, and the count sits right before the value.
+@lang("Rc")
 public struct Rc<T> {
-    ptr: *mut RcInner<T>
-    _marker: PhantomData<RcInner<T>>
+    ptr: *mut T
+    _marker: PhantomData<T>
 }
 
 implement<T> !Send for Rc<T> {}
 implement<T> !Sync for Rc<T> {}
 
+/// How far before a value with alignment `align` its allocation starts.
+func headerSize(align: uint) -> uint {
+    if align > sizeOf<Cell<uint>>() { align } else { sizeOf<Cell<uint>>() }
+}
+
+/// The allocation for a value of layout `value`, header included.
+func allocationLayout(value: Layout) -> Layout {
+    let align = if value.align() > alignOf<Cell<uint>>() { value.align() } else { alignOf<Cell<uint>>() }
+    unsafe { Layout.fromSizeAlignUnchecked(headerSize(value.align()) + value.size(), align) }
+}
+
+/// The strong count of the value at `ptr`.
+unsafe func strongOf<a, T>(ptr: *mut T) -> &a Cell<uint> {
+    unsafe { &*((ptr as *mut uint8).sub(sizeOf<Cell<uint>>()) as *const Cell<uint>) }
+}
+
 implement<T> Rc<T> {
     public func new(value: T) -> Rc<T> {
-        let inner = Box.new(RcInner {
-            strong: Cell.new(1),
-            data: value,
-        })
-        Rc {
-            ptr: Box.intoRaw(inner),
-            _marker: PhantomData,
+        let layout = allocationLayout(Layout.new<T>())
+        let raw = unsafe { alloc(layout) }
+        if raw.isNull() {
+            handleAllocError(layout)
         }
+        let ptr = unsafe { raw.add(headerSize(alignOf<T>())) } as *mut T
+        unsafe {
+            ptrWrite((ptr as *mut uint8).sub(sizeOf<Cell<uint>>()) as *mut Cell<uint>, Cell.new(1))
+            ptrWrite(ptr, value)
+        }
+        Rc { ptr, _marker: PhantomData }
     }
 
     public func strongCount(this: &Rc<T>) -> uint {
-        unsafe { (*this.ptr).strong.get() }
+        unsafe { strongOf(this.ptr).get() }
     }
 
     public func ptrEq(a: &Rc<T>, b: &Rc<T>) -> bool {
-        (a.ptr as uint) == (b.ptr as uint)
+        (a.ptr as *mut uint8 as uint) == (b.ptr as *mut uint8 as uint)
     }
 }
 
 implement<T> Deref for Rc<T> {
     type Target = T
-    func deref(&self) -> &T { unsafe { &(*self.ptr).data } }
+    func deref(&self) -> &T { unsafe { &*self.ptr } }
 }
 
 implement<T> Clone for Rc<T> {
     func clone(&self) -> Rc<T> {
-        let c = unsafe { (*self.ptr).strong.get() }
-        unsafe { (*self.ptr).strong.set(c + 1) }
+        let strong = unsafe { strongOf(self.ptr) }
+        strong.set(strong.get() + 1)
         Rc { ptr: self.ptr, _marker: PhantomData }
     }
 }
 
 implement<T> Drop for Rc<T> {
     func drop(&mut self) {
-        let c = unsafe { (*self.ptr).strong.get() }
-        if c == 1 {
-            let _boxed = unsafe { Box.fromRaw(self.ptr) }
-        } else {
-            unsafe { (*self.ptr).strong.set(c - 1) }
+        let strong = unsafe { strongOf(self.ptr) }
+        let c = strong.get()
+        if c != 1 {
+            strong.set(c - 1)
+            return
+        }
+        let layout = Layout.forValue(unsafe { &*self.ptr })
+        unsafe {
+            dropInPlace(self.ptr)
+            let start = (self.ptr as *mut uint8).sub(headerSize(layout.align()))
+            dealloc(start, allocationLayout(layout))
         }
     }
 }
