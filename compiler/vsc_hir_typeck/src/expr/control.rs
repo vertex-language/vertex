@@ -359,6 +359,12 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         self.check_fn_body(body, sig.inputs(), sig.output());
         self.diverges.set(saved);
         let (kind, mutated, moved) = self.closure_kind(body);
+        // What it captures, for its auto traits (a literal capturing an
+        // `Rc` isn't `Send`), as an `async` block's are.
+        let by_value_all = self.results.borrow().closure_capture_all_by_value.contains(&c.def_id);
+        let mutated_ids: vsc_data_structures::FxHashSet<_> = mutated.iter().map(|m| m.0).collect();
+        let upvars = self.coroutine_upvar_tys(body, by_value_all, &moved, &mutated_ids);
+        self.infcx.coroutine_upvars.borrow_mut().insert(c.def_id.to_def_id(), upvars);
         self.closure_mutations.borrow_mut().insert(c.def_id, mutated);
         self.closure_decl_spans.borrow_mut().insert(c.def_id, c.fn_decl_span);
         self.infcx.closure_kinds.borrow_mut().insert(c.def_id.to_def_id(), kind);

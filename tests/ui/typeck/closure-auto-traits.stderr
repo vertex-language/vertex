@@ -1,0 +1,20 @@
+error[E0277]: the trait bound `alloc.rc.Rc<int64>: core.marker.Sync` is not satisfied
+  --> $DIR/closure-auto-traits.vs:25:5
+   |
+25 |     needSend(func() -> int64 { *r }) //~ ERROR `alloc.rc.Rc<int64>: core.marker.Sync` is not satisfied
+   |     ^^^^^^^^ the trait `core.marker.Sync` is not implemented for `alloc.rc.Rc<int64>`
+
+error[E0277]: the trait bound `dyn Shape: core.marker.Send` is not satisfied
+  --> $DIR/closure-auto-traits.vs:28:13
+   |
+28 |     let h = thread.spawn(func() -> int64 { shared.area() }) //~ ERROR `dyn Shape: core.marker.Send` is not satisfied
+   |             ^^^^^^^^^^^^ the trait `core.marker.Send` is not implemented for `dyn Shape`
+
+error[E0277]: the trait bound `dyn Shape: core.marker.Sync` is not satisfied
+  --> $DIR/closure-auto-traits.vs:28:13
+   |
+28 |     let h = thread.spawn(func() -> int64 { shared.area() }) //~ ERROR `dyn Shape: core.marker.Send` is not satisfied
+   |             ^^^^^^^^^^^^ the trait `core.marker.Sync` is not implemented for `dyn Shape`
+
+error: aborting due to 3 previous errors
+

@@ -420,12 +420,14 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
             }
             // Check explicit positive impls before structural fallback.
             let mut pos_applicable = Vec::new();
+            let mut header_matches = Vec::new();
             for imp in self.trait_impls(tr.def_id, self_ty) {
                 let may_apply = infcx.probe(|| {
                     let (args, impl_tr) = self.fresh_impl(imp);
                     if infcx.unify_args(impl_tr.args, tr.args).is_err() {
                         return false;
                     }
+                    header_matches.push(imp);
                     self.impl_obligations(imp, args, span).iter().all(|o| match o.kind {
                         ObligationKind::Trait(t) => !matches!(self.select_at_depth(t, span, depth + 1), Selection::NoSolution),
                         ObligationKind::Projection(..) => true,
@@ -434,6 +436,12 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
                 if may_apply {
                     pos_applicable.push(imp);
                 }
+            }
+            // An explicit impl replaces the fields' auto traits, as in Rust:
+            // `Arc<dyn Shape>` isn't `Send` because `dyn Shape` isn't, which
+            // is what its impl's bound says (not that its pointer isn't).
+            if pos_applicable.is_empty() && let [imp] = header_matches[..] {
+                pos_applicable.push(imp);
             }
             if let [imp] = pos_applicable[..] {
                 let (args, impl_tr) = self.fresh_impl(imp);
@@ -638,7 +646,17 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
                 }
                 field_goals
             }
-            TyKind::Closure(..) => Vec::new(),
+            // A function literal is `Send` or `Sync` if what it captures is.
+            TyKind::Closure(def_id, _) => match kind {
+                AutoTraitKind::Unpin => Vec::new(),
+                AutoTraitKind::Send | AutoTraitKind::Sync => {
+                    if let Some(upvars) = self.infcx.coroutine_upvars.borrow().get(&def_id).cloned() {
+                        upvars.into_iter().map(|t| goal(t)).collect()
+                    } else {
+                        tcx.closure_upvars(def_id).iter().map(|&t| goal(t)).collect()
+                    }
+                }
+            },
             TyKind::Coroutine(def_id, _) => match kind {
                 // Coroutines are `!Unpin` by default (may contain self-borrows across `.await`).
                 AutoTraitKind::Unpin => return Some(Selection::NoSolution),
