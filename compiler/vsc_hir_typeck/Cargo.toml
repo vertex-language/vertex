@@ -13,6 +13,7 @@ vsc_hir.workspace = true
 vsc_hir_analysis.workspace = true
 vsc_infer.workspace = true
 vsc_middle.workspace = true
+vsc_mir_dataflow.workspace = true
 vsc_span.workspace = true
 vsc_trait_selection.workspace = true
 

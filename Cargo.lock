@@ -520,6 +520,7 @@ dependencies = [
  "vsc_index",
  "vsc_infer",
  "vsc_middle",
+ "vsc_mir_dataflow",
  "vsc_passes",
  "vsc_resolve",
  "vsc_session",

@@ -115,6 +115,17 @@ impl<'a, 'b, 'tcx> Moves<'a, 'b, 'tcx> {
 
     fn is_likely_copy(&self, ty: Ty<'tcx>) -> bool {
         let ty = self.fcx.infcx.resolve_vars_if_possible(ty);
+        // An integer or float literal's type, not yet chosen, is a number.
+        if matches!(ty.kind(), TyKind::Infer(InferTy::IntVar(_) | InferTy::FloatVar(_))) {
+            return true;
+        }
+        // A type known in full is checked for `Copy` as borrowck will:
+        // a `@derive(Copy)` struct, an array of numbers, a `T: Copy`.
+        let mut unresolved = false;
+        vsc_infer::walk_tys(ty, &mut |t| unresolved |= matches!(t.kind(), TyKind::Infer(_)));
+        if !unresolved {
+            return vsc_mir_dataflow::move_paths::type_is_copy(self.fcx.tcx, self.fcx.param_env, ty);
+        }
         match *ty.kind() {
             TyKind::Bool
             | TyKind::Char
