@@ -46,6 +46,33 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         let is_int = |t: Ty<'tcx>| matches!(t.kind(), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Infer(InferTy::IntVar(_)));
         let is_num = |t: Ty<'tcx>| is_int(t) || matches!(t.kind(), TyKind::Float(_) | TyKind::Infer(InferTy::FloatVar(_)));
         let is_scalar = |t: Ty<'tcx>| is_num(t) || matches!(t.kind(), TyKind::Bool | TyKind::Char | TyKind::RawPtr(..) | TyKind::FnPtr(_));
+        // A reference to a number is read through, as Rust's `&T op T`,
+        // `T op &T` and `&T op &T` impls do: `p * 2` with `p: &int32`. The
+        // place an assignment operator writes isn't (`*r += 1`).
+        let arith_or_bits = matches!(
+            op,
+            BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul | BinOpKind::Div | BinOpKind::Rem
+                | BinOpKind::BitAnd | BinOpKind::BitOr | BinOpKind::BitXor | BinOpKind::Shl | BinOpKind::Shr
+        );
+        if arith_or_bits {
+            let read_through = |side: &hir::Expr, t: Ty<'tcx>| -> Ty<'tcx> {
+                let mut steps = Vec::new();
+                let mut cur = t;
+                while let TyKind::Ref(_, inner, _) = *cur.kind() {
+                    cur = self.infcx.shallow_resolve(inner);
+                    steps.push(Adjustment { kind: Adjust::Deref(None), target: cur });
+                }
+                if steps.is_empty() || !(is_num(cur) || matches!(cur.kind(), TyKind::Bool)) {
+                    return t;
+                }
+                self.write_adjustments(side.hir_id, steps);
+                cur
+            };
+            if !is_assign {
+                l = read_through(a, l);
+            }
+            r = read_through(b, r);
+        }
         let ok = match op {
             BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul | BinOpKind::Div | BinOpKind::Rem => {
                 is_num(l) && self.infcx.commit_if_ok(|| self.infcx.unify(l, r)).is_ok()
@@ -128,10 +155,26 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                 last.2 = true;
             }
         }
-        let t = match op {
+        let mut t = match op {
             UnOp::Deref => self.structurally_resolve(t, x.span),
             _ => self.infcx.shallow_resolve(t),
         };
+        // `-r` and `!r` read a number through a reference, as Rust's impls
+        // for `&T` do.
+        if op != UnOp::Deref && matches!(t.kind(), TyKind::Ref(..)) {
+            let mut steps = Vec::new();
+            let mut cur = t;
+            while let TyKind::Ref(_, inner, _) = *cur.kind() {
+                cur = self.infcx.shallow_resolve(inner);
+                steps.push(Adjustment { kind: Adjust::Deref(None), target: cur });
+            }
+            let scalar = matches!(cur.kind(), TyKind::Int(_) | TyKind::Float(_) | TyKind::Infer(InferTy::IntVar(_) | InferTy::FloatVar(_)))
+                || (op == UnOp::Not && matches!(cur.kind(), TyKind::Bool | TyKind::Uint(_)));
+            if scalar {
+                self.write_adjustments(x.hir_id, steps);
+                t = cur;
+            }
+        }
         if t == tcx.types.error {
             return t;
         }
