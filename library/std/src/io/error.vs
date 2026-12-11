@@ -4,7 +4,7 @@ package io
 
 import { Option } from "core/option"
 import { Result as CoreResult } from "core/result"
-import { Copy } from "core/marker"
+import { Copy, Send, Sync } from "core/marker"
 import { Clone } from "core/clone"
 import { PartialEq, Eq } from "core/cmp"
 import { Hash, Hasher } from "core/hash"
@@ -14,7 +14,8 @@ import { Error as CoreError } from "core/error"
 import { fromRawParts } from "core/slice"
 import { fromUtf8 } from "core/str"
 import { Vec } from "alloc/vec"
-import { String } from "alloc/string"
+import { String, ToString } from "alloc/string"
+import { Box } from "alloc/boxed"
 
 @cfg(not(any(target_os = "linux", target_os = "android")))
 unsafe extern "C" {
@@ -398,11 +399,15 @@ enum Repr {
     SimpleMessage(ErrorKind, &static string)
     /// A kind with an owned message.
     Custom(ErrorKind, string)
+    /// A kind wrapping another error, which prints as this one.
+    Wrapped(ErrorKind, Box<dyn CoreError + Send + Sync>)
 }
 
 /// The error type for I/O operations (Rust's `std::io::Error`).
 ///
-/// It holds an OS error code, a bare `ErrorKind`, or a kind with a message.
+/// It holds an OS error code, a bare `ErrorKind`, a kind with a message, or a
+/// kind wrapping another error (`Error.wrap`), which it prints as and which
+/// `getRef` returns.
 /// `Display` prints the OS's own text for OS errors, such as
 /// `No such file or directory (os error 2)`, and `Debug` prints Rust's forms:
 /// `Os { code: 2, kind: NotFound, message: "No such file or directory" }`,
@@ -418,6 +423,33 @@ implement Error {
     /// Creates an error of `kind` carrying `message`.
     public func new(kind: ErrorKind, message: &string) -> Error {
         Error { repr: Repr.Custom(kind, String.from(message)) }
+    }
+
+    /// Creates an error of `kind` wrapping `error`: it prints as `error`,
+    /// and `getRef`, `intoInner` and downcasting get `error` back (Rust's
+    /// `io::Error::new` with an error value).
+    public func wrap<E: CoreError + Send + Sync + static>(kind: ErrorKind, error: E) -> Error {
+        let inner: Box<dyn CoreError + Send + Sync> = Box.new(error)
+        Error { repr: Repr.Wrapped(kind, inner) }
+    }
+
+    /// The error this one wraps, if it was made by `wrap`.
+    public func getRef(&self) -> Option<&dyn CoreError> {
+        match &self.repr {
+            Repr.Wrapped(_, inner) => {
+                let error: &dyn CoreError = &**inner
+                Option.Some(error)
+            }
+            _ => Option.None
+        }
+    }
+
+    /// The error this one wraps, if it was made by `wrap`, taking it out.
+    public func intoInner(self) -> Option<Box<dyn CoreError + Send + Sync>> {
+        match self.repr {
+            Repr.Wrapped(_, inner) => Option.Some(inner)
+            _ => Option.None
+        }
     }
 
     /// Creates an error of kind `Other` carrying `message`.
@@ -452,6 +484,7 @@ implement Error {
             Repr.Simple(kind) => *kind
             Repr.SimpleMessage(kind, _) => *kind
             Repr.Custom(kind, _) => *kind
+            Repr.Wrapped(kind, _) => *kind
         }
     }
 
@@ -477,6 +510,9 @@ implement Clone for Error {
             Repr.Simple(kind) => Repr.Simple(*kind)
             Repr.SimpleMessage(kind, message) => Repr.SimpleMessage(*kind, *message)
             Repr.Custom(kind, message) => Repr.Custom(*kind, message.clone())
+            // A wrapped error can't be cloned: the clone keeps its kind and
+            // message.
+            Repr.Wrapped(kind, inner) => Repr.Custom(*kind, inner.toString())
         }
         Error { repr }
     }
@@ -495,6 +531,7 @@ implement Display for Error {
             Repr.Simple(kind) => f.writeStr(kind.asStr())
             Repr.SimpleMessage(_, message) => f.writeStr(*message)
             Repr.Custom(_, message) => f.writeStr(message.asStr())
+            Repr.Wrapped(_, inner) => Display.fmt(&**inner, f)
         }
     }
 }
@@ -510,8 +547,18 @@ implement Debug for Error {
             Repr.Simple(kind) => f.debugTuple("Kind").field(kind).finish()
             Repr.SimpleMessage(kind, message) => f.debugStruct("Error").field("kind", kind).field("message", message).finish()
             Repr.Custom(kind, message) => f.debugStruct("Custom").field("kind", kind).field("error", message).finish()
+            Repr.Wrapped(kind, inner) => f.debugStruct("Custom").field("kind", kind).field("error", inner).finish()
         }
     }
 }
 
-implement CoreError for Error {}
+implement CoreError for Error {
+    /// A wrapped error's own source: this error prints as the wrapped one,
+    /// so the chain goes on from there (as Rust's `io::Error` does).
+    func source(&self) -> Option<&dyn CoreError> {
+        match &self.repr {
+            Repr.Wrapped(_, inner) => inner.source()
+            _ => Option.None
+        }
+    }
+}

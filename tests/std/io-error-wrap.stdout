@@ -1,0 +1,7 @@
+handshake failure
+Custom { kind: InvalidData, error: Alert { code: 40 } }
+InvalidData
+alert 40
+handshake failure false
+true
+handshake failure
