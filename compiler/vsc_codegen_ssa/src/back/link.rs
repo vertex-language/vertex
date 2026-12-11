@@ -440,7 +440,7 @@ fn run_linker(sess: &Session, linker: &Path, mut cmd: Command) {
             let stdout = String::from_utf8_lossy(&res.stdout);
             let stderr = String::from_utf8_lossy(&res.stderr);
             sess.dcx().fatal(format!(
-                "linking with `{}` failed: exit status: {}\nstdout: {}\nstderr: {}",
+                "linking with `{}` failed: {}\nstdout: {}\nstderr: {}",
                 linker.display(),
                 res.status,
                 stdout.trim(),
