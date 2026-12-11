@@ -94,6 +94,12 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
 
     /// Coerces `e`, whose type is `from`, to `to`; reports a mismatch.
     pub fn demand_coerce(&self, e: &hir::Expr, from: Ty<'tcx>, to: Ty<'tcx>) -> Ty<'tcx> {
+        // A value whose type waits on an obligation (a `for` loop's item,
+        // `<I as Iterator>.Item`) gets it first, so it's coerced rather than
+        // unified with the target: `takes(s)` with `s: &String`.
+        if matches!(self.infcx.shallow_resolve(from).kind(), TyKind::Infer(InferTy::TyVar(_))) {
+            self.select_where_possible();
+        }
         match self.try_coerce(Some(e.hir_id), from, to) {
             Ok(t) => t,
             Err(_) => {

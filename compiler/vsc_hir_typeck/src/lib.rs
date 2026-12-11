@@ -323,10 +323,36 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         if self.references_error(expected) || self.references_error(found) {
             return;
         }
-        self.err(span, "mismatched types")
+        let (es, fs) = (self.ty_str(expected), self.ty_str(found));
+        let mut err = self
+            .err(span, "mismatched types")
             .with_code(ErrCode(308))
-            .with_span_label(span, format!("expected `{}`, found `{}`", self.ty_str(expected), self.ty_str(found)))
-            .emit();
+            .with_span_label(span, format!("expected `{es}`, found `{fs}`"));
+        // `&string` is both a string slice and a reference to an owned
+        // `string`: say which is which.
+        if es == fs {
+            let describe = |t: Ty<'tcx>| self.describe_same_named(t);
+            if let (Some(e), Some(f)) = (describe(expected), describe(found)) {
+                err = err.with_note(format!("expected {e}, found {f}"));
+                if e.contains("owned") && f.contains("slice") {
+                    err = err.with_help("a slice can't be borrowed as an owned `string`: make one with `String.from(...)`");
+                }
+            }
+        }
+        err.emit();
+    }
+
+    /// For two types that print alike: what a reference to a string is.
+    fn describe_same_named(&self, t: Ty<'tcx>) -> Option<&'static str> {
+        let t = self.infcx.resolve_vars_if_possible(t);
+        let TyKind::Ref(_, inner, _) = *t.kind() else { return None };
+        match *inner.kind() {
+            TyKind::Str => Some("a string slice (`&string`)"),
+            TyKind::Adt(d, _) if self.tcx.is_lang_item(d.did(), vsc_hir::LangItem::String) => {
+                Some("a reference to an owned `string`")
+            }
+            _ => None,
+        }
     }
 
     /// Makes `actual` equal `expected`, or reports a mismatch.
