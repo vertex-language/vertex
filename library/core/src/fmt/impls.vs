@@ -5,7 +5,7 @@ package fmt
 
 import { Option } from "core/option"
 import { fromRawParts } from "core/slice"
-import { fromUtf8Unchecked, decodeAt } from "core/str"
+import { fromUtf8Unchecked, decodeAt, Str } from "core/str"
 import { Result as CoreResult } from "core/result"
 import { escapeDebugExt } from "core/char"
 
@@ -40,13 +40,13 @@ implement Debug for char {
     }
 }
 
-implement<a> Display for &a string {
+implement Display for Str {
     func fmt(&self, f: &mut Formatter) -> Result {
-        f.pad(*self)
+        f.pad(self)
     }
 }
 
-implement<a> Debug for &a string {
+implement Debug for Str {
     func fmt(&self, f: &mut Formatter) -> Result {
         f.writeChar('"')?
         let bytes = self.asBytes()
@@ -61,36 +61,36 @@ implement<a> Debug for &a string {
             let (c, n) = decodeAt(bytes, i)
             let esc = escapeDebugExt(c, false, true)
             if !esc.isItself(c) {
-                f.writeStr(sub(*self, start, i))?
+                f.writeStr(sub(self, start, i))?
                 esc.writeTo(f)?
                 start = i + n
             }
             i += n
         }
-        f.writeStr(sub(*self, start, bytes.len()))?
+        f.writeStr(sub(self, start, bytes.len()))?
         f.writeChar('"')
     }
 }
 
-implement<a, T: Display> Display for &a T {
+implement<a, T: ?Sized + Display> Display for &a T {
     func fmt(&self, f: &mut Formatter) -> Result {
         Display.fmt(*self, f)
     }
 }
 
-implement<a, T: Debug> Debug for &a T {
+implement<a, T: ?Sized + Debug> Debug for &a T {
     func fmt(&self, f: &mut Formatter) -> Result {
         Debug.fmt(*self, f)
     }
 }
 
-implement<a, T: Display> Display for &a mut T {
+implement<a, T: ?Sized + Display> Display for &a mut T {
     func fmt(&self, f: &mut Formatter) -> Result {
         Display.fmt(&**self, f)
     }
 }
 
-implement<a, T: Debug> Debug for &a mut T {
+implement<a, T: ?Sized + Debug> Debug for &a mut T {
     func fmt(&self, f: &mut Formatter) -> Result {
         Debug.fmt(&**self, f)
     }
