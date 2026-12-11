@@ -12,20 +12,56 @@ use vsc_session::config::{CrateType, NativeLibKind, OutputFilenames, OutputType,
 use vsc_target::spec::apple::{OsVersion, deployment_target_env_var};
 use vsc_target::spec::{Arch, BinaryFormat};
 
-/// Whether this compile links in-process: asked for, and something this
-/// linker can do.
-///
-/// Not yet: static libraries (they hold C objects), `-C link-arg`s (meant
-/// for another linker), and anything but a macOS executable. Those go to the
-/// system linker.
+/// Whether this compile links in-process: on (the target's default, or
+/// `-C link-self-contained`), something this linker can do, and nothing asks
+/// for the system linker.
 pub fn wanted(sess: &Session, crate_info: &CrateInfo) -> bool {
-    sess.opts.cg.link_self_contained == Some(true)
-        && sess.opts.cg.linker.is_none()
-        && sess.opts.cg.link_args.is_empty()
+    applies(sess, crate_info) && system_linker_reason(sess, crate_info).is_none()
+}
+
+/// When the in-process linker would apply but something sends the link to
+/// the system linker instead, says so, so that the slower path (and any
+/// difference in its output) isn't a surprise.
+pub fn note_fallback(sess: &Session, crate_info: &CrateInfo) {
+    if applies(sess, crate_info)
+        && let Some(reason) = system_linker_reason(sess, crate_info)
+    {
+        sess.dcx()
+            .struct_note(format!(
+                "linking with the system linker instead of the built-in one: {reason}"
+            ))
+            .with_help(
+                "`-C link-self-contained=no` always uses the system linker, without this note",
+            )
+            .emit();
+    }
+}
+
+/// Self-contained linking is on, and the output is one this linker can
+/// write: a macOS executable.
+fn applies(sess: &Session, crate_info: &CrateInfo) -> bool {
+    sess.opts.cg.link_self_contained.unwrap_or(sess.target.self_contained_linker)
         && sess.target.binary_format == BinaryFormat::MachO
         && matches!(sess.target.arch, Arch::AArch64 | Arch::X86_64)
         && crate_info.crate_types.iter().all(|t| *t == CrateType::Executable)
-        && !crate_info.used_libraries.iter().any(|l| matches!(l.kind, NativeLibKind::Static { .. }))
+}
+
+/// What sends a link this linker could do to the system linker: a static
+/// library (it holds C objects, which this linker can't read yet),
+/// `-C linker`, or `-C link-arg`s (meant for another linker).
+fn system_linker_reason(sess: &Session, crate_info: &CrateInfo) -> Option<String> {
+    if let Some(lib) =
+        crate_info.used_libraries.iter().find(|l| matches!(l.kind, NativeLibKind::Static { .. }))
+    {
+        return Some(format!("the static library `{}` can't be linked in-process yet", lib.name));
+    }
+    if let Some(linker) = &sess.opts.cg.linker {
+        return Some(format!("`-C linker={}` was given", linker.display()));
+    }
+    if !sess.opts.cg.link_args.is_empty() {
+        return Some("`-C link-arg` was given".to_string());
+    }
+    None
 }
 
 /// The dylibs to import from: the crate's `@link` libraries and frameworks in

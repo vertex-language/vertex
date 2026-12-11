@@ -439,10 +439,11 @@ fn std_programs_print_expected_output() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// `-C link-self-contained` (obsidian-ld, in-process) on macOS: the
-/// `tests/std` programs and `tests/link-macos` (frameworks, a data import,
-/// thread-locals, a page of `.bss`) print what they should, and an undefined
-/// symbol is a link error naming it.
+/// `-C link-self-contained` (obsidian-ld, in-process; macOS's default) on
+/// macOS: the `tests/std` programs and `tests/link-macos` (frameworks, a data
+/// import, thread-locals, a page of `.bss`) print what they should, and an
+/// undefined symbol is a link error naming it. `-C link-arg` falls back to
+/// the system linker with a note; `=no` uses it without one.
 #[cfg(target_os = "macos")]
 #[test]
 fn self_contained_link_on_macos() {
@@ -506,5 +507,29 @@ fn self_contained_link_on_macos() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&build.stderr);
     assert!(!build.status.success() && stderr.contains("undefined symbol `noSuchFunctionAnywhere`"), "{stderr}");
+
+    let work = root.join("fallback");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join("main.vs"), "package main\n\nfunc main() {\n    println(\"hi\")\n}\n").unwrap();
+    let note = "linking with the system linker instead of the built-in one";
+    for (args, wants_note) in [
+        (&[][..], false),
+        (&["-C", "link-arg=-dead_strip"][..], true),
+        (&["-C", "link-self-contained=no", "-C", "link-arg=-dead_strip"][..], false),
+        (&["-C", "link-self-contained=no"][..], false),
+    ] {
+        let _ = fs::remove_file(work.join("main"));
+        let build = Command::new(vsc_bin())
+            .args(args)
+            .args(["main.vs", "-o", "main"])
+            .current_dir(&work)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&build.stderr);
+        assert!(build.status.success(), "{args:?}: {stderr}");
+        assert_eq!(stderr.contains(note), wants_note, "{args:?}: {stderr}");
+        let run = Command::new(work.join("main")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "hi\n", "{args:?}");
+    }
     let _ = fs::remove_dir_all(&root);
 }

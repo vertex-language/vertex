@@ -79,6 +79,7 @@ impl CodegenBackend for ObsidianCodegenBackend {
             let artifacts = std::mem::take(&mut *self.artifacts.lock().unwrap());
             back::link::link(sess, compiled_modules, artifacts, crate_info, outputs);
         } else {
+            back::link::note_fallback(sess, &crate_info);
             vsc_codegen_ssa::back::link::link_binary(sess, compiled_modules, crate_info, outputs);
         }
     }

@@ -259,6 +259,10 @@ pub struct TargetOptions {
     pub requires_uwtable: bool,
     pub abi_return_struct_as_int: bool,
     pub rustc_abi: Option<RustcAbi>,
+    /// Whether executables are linked in-process by Obsidian's linker unless
+    /// `-C link-self-contained=no` says otherwise. On only where that linker
+    /// is complete for the OS (macOS); elsewhere the system linker.
+    pub self_contained_linker: bool,
 }
 
 impl Default for TargetOptions {
@@ -306,6 +310,7 @@ impl Default for TargetOptions {
             requires_uwtable: false,
             abi_return_struct_as_int: false,
             rustc_abi: None,
+            self_contained_linker: false,
         }
     }
 }
@@ -432,6 +437,7 @@ fn apple_macos_base(arch: Arch, target_triple: &str, cpu: &str) -> TargetOptions
         dll_suffix: ".dylib",
         exe_suffix: "",
         has_thread_local: true,
+        self_contained_linker: true,
         abi_return_struct_as_int: true,
         max_atomic_width: Some(128),
         cpu: cpu.to_string(),
