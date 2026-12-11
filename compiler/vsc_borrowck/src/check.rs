@@ -87,7 +87,11 @@ impl<'mir, 'tcx> BorrowckCtxt<'mir, 'tcx> {
     fn place_name(&self, place: &Place<'tcx>) -> String {
         match self.body.local_decls[place.local].kind {
             LocalKind::UserVar(sym) => sym.as_str().to_string(),
-            LocalKind::Arg => format!("argument _{}", place.local.index()),
+            // A parameter bound by name (`f: F`) is the argument itself.
+            LocalKind::Arg => match self.body.var_debug_info.iter().find(|(_, l)| *l == place.local) {
+                Some((name, _)) => name.as_str().to_string(),
+                None => format!("argument _{}", place.local.index()),
+            },
             LocalKind::ReturnPointer => "return value".to_string(),
             LocalKind::Temp => format!("temporary _{}", place.local.index()),
         }
