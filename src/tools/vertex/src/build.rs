@@ -278,11 +278,13 @@ pub fn cmd_run(file: Option<&str>, program_dir: Option<&str>, release: bool, pro
             return Err(format!("file `{}` not found", path.display()));
         }
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("main");
-        let tmp_dir = std::env::temp_dir().join("vertex-run");
+        // Each run gets its own directory: vsc names its object files after
+        // the crate (`main.main.0.o`), so runs sharing one would overwrite each
+        // other's objects and could link and run another program's code.
+        let tmp_dir = std::env::temp_dir().join("vertex-run").join(std::process::id().to_string());
         fs::create_dir_all(&tmp_dir)
             .map_err(|e| format!("could not create `{}`: {e}", tmp_dir.display()))?;
-        let out_name = format!("{stem}-{}", std::process::id());
-        let out = tmp_dir.join(if cfg!(windows) { format!("{out_name}.exe") } else { out_name });
+        let out = tmp_dir.join(if cfg!(windows) { format!("{stem}.exe") } else { stem.to_string() });
         let empty = ResolvedGraph {
             deps: Vec::new(),
             all_link_libs: Vec::new(),
@@ -300,11 +302,11 @@ pub fn cmd_run(file: Option<&str>, program_dir: Option<&str>, release: bool, pro
             emit: None,
         });
         if let Err(e) = compile_res {
-            let _ = fs::remove_file(&out);
+            let _ = fs::remove_dir_all(&tmp_dir);
             return Err(e);
         }
         let code = run_binary(&out, prog_args);
-        let _ = fs::remove_file(&out);
+        let _ = fs::remove_dir_all(&tmp_dir);
         return code;
     }
 
