@@ -431,6 +431,8 @@ fn visit_rvalue<'tcx>(
                 if let Some((concrete_ty, unsized_ty)) =
                     vsc_middle::ty::unwrap_unsizing_types(tcx, mono_src_ty, mono_dst_ty)
                     && let TyKind::Dynamic(preds, _) = *unsized_ty.kind()
+                    // Dropping auto traits from a trait object keeps its vtable.
+                    && !matches!(concrete_ty.kind(), TyKind::Dynamic(..))
                 {
                     if tcx.needs_drop_raw(concrete_ty) {
                         let glue = Instance::resolve_drop_in_place(tcx, concrete_ty);

@@ -19,6 +19,14 @@ use crate::FnCtxt;
 impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
     /// Checks whether a concrete/param type `src` can be unsized to `dyn preds`.
     /// On success returns any remaining obligations (e.g. for unresolved int/float vars).
+    /// `dyn A + Send + Sync` to `dyn A`: the same trait object with auto
+    /// traits dropped, which keeps its vtable.
+    fn drops_only_auto_traits(&self, src: Ty<'tcx>, dst: Ty<'tcx>) -> bool {
+        let (TyKind::Dynamic(sp, _), TyKind::Dynamic(dp, _)) = (*src.kind(), *dst.kind()) else { return false };
+        vsc_middle::ty::principal_trait(self.tcx, sp) == vsc_middle::ty::principal_trait(self.tcx, dp)
+            && dp.iter().all(|p| sp.contains(p))
+    }
+
     fn check_unsize_to_dyn(
         &self,
         src: Ty<'tcx>,
@@ -203,6 +211,17 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                     adj.push(Adjustment { kind: Adjust::Unsize, target: b });
                     return Ok((b, adj, Vec::new()));
                 }
+                // `&(dyn A + Send)` to `&dyn A`.
+                if self.drops_only_auto_traits(ta_res, tb_res) {
+                    let mut adj = Vec::new();
+                    if ma.is_mut() {
+                        let ref_ta = tcx.mk_ref(tcx.regions.re_erased, ta, mb);
+                        adj.push(Adjustment { kind: Adjust::Deref(None), target: ta });
+                        adj.push(Adjustment { kind: Adjust::Borrow(mb), target: ref_ta });
+                    }
+                    adj.push(Adjustment { kind: Adjust::Unsize, target: b });
+                    return Ok((b, adj, Vec::new()));
+                }
                 // `&T` / `&mut T` to `&dyn Trait` / `&mut dyn Trait`.
                 if let TyKind::Dynamic(preds, _) = *tb_res.kind() {
                     if let Some(pending) = self.check_unsize_to_dyn(ta_res, preds) {
@@ -315,6 +334,10 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                 }
                 if let (TyKind::Array(t, _), TyKind::Slice(u)) = (*ta.kind(), *tb.kind()) {
                     infcx.unify(t, u)?;
+                    return Ok((b, vec![Adjustment { kind: Adjust::Unsize, target: b }], Vec::new()));
+                }
+                // `Box<dyn A + Send>` to `Box<dyn A>`.
+                if self.drops_only_auto_traits(ta, tb) {
                     return Ok((b, vec![Adjustment { kind: Adjust::Unsize, target: b }], Vec::new()));
                 }
                 if let TyKind::Dynamic(preds, _) = *tb.kind() {

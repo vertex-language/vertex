@@ -494,7 +494,12 @@ fn binder_regions<'tcx>(ty: Ty<'tcx>) -> Vec<Region<'tcx>> {
                         }
                     }
                 }
-                region(r, out);
+                // A `dyn` type's default object lifetime (erased) isn't a
+                // lifetime an elided output can borrow from, as in Rust:
+                // `func f(e: &dyn Error) -> &dyn Error`.
+                if !matches!(*r.kind(), RegionKind::ReErased) {
+                    region(r, out);
+                }
             }
             _ => {}
         }
