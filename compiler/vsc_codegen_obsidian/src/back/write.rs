@@ -56,14 +56,17 @@ pub fn codegen_and_write_module(
         let crate_types = sess.opts.effective_crate_types();
         let is_exe_only = crate_types.len() == 1 && crate_types[0] == CrateType::Executable;
         if is_exe_only || sess.opts.cg.lto {
+            // Only a module that is the whole program can hide everything but
+            // `main`: with several codegen units, the others call into this one.
+            let whole_program = is_exe_only && sess.codegen_units() == 1;
             let lto_cfg = obsidian::opt::LtoConfig {
                 opt_level: obs_opt_level,
-                exported_roots: if is_exe_only {
+                exported_roots: if whole_program {
                     vec!["main".to_string()]
                 } else {
                     Vec::new()
                 },
-                internalize: is_exe_only,
+                internalize: whole_program,
             };
             obsidian::opt::optimize_lto(&mut module.module_backend.module, &lto_cfg);
         } else {

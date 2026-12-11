@@ -439,6 +439,32 @@ fn std_programs_print_expected_output() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// An optimized executable split into several codegen units links and runs:
+/// each unit keeps what the others call, rather than treating itself as the
+/// whole program and hiding everything but `main`.
+#[test]
+fn optimized_build_with_several_codegen_units() {
+    let work = temp_dir("opt_cgus");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(
+        work.join("main.vs"),
+        "package main\n\nfunc helper(x: int32) -> int32 {\n    x * 2\n}\n\nfunc main() {\n    println(\"{}\", helper(21))\n}\n",
+    )
+    .unwrap();
+    for units in ["1", "2", "4"] {
+        let _ = fs::remove_file(work.join("main"));
+        let build = Command::new(vsc_bin())
+            .args(["-O", "-C", &format!("codegen-units={units}"), "main.vs", "-o", "main"])
+            .current_dir(&work)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{units} units: {}", String::from_utf8_lossy(&build.stderr));
+        let run = Command::new(work.join("main")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n", "{units} units");
+    }
+    let _ = fs::remove_dir_all(&work);
+}
+
 /// `-C link-self-contained` (obsidian-ld, in-process; macOS's default) on
 /// macOS: the `tests/std` programs and `tests/link-macos` (frameworks, a data
 /// import, thread-locals, a page of `.bss`) print what they should, and an
