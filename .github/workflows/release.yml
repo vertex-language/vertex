@@ -4,11 +4,14 @@
 # release it, or run this workflow by hand with a tag that already exists.
 # Each archive holds the layout `./x install` makes:
 #
-#     vertex-<os>-<arch>/bin/{vsc,vertex}
+#     vertex-<os>-<arch>/bin/{vsc,vertex}      (.exe on Windows)
 #     vertex-<os>-<arch>/lib/vsc/library/{core,alloc,std}/src
 #
-# The installers (https://vertex-language.github.io/install.sh and install.ps1)
-# check archives against SHA256SUMS.txt and build the standard library's cache.
+# Linux and macOS archives are .tar.gz, Windows ones .zip. The installers
+# (https://vertex-language.github.io/install.sh and install.ps1) check archives
+# against SHA256SUMS.txt and build the standard library's cache.
+#
+# Windows on ARM is built but optional: no one has run its programs yet.
 name: Release
 
 on:
@@ -41,7 +44,7 @@ jobs:
           - { os: linux, arch: aarch64, runner: ubuntu-22.04-arm, optional: false }
           - { os: darwin, arch: x86_64, runner: macos-15-intel, optional: false }
           - { os: darwin, arch: aarch64, runner: macos-15, optional: false }
-          - { os: windows, arch: x86_64, runner: windows-2022, optional: true }
+          - { os: windows, arch: x86_64, runner: windows-2022, optional: false }
           - { os: windows, arch: aarch64, runner: windows-11-arm, optional: true }
     env:
       NAME: vertex-${{ matrix.os }}-${{ matrix.arch }}
@@ -86,18 +89,12 @@ jobs:
           echo "$out"
           [ "$out" = "Hello, Vertex!" ]
 
-      # vsc runs `link.exe` from PATH, so load the MSVC environment the way a
-      # Developer PowerShell for Visual Studio does.
+      # vsc links Windows programs itself, against the system DLLs: no
+      # Visual Studio environment, as Linux and macOS need no system linker.
       - name: Smoke test (Windows)
         if: matrix.os == 'windows'
         shell: pwsh
         run: |
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-          $vs = & $vswhere -latest -products * -property installationPath
-          $vsArch = if ("${{ matrix.arch }}" -eq "aarch64") { "arm64" } else { "x64" }
-          cmd /c "`"$vs\VC\Auxiliary\Build\vcvarsall.bat`" $vsArch > nul && set" | ForEach-Object {
-            if ($_ -match "^([^=]+)=(.*)$") { Set-Item -Path "env:$($Matches[1])" -Value $Matches[2] }
-          }
           $bin = Join-Path $env:RUNNER_TEMP "$env:NAME\bin"
           & "$bin\vertex.exe" --version
           $smoke = Join-Path $env:RUNNER_TEMP "smoke"
@@ -152,7 +149,8 @@ jobs:
       - name: Check the required archives are there
         run: |
           for f in vertex-linux-x86_64.tar.gz vertex-linux-aarch64.tar.gz \
-                   vertex-darwin-x86_64.tar.gz vertex-darwin-aarch64.tar.gz; do
+                   vertex-darwin-x86_64.tar.gz vertex-darwin-aarch64.tar.gz \
+                   vertex-windows-x86_64.zip; do
             [ -f "dist/$f" ] || { echo "::error::$f is missing: its build failed"; exit 1; }
           done
 

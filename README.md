@@ -20,9 +20,10 @@ curl -fsSL https://vertex-language.github.io/install.sh | sh
 That installs `vertex`, `vsc` and the standard library into `~/.vertex` and puts
 `~/.vertex/bin` on your `PATH`. Check it with `vertex --version`. On Linux,
 programs link through the system C compiler, so install `cc` too (Debian or
-Ubuntu: `sudo apt install build-essential`). On Windows, run the command in
-[WSL](https://learn.microsoft.com/windows/wsl/install) for now: `vsc` can't
-link Windows programs yet.
+Ubuntu: `sudo apt install build-essential`). On Windows, run
+`irm https://vertex-language.github.io/install.ps1 | iex` in PowerShell
+instead: `vsc` links Windows programs itself, so there's no Visual Studio to
+install.
 See [more install options](#install-vertex), or [build from source](#build-from-source).
 
 ### What's inside
@@ -47,9 +48,11 @@ builds the standard library's metadata:
 curl -fsSL https://vertex-language.github.io/install.sh | sh
 ```
 
-On Windows, use [WSL](https://learn.microsoft.com/windows/wsl/install) for now.
-Once `vsc` links Windows programs, releases will include Windows builds and
-`irm https://vertex-language.github.io/install.ps1 | iex` will install them.
+On Windows, from PowerShell (it installs into `%USERPROFILE%\.vertex`):
+
+```powershell
+irm https://vertex-language.github.io/install.ps1 | iex
+```
 
 To read the script before running it:
 

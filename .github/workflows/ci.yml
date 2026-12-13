@@ -31,12 +31,14 @@ jobs:
       - name: Test
         run: ./x test
 
+  # vsc links Windows programs itself, so the tests need no Visual Studio
+  # environment (Rust itself still links vsc with the runner's MSVC tools).
   windows:
-    name: build (windows-2022)
+    name: test (windows-2022)
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v5
       - name: Install the Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install
-      - name: Build
-        run: .\x.ps1 build
+      - name: Test
+        run: .\x.ps1 test
