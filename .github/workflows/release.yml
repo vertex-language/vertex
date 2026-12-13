@@ -114,6 +114,9 @@ jobs:
         shell: bash
         run: |
           rm -rf "$RUNNER_TEMP/$NAME/lib/vsc/cache"
+          if [ "${{ matrix.os }}" = linux ]; then
+            strip "$RUNNER_TEMP/$NAME/bin/vsc" "$RUNNER_TEMP/$NAME/bin/vertex"
+          fi
           if [ "${{ matrix.os }}" = darwin ]; then
             codesign --force --sign - "$RUNNER_TEMP/$NAME/bin/vsc" "$RUNNER_TEMP/$NAME/bin/vertex"
           fi
