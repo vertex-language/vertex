@@ -1,3 +1,8 @@
+# Check text out with LF on every system: tests compare output with files
+# byte for byte, and the library sources a release ships must not differ
+# by platform. (Git for Windows would otherwise check out CRLF.)
+* text=auto eol=lf
+
 # GitHub detects .vs as GLSL and vs.mod as AMPL. Leave them out of the
 # language stats until GitHub knows Vertex.
 *.vs linguist-detectable=false
