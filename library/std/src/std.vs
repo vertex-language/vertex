@@ -5,8 +5,8 @@
 /// paths look in `std` first, then in `alloc` and `core`, as Rust's `std`
 /// re-exports their modules.
 ///
-/// The OS layer is POSIX (macOS, Linux, Android). Windows has none yet: its
-/// builds take the Darwin constants so code still compiles, but `fs`,
-/// `thread`, `sync` and `time` won't link or run there until a Windows
-/// layer exists.
+/// The OS layer is POSIX on macOS, Linux and Android, and Win32 on Windows
+/// (`std/sys`: the system DLLs only, no C runtime but `ucrtbase`). On
+/// Windows a file descriptor is the file's or socket's handle, the reactor
+/// is `WSAPoll`, and signals are console control events.
 package std

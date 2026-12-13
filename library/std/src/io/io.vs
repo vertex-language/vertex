@@ -5,9 +5,40 @@ package io
 import { FormatArguments, Write, Error as FmtError, Result as FmtResult, write as fmtWrite } from "core/fmt"
 import { fromRawParts } from "core/slice"
 import { fromUtf8Unchecked } from "core/str"
+@cfg(target_os = "windows")
+import { nullMut } from "core/ptr"
+@cfg(target_os = "windows")
+import "std/sys"
 
+@cfg(not(target_os = "windows"))
 unsafe extern "C" {
     func write(fd: c_int, buf: *const uint8, count: uint) -> int
+}
+
+// Windows has no file descriptors: `std` keeps passing an `int`, which is
+// 0, 1 or 2 for the standard streams and otherwise a `HANDLE` (whose value
+// always fits in 32 bits). These are `write`, `read` and `isatty` on them.
+
+/// Writes up to `count` bytes, as POSIX `write`: the count written, or -1
+/// with the error in `GetLastError`. A console gets UTF-16 through
+/// `WriteConsoleW`, so text shows whatever the console's code page.
+@cfg(target_os = "windows")
+internal unsafe func write(fd: c_int, buf: *const uint8, count: uint) -> int {
+    let h = sys.fdHandle(fd)
+    if h == 0 || h == sys.INVALID_HANDLE_VALUE {
+        // No console and no redirection (a GUI program): nowhere to write,
+        // and nothing lost.
+        return count as int
+    }
+    if sys.isConsole(h) {
+        return if sys.writeConsole(h, unsafe { fromRawParts(buf, count) }) { count as int } else { -1 }
+    }
+    let chunk: uint32 = if count > 0x4000_0000 { 0x4000_0000 } else { count as uint32 }
+    var written: uint32 = 0
+    if unsafe { sys.WriteFile(h, buf, chunk, &mut written as *mut uint32, nullMut<uint8>()) } == 0 {
+        return -1
+    }
+    written as int
 }
 
 /// Writes all of `bytes` to the file descriptor `fd`.

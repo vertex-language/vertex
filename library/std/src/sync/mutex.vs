@@ -15,7 +15,10 @@ import { AtomicBool, Ordering } from "core/sync/atomic"
 import { null } from "core/ptr"
 import { Box } from "alloc/boxed"
 import { Duration } from "core/time"
+@cfg(target_os = "windows")
+import "std/sys"
 
+@cfg(not(target_os = "windows"))
 unsafe extern "C" {
     func pthread_mutex_init(mutex: *mut uint8, attr: *const uint8) -> c_int
     func pthread_mutex_destroy(mutex: *mut uint8) -> c_int
@@ -40,7 +43,71 @@ unsafe extern "C" {
     func clock_gettime(clkId: c_int, tp: *mut Timespec) -> c_int
 }
 
+// Windows: the same operations on slim reader/writer locks and condition
+// variables. Both are pointer-sized and ready when zeroed, so the heap
+// storage below works as is, and neither needs destroying.
+@cfg(target_os = "windows")
+unsafe func pthread_mutex_init(mutex: *mut uint8, attr: *const uint8) -> c_int { 0 }
+@cfg(target_os = "windows")
+unsafe func pthread_mutex_destroy(mutex: *mut uint8) -> c_int { 0 }
+@cfg(target_os = "windows")
+unsafe func pthread_mutex_lock(mutex: *mut uint8) -> c_int {
+    unsafe { sys.AcquireSRWLockExclusive(mutex) }
+    0
+}
+@cfg(target_os = "windows")
+unsafe func pthread_mutex_trylock(mutex: *mut uint8) -> c_int {
+    if unsafe { sys.TryAcquireSRWLockExclusive(mutex) } != 0 { 0 } else { 16 }
+}
+@cfg(target_os = "windows")
+unsafe func pthread_mutex_unlock(mutex: *mut uint8) -> c_int {
+    unsafe { sys.ReleaseSRWLockExclusive(mutex) }
+    0
+}
+@cfg(target_os = "windows")
+unsafe func pthread_rwlock_init(lock: *mut uint8, attr: *const uint8) -> c_int { 0 }
+@cfg(target_os = "windows")
+unsafe func pthread_rwlock_destroy(lock: *mut uint8) -> c_int { 0 }
+@cfg(target_os = "windows")
+unsafe func pthread_rwlock_rdlock(lock: *mut uint8) -> c_int {
+    unsafe { sys.AcquireSRWLockShared(lock) }
+    0
+}
+@cfg(target_os = "windows")
+unsafe func pthread_rwlock_tryrdlock(lock: *mut uint8) -> c_int {
+    if unsafe { sys.TryAcquireSRWLockShared(lock) } != 0 { 0 } else { 16 }
+}
+@cfg(target_os = "windows")
+unsafe func pthread_rwlock_wrlock(lock: *mut uint8) -> c_int {
+    unsafe { sys.AcquireSRWLockExclusive(lock) }
+    0
+}
+@cfg(target_os = "windows")
+unsafe func pthread_rwlock_trywrlock(lock: *mut uint8) -> c_int {
+    if unsafe { sys.TryAcquireSRWLockExclusive(lock) } != 0 { 0 } else { 16 }
+}
+@cfg(target_os = "windows")
+unsafe func pthread_cond_init(cond: *mut uint8, attr: *const uint8) -> c_int { 0 }
+@cfg(target_os = "windows")
+unsafe func pthread_cond_destroy(cond: *mut uint8) -> c_int { 0 }
+@cfg(target_os = "windows")
+unsafe func pthread_cond_wait(cond: *mut uint8, mutex: *mut uint8) -> c_int {
+    let _ = unsafe { sys.SleepConditionVariableSRW(cond, mutex, sys.INFINITE, 0) }
+    0
+}
+@cfg(target_os = "windows")
+unsafe func pthread_cond_signal(cond: *mut uint8) -> c_int {
+    unsafe { sys.WakeConditionVariable(cond) }
+    0
+}
+@cfg(target_os = "windows")
+unsafe func pthread_cond_broadcast(cond: *mut uint8) -> c_int {
+    unsafe { sys.WakeAllConditionVariable(cond) }
+    0
+}
+
 /// `struct timespec`, for `pthread_cond_timedwait`'s absolute deadline.
+@cfg(not(target_os = "windows"))
 @repr(C)
 struct Timespec {
     tvSec: int64
@@ -49,6 +116,7 @@ struct Timespec {
 
 // `CLOCK_REALTIME` is 0 on macOS, Linux and Android; condition variables
 // time out against it by default.
+@cfg(not(target_os = "windows"))
 const CLOCK_REALTIME: c_int = 0
 
 /// Heap-pinned raw `pthread_mutex_t` storage (64 bytes, 8-byte aligned).
@@ -204,8 +272,24 @@ implement RawRwLock {
         unsafe { pthread_rwlock_trywrlock(self.storage as *mut uint8) == 0 }
     }
 
-    func unlock(&self) {
+    @cfg(not(target_os = "windows"))
+    func readUnlock(&self) {
         let _ = unsafe { pthread_rwlock_unlock(self.storage as *mut uint8) }
+    }
+
+    @cfg(not(target_os = "windows"))
+    func writeUnlock(&self) {
+        let _ = unsafe { pthread_rwlock_unlock(self.storage as *mut uint8) }
+    }
+
+    @cfg(target_os = "windows")
+    func readUnlock(&self) {
+        unsafe { sys.ReleaseSRWLockShared(self.storage as *mut uint8) }
+    }
+
+    @cfg(target_os = "windows")
+    func writeUnlock(&self) {
+        unsafe { sys.ReleaseSRWLockExclusive(self.storage as *mut uint8) }
     }
 }
 
@@ -274,7 +358,7 @@ implement<a, T> Deref for RwLockReadGuard<a, T> {
 }
 
 implement<a, T> Drop for RwLockReadGuard<a, T> {
-    func drop(&mut self) { self.lock.raw.unlock() }
+    func drop(&mut self) { self.lock.raw.readUnlock() }
 }
 
 public struct RwLockWriteGuard<a, T> {
@@ -291,7 +375,7 @@ implement<a, T> DerefMut for RwLockWriteGuard<a, T> {
 }
 
 implement<a, T> Drop for RwLockWriteGuard<a, T> {
-    func drop(&mut self) { self.lock.raw.unlock() }
+    func drop(&mut self) { self.lock.raw.writeUnlock() }
 }
 
 /// A condition variable (Rust's `Condvar`).
@@ -322,6 +406,16 @@ implement Condition {
 
     /// Blocks like `wait`, but for at most `dur`. Returns the guard and
     /// whether the wait timed out; like `wait`, it may also return early.
+    @cfg(target_os = "windows")
+    public func waitTimeout<a, T>(&self, guard: MutexGuard<a, T>, dur: Duration) -> (MutexGuard<a, T>, bool) {
+        let ms = sys.timeoutMs(dur.asNanos())
+        let ok = unsafe { sys.SleepConditionVariableSRW(self.storage as *mut uint8, guard.lock.raw.rawPtr(), ms, 0) }
+        (guard, ok == 0 && unsafe { sys.GetLastError() } == sys.ERROR_TIMEOUT)
+    }
+
+    /// Blocks like `wait`, but for at most `dur`. Returns the guard and
+    /// whether the wait timed out; like `wait`, it may also return early.
+    @cfg(not(target_os = "windows"))
     public func waitTimeout<a, T>(&self, guard: MutexGuard<a, T>, dur: Duration) -> (MutexGuard<a, T>, bool) {
         var now = Timespec { tvSec: 0, tvNsec: 0 }
         let _ = unsafe { clock_gettime(CLOCK_REALTIME, &mut now as *mut Timespec) }

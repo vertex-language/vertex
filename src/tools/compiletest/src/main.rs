@@ -211,7 +211,9 @@ fn run_ui_test(config: &Config, test: &Path) -> Result<(), String> {
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     for (kind, text) in [("stderr", &stderr), ("stdout", &stdout)] {
         let path = test.with_extension(kind);
-        let normalized = text.replace(&*file_name.to_string_lossy(), &format!("$DIR/{}", file_name.to_string_lossy()));
+        let normalized = normalize_os_errors(
+            &text.replace(&*file_name.to_string_lossy(), &format!("$DIR/{}", file_name.to_string_lossy())),
+        );
         if config.bless {
             if normalized.is_empty() {
                 let _ = std::fs::remove_file(&path);
@@ -230,6 +232,32 @@ fn run_ui_test(config: &Config, test: &Path) -> Result<(), String> {
     }
 
     if problems.is_empty() { Ok(()) } else { Err(problems.join("\n")) }
+}
+
+/// Replaces the OS's wording of an I/O error, which differs between
+/// systems ("No such file or directory" against "The system cannot find the
+/// file specified."), with `$OS_ERROR`, keeping its code: `: $OS_ERROR (os
+/// error 2)`.
+fn normalize_os_errors(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        match line.rfind(" (os error ") {
+            // The message runs from the last `: ` before the code.
+            Some(code) => match line[..code].rfind(": ") {
+                Some(start) => {
+                    out.push_str(&line[..start + 2]);
+                    out.push_str("$OS_ERROR");
+                    out.push_str(&line[code..]);
+                }
+                None => out.push_str(line),
+            },
+            None => out.push_str(line),
+        }
+    }
+    out
 }
 
 /// Runs a Rust program's Vertex translation and compares its output with

@@ -9,7 +9,7 @@
 // `task.spawnBlocking`.
 //
 // `task.scopeLocal` is the same without the `Send` bound on children, for
-// children that hold `!Send` values (a `window.Window`, `objc` objects). Its
+// children that hold `!Send` values (a `window.Window`, Objective-C objects). Its
 // future isn't `Send`, so it stays on the thread that awaits it.
 
 package task

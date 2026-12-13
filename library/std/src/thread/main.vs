@@ -55,9 +55,18 @@ public func isMain() -> bool {
     pid == tid
 }
 
+/// Records the calling thread as main: the Windows entry point calls it
+/// first thing.
+@cfg(target_os = "windows")
+internal func markMainThread() {
+    let tid = unsafe { mainThreadGetCurrentThreadId() as uint }
+    WIN_MAIN_TID.store(tid, Ordering.Release)
+}
+
 /// Returns `true` if the calling thread is the process's main thread.
 ///
-/// Windows has no direct query, so the first thread to ask is taken as main.
+/// Windows has no direct query: the entry point records it, and without
+/// std's entry point the first thread to ask is taken as main.
 @cfg(target_os = "windows")
 public func isMain() -> bool {
     let tid = unsafe { mainThreadGetCurrentThreadId() as uint }
@@ -73,7 +82,7 @@ public func isMain() -> bool {
 
 /// Zero-sized proof that the caller is on the main thread (Rust's
 /// `objc2::MainThreadMarker`). Neither `Send` nor `Sync`, so it can't reach
-/// another thread. Main-thread-only APIs, such as `objc` constructors, take
+/// another thread. Main-thread-only APIs, such as `darwin/appkit` constructors, take
 /// one.
 public struct MainThread {
     _notSendSync: PhantomData<*mut ()>

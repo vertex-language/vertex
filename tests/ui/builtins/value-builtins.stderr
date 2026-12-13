@@ -4,7 +4,7 @@ error: unsupported target
 7 |     compileError("unsupported target") //~ ERROR unsupported target
   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error: couldn't read `no-such-file.txt`: No such file or directory (os error 2)
+error: couldn't read `no-such-file.txt`: $OS_ERROR (os error 2)
  --> $DIR/value-builtins.vs:8:13
   |
 8 |     let s = includeStr("no-such-file.txt") //~ ERROR couldn't read

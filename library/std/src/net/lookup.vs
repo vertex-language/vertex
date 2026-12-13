@@ -9,14 +9,40 @@ import { Vec } from "alloc/vec"
 import { String } from "alloc/string"
 import { Error, ErrorKind, Result, cStringBytes, cStrToString } from "std/io"
 import { spawnBlocking } from "std/task"
+@cfg(target_os = "windows")
+import { osErrorString } from "std/io"
+@cfg(target_os = "windows")
+import "std/sys"
 
 unsafe extern "C" {
     func getaddrinfo(node: *const uint8, service: *const uint8, hints: *const uint8, res: *mut *mut uint8) -> c_int
     func freeaddrinfo(res: *mut uint8)
+    func getnameinfo(address: *const uint8, len: uint32, host: *mut uint8, hostLen: uint32, service: *mut uint8, serviceLen: uint32, flags: c_int) -> c_int
+}
+
+@cfg(not(target_os = "windows"))
+unsafe extern "C" {
     @linkName("gai_strerror")
     func gaiStrerror(code: c_int) -> *const uint8
-    func getnameinfo(address: *const uint8, len: uint32, host: *mut uint8, hostLen: uint32, service: *mut uint8, serviceLen: uint32, flags: c_int) -> c_int
     func gethostname(name: *mut uint8, len: uint) -> c_int
+}
+
+/// The resolver's message for `code`. Windows' codes are Winsock errors,
+/// described as any other.
+@cfg(not(target_os = "windows"))
+func lookupMessage(code: c_int) -> string {
+    unsafe { cStrToString(gaiStrerror(code)) }
+}
+
+@cfg(target_os = "windows")
+func lookupMessage(code: c_int) -> string {
+    osErrorString(code)
+}
+
+@cfg(target_os = "windows")
+unsafe func gethostname(name: *mut uint8, len: uint) -> c_int {
+    netInit()
+    unsafe { sys.gethostname(name, if len > 0x7FFF_FFFF { 0x7FFF_FFFF } else { len as c_int }) }
 }
 
 // `struct addrinfo` on 64-bit targets: four `int`s, `ai_addrlen`, then
@@ -31,15 +57,25 @@ const AI_ADDR: uint = 32
 @cfg(any(target_os = "linux", target_os = "android"))
 const AI_ADDR: uint = 24
 
-// glibc's EAI_* codes are negative; Darwin's and bionic's are positive.
-@cfg(not(target_os = "linux"))
+// glibc's EAI_* codes are negative; Darwin's and bionic's are positive;
+// Windows' are Winsock errors, and it has no EAI_SYSTEM.
+@cfg(not(any(target_os = "linux", target_os = "windows")))
 const EAI_AGAIN: c_int = 2
-@cfg(not(target_os = "linux"))
+@cfg(not(any(target_os = "linux", target_os = "windows")))
 const EAI_NODATA: c_int = 7
-@cfg(not(target_os = "linux"))
+@cfg(not(any(target_os = "linux", target_os = "windows")))
 const EAI_NONAME: c_int = 8
-@cfg(not(target_os = "linux"))
+@cfg(not(any(target_os = "linux", target_os = "windows")))
 const EAI_SYSTEM: c_int = 11
+
+@cfg(target_os = "windows")
+const EAI_AGAIN: c_int = 11002
+@cfg(target_os = "windows")
+const EAI_NODATA: c_int = 11004
+@cfg(target_os = "windows")
+const EAI_NONAME: c_int = 11001
+@cfg(target_os = "windows")
+const EAI_SYSTEM: c_int = -1
 
 @cfg(target_os = "linux")
 const EAI_AGAIN: c_int = -3
@@ -70,13 +106,14 @@ func lookupError(code: c_int) -> Error {
         ErrorKind.Uncategorized
     }
     var message = String.from("failed to lookup address information: ")
-    message.pushStr(unsafe { cStrToString(gaiStrerror(code)) }.asStr())
+    message.pushStr(lookupMessage(code).asStr())
     Error.new(kind, message.asStr())
 }
 
 /// The addresses `host` names, in the order the OS prefers. An IP address
 /// in text form is returned as it is, without asking the resolver.
 public func lookupBlocking(host: &string) -> Result<Vec<IpAddress>> {
+    netInit()
     match host.parse<IpAddress>() {
         CoreResult.Ok(ip) => {
             var one = Vec.new()
@@ -130,6 +167,7 @@ public async func lookup(host: &string) -> Result<Vec<IpAddress>> {
 /// The name `ip` belongs to (a reverse lookup with `getnameinfo`). An
 /// address with no name is an error of kind `HostNotFound`.
 public func lookupNameBlocking(ip: IpAddress) -> Result<string> {
+    netInit()
     let raw = encodeAddress(&SocketAddress.new(ip, 0))
     var host: [uint8; 1025] = [0; 1025]
     let rc = unsafe { getnameinfo(raw.bytes.asPtr(), raw.len, host.asMutPtr(), 1025, 0 as *mut uint8, 0, NI_NAMEREQD) }

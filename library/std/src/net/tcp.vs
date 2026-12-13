@@ -218,18 +218,18 @@ implement TcpStream {
     /// then resets the connection.
     public func setLinger(&self, linger: Option<Duration>) -> Result<()> {
         let l = match linger {
-            Option.Some(d) => Linger { onOff: 1, seconds: d.asSecs() as c_int }
-            Option.None => Linger { onOff: 0, seconds: 0 }
+            Option.Some(d) => Linger.new(true, d.asSecs())
+            Option.None => Linger.new(false, 0)
         }
         self.socket.setOption(SOL_SOCKET, SO_LINGER, l)
     }
 
     public func linger(&self) -> Result<Option<Duration>> {
-        let l = self.socket.option(SOL_SOCKET, SO_LINGER, Linger { onOff: 0, seconds: 0 })?
-        if l.onOff == 0 {
+        let l = self.socket.option(SOL_SOCKET, SO_LINGER, Linger.new(false, 0))?
+        if !l.isOn() {
             CoreResult.Ok(Option.None)
         } else {
-            CoreResult.Ok(Option.Some(Duration.fromSecs(l.seconds as uint64)))
+            CoreResult.Ok(Option.Some(Duration.fromSecs(l.secs())))
         }
     }
 
@@ -556,18 +556,30 @@ public struct TcpListener {
 // (clamped by the kernel to `kern.ipc.somaxconn` on macOS/BSD).
 @cfg(any(target_os = "linux", target_os = "android"))
 const BACKLOG: c_int = -1
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 const BACKLOG: c_int = 4096
+/// `SOMAXCONN`: the provider's maximum.
+@cfg(target_os = "windows")
+const BACKLOG: c_int = 0x7FFF_FFFF
 
 func listenOn(addr: &SocketAddress) -> Result<TcpListener> {
     let socket = Socket.new(addr, SOCK_STREAM)?
-    // So a restarted server can bind while old connections linger in
-    // TIME_WAIT.
-    socket.setFlag(SOL_SOCKET, SO_REUSEADDR, true)?
+    reuseAddress(&socket)?
     socket.bind(addr)?
     socket.listen(BACKLOG)?
     CoreResult.Ok(TcpListener { socket })
 }
+
+/// So a restarted server can bind while old connections linger in
+/// TIME_WAIT. Not on Windows, where `SO_REUSEADDR` would let another socket
+/// take over the port (Windows lets a server rebind anyway), as in Rust.
+@cfg(not(target_os = "windows"))
+func reuseAddress(socket: &Socket) -> Result<()> {
+    socket.setFlag(SOL_SOCKET, SO_REUSEADDR, true)
+}
+
+@cfg(target_os = "windows")
+func reuseAddress(socket: &Socket) -> Result<()> { CoreResult.Ok(()) }
 
 func listenReusePortOn(addr: &SocketAddress) -> Result<TcpListener> {
     let socket = Socket.new(addr, SOCK_STREAM)?

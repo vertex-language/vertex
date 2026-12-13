@@ -10,10 +10,45 @@ import { fromRawParts, fromRawPartsMut } from "core/slice"
 import { fromUtf8 } from "core/str"
 import { Vec } from "alloc/vec"
 import { String } from "alloc/string"
+@cfg(target_os = "windows")
+import { nullMut } from "core/ptr"
+@cfg(target_os = "windows")
+import "std/sys"
 
+@cfg(not(target_os = "windows"))
 unsafe extern "C" {
     func read(fd: c_int, buf: *mut uint8, count: uint) -> int
     func isatty(fd: c_int) -> c_int
+}
+
+/// Reads up to `count` bytes, as POSIX `read` (see `write` in io.vs for
+/// what `fd` is on Windows): the count read, 0 at the end, or -1. A console
+/// is read as UTF-16 and returned as UTF-8; a closed pipe is the end.
+@cfg(target_os = "windows")
+internal unsafe func read(fd: c_int, buf: *mut uint8, count: uint) -> int {
+    let h = sys.fdHandle(fd)
+    if h == 0 || h == sys.INVALID_HANDLE_VALUE {
+        return 0
+    }
+    if sys.isConsole(h) {
+        return unsafe { sys.readConsole(h, buf, count) }
+    }
+    let chunk: uint32 = if count > 0x4000_0000 { 0x4000_0000 } else { count as uint32 }
+    var got: uint32 = 0
+    if unsafe { sys.ReadFile(h, buf, chunk, &mut got as *mut uint32, nullMut<uint8>()) } == 0 {
+        let e = unsafe { sys.GetLastError() }
+        if e == sys.ERROR_BROKEN_PIPE || e == sys.ERROR_HANDLE_EOF {
+            return 0
+        }
+        return -1
+    }
+    got as int
+}
+
+/// Whether `fd` is a console, as POSIX `isatty`.
+@cfg(target_os = "windows")
+internal unsafe func isatty(fd: c_int) -> c_int {
+    if sys.isConsole(sys.fdHandle(fd)) { 1 } else { 0 }
 }
 
 /// Blocking byte reader (Rust's `std::io::Read`, `Blocking` suffix per Vertex convention).

@@ -2,8 +2,9 @@
 /// zero-dependency thread-local size-class freelist cache for small blocks
 /// (≤ 2048 bytes, 8 power-of-2 buckets, ≤ 32 cached blocks per bucket).
 ///
-/// Wraps libc's `malloc`, `free`, `realloc`, `calloc` and `posix_memalign`,
-/// and exports `__vertex_alloc`, `__vertex_dealloc`, `__vertex_realloc` and
+/// Wraps libc's `malloc`, `free`, `realloc`, `calloc` and `posix_memalign`
+/// (on Windows, the C runtime's `_aligned_malloc` and `_aligned_free`), and
+/// exports `__vertex_alloc`, `__vertex_dealloc`, `__vertex_realloc` and
 /// `__vertex_alloc_zeroed` for `alloc`.
 package alloc
 
@@ -15,10 +16,12 @@ import { Debug, Formatter, Result as FmtResult } from "core/fmt"
 import { copyNonoverlapping, writeBytes, nullMut } from "core/ptr"
 import { sizeOf } from "core/mem"
 import { AtomicUint, Ordering } from "core/sync/atomic"
+@cfg(target_os = "windows")
+import "std/sys"
 
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 type PthreadKey = uint
-@cfg(any(target_os = "linux", target_os = "android"))
+@cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))
 type PthreadKey = uint32
 
 unsafe extern "C" {
@@ -26,9 +29,45 @@ unsafe extern "C" {
     func free(ptr: *mut uint8)
     func realloc(ptr: *mut uint8, size: uint) -> *mut uint8
     func calloc(nmemb: uint, size: uint) -> *mut uint8
+}
+
+@cfg(not(target_os = "windows"))
+unsafe extern "C" {
     func posix_memalign(memptr: *mut *mut uint8, alignment: uint, size: uint) -> c_int
     func pthread_key_create(key: *mut PthreadKey, destructor: unsafe extern "C" func(*mut uint8)) -> c_int
     func pthread_setspecific(key: PthreadKey, value: *const uint8) -> c_int
+}
+
+// Windows: over-aligned blocks come from the C runtime's aligned heap and go
+// back to it, and the thread cache's key is a fiber-local slot, whose
+// callback runs when a thread exits.
+@cfg(target_os = "windows")
+unsafe extern "C" {
+    func _aligned_malloc(size: uint, alignment: uint) -> *mut uint8
+    func _aligned_free(ptr: *mut uint8)
+}
+
+@cfg(target_os = "windows")
+unsafe func pthread_key_create(key: *mut PthreadKey, destructor: unsafe extern "C" func(*mut uint8)) -> c_int {
+    unsafe { *key = sys.FlsAlloc(destructor) }
+    0
+}
+
+@cfg(target_os = "windows")
+unsafe func pthread_setspecific(key: PthreadKey, value: *const uint8) -> c_int {
+    let _ = unsafe { sys.FlsSetValue(key, value as *mut uint8) }
+    0
+}
+
+/// Frees a block that `alignedMalloc` returned.
+@cfg(target_os = "windows")
+unsafe func alignedFree(ptr: *mut uint8) {
+    unsafe { _aligned_free(ptr) }
+}
+
+@cfg(not(target_os = "windows"))
+unsafe func alignedFree(ptr: *mut uint8) {
+    unsafe { free(ptr) }
 }
 
 /// Minimum alignment guaranteed by system `malloc` on 64-bit platforms.
@@ -143,6 +182,12 @@ implement Debug for System {
     }
 }
 
+@cfg(target_os = "windows")
+unsafe func alignedMalloc(size: uint, align: uint) -> *mut uint8 {
+    unsafe { _aligned_malloc(size, align) }
+}
+
+@cfg(not(target_os = "windows"))
 unsafe func alignedMalloc(size: uint, align: uint) -> *mut uint8 {
     var out: *mut uint8 = nullMut<uint8>()
     let effectiveAlign = if align < 8 { 8 } else { align }
@@ -200,7 +245,11 @@ implement GlobalAlloc for System {
                 return
             }
         }
-        unsafe { free(ptr) }
+        if layout.align() <= MIN_ALIGN {
+            unsafe { free(ptr) }
+        } else {
+            unsafe { alignedFree(ptr) }
+        }
     }
 
     unsafe func allocZeroed(&self, layout: Layout) -> *mut uint8 {
@@ -255,7 +304,7 @@ implement GlobalAlloc for System {
                 let copyLen = if oldSize < newSize { oldSize } else { newSize }
                 unsafe {
                     copyNonoverlapping(ptr as *const uint8, newPtr, copyLen)
-                    free(ptr)
+                    alignedFree(ptr)
                 }
             }
             newPtr

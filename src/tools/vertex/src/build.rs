@@ -351,7 +351,8 @@ fn pick_program(dir: &Path, targets: &Targets, at: &Path, named: bool) -> Result
         targets
             .programs
             .iter()
-            .map(|p| format!("  vertex run ./{}", p.dir.strip_prefix(dir).unwrap_or(&p.dir).display()))
+            // `/` between folders on every system, as the `./` before them.
+            .map(|p| format!("  vertex run ./{}", p.dir.strip_prefix(dir).unwrap_or(&p.dir).display().to_string().replace('\\', "/")))
             .collect::<Vec<_>>()
             .join("\n")
     };

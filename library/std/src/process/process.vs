@@ -19,6 +19,16 @@ import {
 } from "std/io"
 import { Readiness, Interest, spawnBlocking } from "std/task"
 import { spawn as spawnThread, JoinHandle } from "std/thread"
+@cfg(target_os = "windows")
+import { read, write } from "std/io"
+@cfg(target_os = "windows")
+import { nullMut } from "core/ptr"
+@cfg(target_os = "windows")
+import { AtomicBool, Ordering } from "core/sync/atomic"
+@cfg(target_os = "windows")
+import { vars as envVars } from "std/env"
+@cfg(target_os = "windows")
+import "std/sys"
 
 const F_SETFD: c_int = 2
 const F_GETFL: c_int = 3
@@ -53,6 +63,10 @@ unsafe extern "C" {
     func cRawExit(code: c_int) -> never
     @linkName("abort")
     func cAbort() -> never
+}
+
+@cfg(not(target_os = "windows"))
+unsafe extern "C" {
     func getpid() -> c_int
     func fork() -> c_int
     func execvp(file: *const uint8, argv: *const *const uint8) -> c_int
@@ -71,10 +85,12 @@ unsafe extern "C" {
     func setenv(name: *const uint8, value: *const uint8, overwrite: c_int) -> c_int
 }
 
+@cfg(not(target_os = "windows"))
 func setCloexec(fd: c_int) {
     let _ = unsafe { fcntl(fd, F_SETFD, FD_CLOEXEC) }
 }
 
+@cfg(not(target_os = "windows"))
 func setNonBlocking(fd: c_int) -> Result<()> {
     let flags = unsafe { fcntl(fd, F_GETFL) }
     if flags < 0 {
@@ -88,6 +104,7 @@ func setNonBlocking(fd: c_int) -> Result<()> {
     CoreResult.Ok(())
 }
 
+@cfg(not(target_os = "windows"))
 func waitPoll(fd: c_int, events: int16) -> Result<()> {
     var pfd = PollFd { fd, events, revents: 0 }
     loop {
@@ -102,7 +119,8 @@ func waitPoll(fd: c_int, events: int16) -> Result<()> {
     }
 }
 
-func waitPidBlocking(pid: c_int) -> Result<ExitStatus> {
+@cfg(not(target_os = "windows"))
+func waitPidBlocking(pid: c_int, handle: int) -> Result<ExitStatus> {
     var rawStatus: c_int = 0
     loop {
         let w = unsafe { waitpid(pid, &mut rawStatus as *mut c_int, 0) }
@@ -129,8 +147,14 @@ public func abort() -> never {
 }
 
 /// Returns the OS-assigned process identifier of the current process.
+@cfg(not(target_os = "windows"))
 public func id() -> uint32 {
     unsafe { getpid() as uint32 }
+}
+
+@cfg(target_os = "windows")
+public func id() -> uint32 {
+    unsafe { sys.GetCurrentProcessId() }
 }
 
 /// Describes what to do with a standard I/O stream for a child process.
@@ -158,6 +182,7 @@ implement PartialEq for ExitStatus {
 }
 implement Eq for ExitStatus {}
 
+@cfg(not(target_os = "windows"))
 implement ExitStatus {
     /// Returns `true` if the process exited normally with status code 0.
     public func success(&self) -> bool {
@@ -239,6 +264,7 @@ implement PipeReader {
         PipeReader { fd, ready: Option.None }
     }
 
+    @cfg(not(target_os = "windows"))
     func ensureReady(&mut self) -> Result<()> {
         if self.ready.isNone() {
             setNonBlocking(self.fd)?
@@ -268,6 +294,7 @@ implement PipeReader {
         }
     }
 
+    @cfg(not(target_os = "windows"))
     async func readAsync(&mut self, buf: &mut [uint8]) -> Result<uint> {
         if buf.len() == 0 {
             return CoreResult.Ok(0)
@@ -324,6 +351,7 @@ implement ChildStdin {
     /// Returns the raw POSIX file descriptor, or `-1` if already closed.
     public func asRawFd(&self) -> c_int { self.fd }
 
+    @cfg(not(target_os = "windows"))
     func ensureReady(&mut self) -> Result<()> {
         if self.fd < 0 {
             return CoreResult.Err(Error.fromStatic(ErrorKind.BrokenPipe, "child stdin is closed"))
@@ -385,6 +413,12 @@ implement BlockingWriter for ChildStdin {
 }
 
 implement Writer for ChildStdin {
+    @cfg(target_os = "windows")
+    async func write(&mut self, buf: &[uint8]) -> Result<uint> {
+        self.writeAsync(buf).await
+    }
+
+    @cfg(not(target_os = "windows"))
     async func write(&mut self, buf: &[uint8]) -> Result<uint> {
         if self.fd < 0 {
             return CoreResult.Err(Error.fromStatic(ErrorKind.BrokenPipe, "child stdin is closed"))
@@ -495,6 +529,8 @@ async func drainReaderAsync<R: Reader>(opt: Option<R>) -> Result<Vec<uint8>> {
 /// Representation of a running or exited child process.
 public struct Child {
     pid: c_int
+    /// The process handle on Windows; 0 elsewhere.
+    handle: int
     status: Option<ExitStatus>
     /// Handle for writing to the child's standard input, if configured with `Stdio.Piped`.
     public stdin: Option<ChildStdin>
@@ -502,6 +538,23 @@ public struct Child {
     public stdout: Option<ChildStdout>
     /// Handle for reading from the child's standard error, if configured with `Stdio.Piped`.
     public stderr: Option<ChildStderr>
+}
+
+implement Drop for Child {
+    func drop(&mut self) {
+        closeProcessHandle(self.handle)
+        self.handle = 0
+    }
+}
+
+@cfg(not(target_os = "windows"))
+func closeProcessHandle(h: int) {}
+
+@cfg(target_os = "windows")
+func closeProcessHandle(h: int) {
+    if h != 0 {
+        let _ = unsafe { sys.CloseHandle(h) }
+    }
 }
 
 implement Debug for Child {
@@ -515,8 +568,10 @@ implement Child {
     /// Returns the OS-assigned process identifier associated with this child.
     public func id(&self) -> uint32 { self.pid as uint32 }
 
-    /// Forces the child process to exit by sending `SIGKILL`.
-    /// Does nothing if the child has already been waited on.
+    /// Forces the child process to exit by sending `SIGKILL` (on Windows,
+    /// `TerminateProcess`). Does nothing if the child has already been
+    /// waited on.
+    @cfg(not(target_os = "windows"))
     public func kill(&mut self) -> Result<()> {
         if self.status.isSome() {
             return CoreResult.Ok(())
@@ -530,6 +585,7 @@ implement Child {
 
     /// Attempts to collect the exit status of the child if it has already exited,
     /// without blocking.
+    @cfg(not(target_os = "windows"))
     public func tryWait(&mut self) -> Result<Option<ExitStatus>> {
         match self.status {
             Option.Some(st) => return CoreResult.Ok(Option.Some(st))
@@ -554,7 +610,7 @@ implement Child {
             Option.Some(st) => return CoreResult.Ok(st)
             Option.None => {}
         }
-        let st = waitPidBlocking(self.pid)?
+        let st = waitPidBlocking(self.pid, self.handle)?
         self.status = Option.Some(st)
         CoreResult.Ok(st)
     }
@@ -566,7 +622,8 @@ implement Child {
             Option.None => {}
         }
         let pid = self.pid
-        let st = spawnBlocking(func() -> Result<ExitStatus> { waitPidBlocking(pid) }).await?
+        let handle = self.handle
+        let st = spawnBlocking(func() -> Result<ExitStatus> { waitPidBlocking(pid, handle) }).await?
         self.status = Option.Some(st)
         CoreResult.Ok(st)
     }
@@ -713,6 +770,7 @@ implement Command {
         self
     }
 
+    @cfg(not(target_os = "windows"))
     func spawnWith(&self, stdinCfg: Stdio, stdoutCfg: Stdio, stderrCfg: Stdio) -> Result<Child> {
         var inPipe: [c_int; 2] = [-1, -1]
         var outPipe: [c_int; 2] = [-1, -1]
@@ -856,6 +914,7 @@ implement Command {
 
         CoreResult.Ok(Child {
             pid,
+            handle: 0,
             status: Option.None,
             stdin: childStdin,
             stdout: childStdout,
@@ -971,5 +1030,387 @@ implement<T: Termination, E: Debug> Termination for CoreResult<T, E> {
                 ExitCode.FAILURE
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Windows
+// ---------------------------------------------------------------------------
+//
+// A child is a `CreateProcessW` process; its pipes are anonymous pipes,
+// which Windows can't poll, so their async reads and writes run on the
+// blocking pool. An exit status is the exit code.
+
+@cfg(target_os = "windows")
+implement ExitStatus {
+    /// Returns `true` if the process exited with status code 0.
+    public func success(&self) -> bool { self.raw == 0 }
+
+    /// Returns the exit code of the process.
+    public func code(&self) -> Option<int32> { Option.Some(self.raw) }
+
+    /// Windows has no signals: always `None`.
+    public func signal(&self) -> Option<int32> { Option.None }
+}
+
+@cfg(target_os = "windows")
+func waitPidBlocking(pid: c_int, handle: int) -> Result<ExitStatus> {
+    if unsafe { sys.WaitForSingleObject(handle, sys.INFINITE) } != sys.WAIT_OBJECT_0 {
+        return CoreResult.Err(Error.lastOsError())
+    }
+    exitStatusOf(handle)
+}
+
+@cfg(target_os = "windows")
+func exitStatusOf(handle: int) -> Result<ExitStatus> {
+    var code: uint32 = 0
+    if unsafe { sys.GetExitCodeProcess(handle, &mut code as *mut uint32) } == 0 {
+        return CoreResult.Err(Error.lastOsError())
+    }
+    CoreResult.Ok(ExitStatus { raw: code as int32 })
+}
+
+@cfg(target_os = "windows")
+implement Child {
+    /// Forces the child process to exit (`TerminateProcess`, exit code 1).
+    /// Does nothing if the child has already been waited on.
+    public func kill(&mut self) -> Result<()> {
+        if self.status.isSome() {
+            return CoreResult.Ok(())
+        }
+        if unsafe { sys.TerminateProcess(self.handle, 1) } == 0 {
+            // It may have exited already, which isn't an error.
+            if self.tryWait()?.isSome() {
+                return CoreResult.Ok(())
+            }
+            return CoreResult.Err(Error.lastOsError())
+        }
+        CoreResult.Ok(())
+    }
+
+    /// Attempts to collect the exit status of the child if it has already exited,
+    /// without blocking.
+    public func tryWait(&mut self) -> Result<Option<ExitStatus>> {
+        match self.status {
+            Option.Some(st) => return CoreResult.Ok(Option.Some(st))
+            Option.None => {}
+        }
+        match unsafe { sys.WaitForSingleObject(self.handle, 0) } {
+            sys.WAIT_OBJECT_0 => {
+                let st = exitStatusOf(self.handle)?
+                self.status = Option.Some(st)
+                CoreResult.Ok(Option.Some(st))
+            }
+            sys.WAIT_TIMEOUT => CoreResult.Ok(Option.None)
+            _ => CoreResult.Err(Error.lastOsError())
+        }
+    }
+}
+
+@cfg(target_os = "windows")
+implement PipeReader {
+    async func readAsync(&mut self, buf: &mut [uint8]) -> Result<uint> {
+        if buf.len() == 0 {
+            return CoreResult.Ok(0)
+        }
+        let fd = self.fd
+        let len = buf.len()
+        let got = spawnBlocking(func() -> Result<Vec<uint8>> {
+            var tmp: Vec<uint8> = vec[0 as uint8; len]
+            let n = unsafe { read(fd, tmp.asMutPtr(), len) }
+            if n < 0 {
+                return CoreResult.Err(Error.lastOsError())
+            }
+            tmp.truncate(n as uint)
+            CoreResult.Ok(tmp)
+        }).await?
+        var i: uint = 0
+        while i < got.len() {
+            buf[i] = got[i]
+            i += 1
+        }
+        CoreResult.Ok(got.len())
+    }
+}
+
+@cfg(target_os = "windows")
+implement ChildStdin {
+    async func writeAsync(&mut self, buf: &[uint8]) -> Result<uint> {
+        if self.fd < 0 {
+            return CoreResult.Err(Error.fromStatic(ErrorKind.BrokenPipe, "child stdin is closed"))
+        }
+        if buf.len() == 0 {
+            return CoreResult.Ok(0)
+        }
+        let fd = self.fd
+        var owned: Vec<uint8> = Vec.withCapacity(buf.len())
+        owned.extendFromSlice(buf)
+        spawnBlocking(func() -> Result<uint> {
+            let n = unsafe { write(fd, owned.asPtr(), owned.len()) }
+            if n < 0 { CoreResult.Err(Error.lastOsError()) } else { CoreResult.Ok(n as uint) }
+        }).await
+    }
+}
+
+/// Pipes and handles never block on a "would block" on Windows: these are
+/// never reached.
+@cfg(target_os = "windows")
+func waitPoll(fd: c_int, events: int16) -> Result<()> { CoreResult.Ok(()) }
+
+@cfg(target_os = "windows")
+unsafe func close(fd: c_int) -> c_int {
+    if unsafe { sys.CloseHandle(fd as sys.Handle) } != 0 { 0 } else { -1 }
+}
+
+/// Held while pipes are made and a child is created, so a child started on
+/// another thread doesn't inherit this one's pipe ends (Rust does the same).
+@cfg(target_os = "windows")
+static SPAWN_LOCK: AtomicBool = AtomicBool.new(false)
+
+/// `SECURITY_ATTRIBUTES` with `bInheritHandle`.
+@cfg(target_os = "windows")
+@repr(C)
+struct SecurityAttributes {
+    length: uint32
+    descriptor: *const uint8
+    inherit: c_int
+}
+
+/// An inheritable pipe: (read end, write end). The parent's end, `keep`
+/// (0 for the read end, 1 for the write end), isn't inherited.
+@cfg(target_os = "windows")
+func makePipe(keep: uint) -> Result<[c_int; 2]> {
+    let sa = SecurityAttributes { length: 24, descriptor: null<uint8>(), inherit: 1 }
+    var r: sys.Handle = 0
+    var w: sys.Handle = 0
+    if unsafe { sys.CreatePipe(&mut r as *mut sys.Handle, &mut w as *mut sys.Handle, &sa as *const SecurityAttributes as *const uint8, 0) } == 0 {
+        return CoreResult.Err(Error.lastOsError())
+    }
+    let fds: [c_int; 2] = [r as c_int, w as c_int]
+    // HANDLE_FLAG_INHERIT off for the parent's end.
+    let _ = unsafe { sys.SetHandleInformation(fds[keep] as sys.Handle, 1, 0) }
+    CoreResult.Ok(fds)
+}
+
+/// The `NUL` device, inheritable, for reading or writing.
+@cfg(target_os = "windows")
+func openNul(writing: bool) -> Result<c_int> {
+    let sa = SecurityAttributes { length: 24, descriptor: null<uint8>(), inherit: 1 }
+    let name = sys.toWide("NUL")
+    let access: uint32 = if writing { 0x4000_0000 } else { 0x8000_0000 }
+    // FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING
+    let h = unsafe { sys.CreateFileW(name.asPtr(), access, 3, &sa as *const SecurityAttributes as *const uint8, 3, 0, 0) }
+    if h == sys.INVALID_HANDLE_VALUE {
+        return CoreResult.Err(Error.lastOsError())
+    }
+    CoreResult.Ok(h as c_int)
+}
+
+/// Appends `arg` to a command line, quoted so the C runtime's parser (and
+/// `env.args()`) reads it back as it is: in quotes if it is empty or has a
+/// space, tab or quote, with each quote and the backslashes before a quote
+/// or the closing quote doubled.
+@cfg(target_os = "windows")
+func appendArg(line: &mut Vec<uint16>, arg: &string) {
+    let quote = arg.isEmpty() || arg.contains(' ') || arg.contains('\t') || arg.contains('"')
+    if quote {
+        line.push(0x22)
+    }
+    var backslashes: uint = 0
+    for unit in arg.encodeUtf16() {
+        if unit == 0x5C {
+            backslashes += 1
+        } else {
+            if unit == 0x22 {
+                // The backslashes before a quote, doubled, then the quote escaped.
+                var k: uint = 0
+                while k < backslashes + 1 {
+                    line.push(0x5C)
+                    k += 1
+                }
+            }
+            backslashes = 0
+        }
+        line.push(unit)
+    }
+    if quote {
+        // Backslashes before the closing quote, doubled.
+        var k: uint = 0
+        while k < backslashes {
+            line.push(0x5C)
+            k += 1
+        }
+        line.push(0x22)
+    }
+}
+
+/// The child's environment block: this process's, with the command's
+/// variables set (names compared without case, as Windows does).
+@cfg(target_os = "windows")
+func environmentBlock(overrides: &Vec<(string, string)>) -> Vec<uint16> {
+    var all: Vec<(string, string)> = envVars()
+    for (k, v) in overrides.iter() {
+        var found = false
+        var i: uint = 0
+        while i < all.len() {
+            if all[i].0.eqIgnoreAsciiCase(k.asStr()) {
+                all[i].1 = v.clone()
+                found = true
+            }
+            i += 1
+        }
+        if !found {
+            all.push((k.clone(), v.clone()))
+        }
+    }
+    var block: Vec<uint16> = Vec.new()
+    for (k, v) in all.iter() {
+        for u in k.encodeUtf16() { block.push(u) }
+        block.push(0x3D)
+        for u in v.encodeUtf16() { block.push(u) }
+        block.push(0)
+    }
+    if block.isEmpty() {
+        block.push(0)
+    }
+    block.push(0)
+    block
+}
+
+@cfg(target_os = "windows")
+implement Command {
+    func spawnWith(&self, stdinCfg: Stdio, stdoutCfg: Stdio, stderrCfg: Stdio) -> Result<Child> {
+        var line: Vec<uint16> = Vec.new()
+        appendArg(&mut line, self.program.asStr())
+        for a in self.argsList.iter() {
+            line.push(0x20)
+            appendArg(&mut line, a.asStr())
+        }
+        line.push(0)
+        var env: Vec<uint16> = Vec.new()
+        if !self.envList.isEmpty() {
+            env = environmentBlock(&self.envList)
+        }
+        let cwd: Option<Vec<uint16>> = match &self.cwd {
+            Option.Some(d) => Option.Some(sys.toWide(d.asStr()))
+            Option.None => Option.None
+        }
+
+        while SPAWN_LOCK.compareExchange(false, true, Ordering.Acquire, Ordering.Relaxed).isErr() {
+            let _ = unsafe { sys.SwitchToThread() }
+        }
+        let result = self.spawnLocked(stdinCfg, stdoutCfg, stderrCfg, &mut line, &env, &cwd)
+        SPAWN_LOCK.store(false, Ordering.Release)
+        result
+    }
+
+    func spawnLocked(&self, stdinCfg: Stdio, stdoutCfg: Stdio, stderrCfg: Stdio, line: &mut Vec<uint16>, env: &Vec<uint16>, cwd: &Option<Vec<uint16>>) -> Result<Child> {
+        // Each stream: (the child's handle, the parent's end or -1, whether
+        // the child's handle is ours to close).
+        var ends: [(c_int, c_int, bool); 3] = [(-1, -1, false); 3]
+        let cfgs = [stdinCfg, stdoutCfg, stderrCfg]
+        let stdIds = [sys.STD_INPUT_HANDLE, sys.STD_OUTPUT_HANDLE, sys.STD_ERROR_HANDLE]
+        var i: uint = 0
+        while i < 3 {
+            let made = match cfgs[i] {
+                Stdio.Piped => {
+                    // stdin: the parent keeps the write end; others the read end.
+                    match makePipe(if i == 0 { 1 } else { 0 }) {
+                        CoreResult.Ok(p) => CoreResult.Ok(if i == 0 { (p[0], p[1], true) } else { (p[1], p[0], true) })
+                        CoreResult.Err(e) => CoreResult.Err(e)
+                    }
+                }
+                Stdio.Null => match openNul(i != 0) {
+                    CoreResult.Ok(h) => CoreResult.Ok((h, -1, true))
+                    CoreResult.Err(e) => CoreResult.Err(e)
+                }
+                Stdio.Inherit => CoreResult.Ok((unsafe { sys.GetStdHandle(stdIds[i]) } as c_int, -1, false))
+            }
+            match made {
+                CoreResult.Ok(e) => ends[i] = e
+                CoreResult.Err(e) => {
+                    closeEnds(&ends, true)
+                    return CoreResult.Err(e)
+                }
+            }
+            i += 1
+        }
+
+        // STARTUPINFOW (104 bytes): cb, flags at 60, then the three handles at 80.
+        var si: [uint8; 104] = [0; 104]
+        putU32(&mut si, 0, 104)
+        putU32(&mut si, 60, 0x100) // STARTF_USESTDHANDLES
+        putU64(&mut si, 80, ends[0].0 as int as uint64)
+        putU64(&mut si, 88, ends[1].0 as int as uint64)
+        putU64(&mut si, 96, ends[2].0 as int as uint64)
+        // PROCESS_INFORMATION: process, thread, process id, thread id.
+        var pi: [uint8; 24] = [0; 24]
+        let envPtr = if env.isEmpty() { null<uint16>() } else { env.asPtr() }
+        let cwdPtr = match cwd {
+            Option.Some(d) => d.asPtr()
+            Option.None => null<uint16>()
+        }
+        // CREATE_UNICODE_ENVIRONMENT
+        let ok = unsafe {
+            sys.CreateProcessW(null<uint16>(), line.asMutPtr(), null<uint8>(), null<uint8>(), 1, 0x400, envPtr as *const uint8, cwdPtr, si.asPtr(), pi.asMutPtr())
+        }
+        if ok == 0 {
+            let e = Error.lastOsError()
+            closeEnds(&ends, true)
+            return CoreResult.Err(e)
+        }
+        closeEnds(&ends, false)
+        let process = int64.fromLeBytes([pi[0], pi[1], pi[2], pi[3], pi[4], pi[5], pi[6], pi[7]]) as int
+        let thread = int64.fromLeBytes([pi[8], pi[9], pi[10], pi[11], pi[12], pi[13], pi[14], pi[15]]) as int
+        let pid = uint32.fromLeBytes([pi[16], pi[17], pi[18], pi[19]])
+        let _ = unsafe { sys.CloseHandle(thread) }
+
+        let childStdin = if ends[0].1 >= 0 { Option.Some(ChildStdin.new(ends[0].1)) } else { Option.None }
+        let childStdout = if ends[1].1 >= 0 { Option.Some(ChildStdout { inner: PipeReader.new(ends[1].1) }) } else { Option.None }
+        let childStderr = if ends[2].1 >= 0 { Option.Some(ChildStderr { inner: PipeReader.new(ends[2].1) }) } else { Option.None }
+        CoreResult.Ok(Child {
+            pid: pid as c_int,
+            handle: process,
+            status: Option.None,
+            stdin: childStdin,
+            stdout: childStdout,
+            stderr: childStderr,
+        })
+    }
+}
+
+/// Closes the child's handles that are ours, and with `parentsToo` the
+/// parent's pipe ends as well (when spawning failed).
+@cfg(target_os = "windows")
+func closeEnds(ends: &[(c_int, c_int, bool); 3], parentsToo: bool) {
+    var i: uint = 0
+    while i < 3 {
+        if ends[i].2 && ends[i].0 != -1 {
+            let _ = unsafe { close(ends[i].0) }
+        }
+        if parentsToo && ends[i].1 != -1 {
+            let _ = unsafe { close(ends[i].1) }
+        }
+        i += 1
+    }
+}
+
+@cfg(target_os = "windows")
+func putU32(b: &mut [uint8; 104], at: uint, v: uint32) {
+    let le = v.toLeBytes()
+    var i: uint = 0
+    while i < 4 {
+        b[at + i] = le[i]
+        i += 1
+    }
+}
+
+@cfg(target_os = "windows")
+func putU64(b: &mut [uint8; 104], at: uint, v: uint64) {
+    let le = v.toLeBytes()
+    var i: uint = 0
+    while i < 8 {
+        b[at + i] = le[i]
+        i += 1
     }
 }

@@ -12,11 +12,20 @@ import { Debug, Formatter, Result as FmtResult } from "core/fmt"
 import { Duration, NANOS_PER_SEC } from "core/time"
 import { AtomicBool, AtomicInt64, Ordering as AtomicOrder } from "core/sync/atomic"
 import { lastErrno } from "std/io"
+@cfg(target_os = "windows")
+import { null } from "core/ptr"
+@cfg(target_os = "windows")
+import "std/sys"
 
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 const CLOCK_REALTIME: c_int = 0
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 const CLOCK_MONOTONIC: c_int = 6
+
+@cfg(target_os = "windows")
+const CLOCK_REALTIME: c_int = 0
+@cfg(target_os = "windows")
+const CLOCK_MONOTONIC: c_int = 1
 
 @cfg(any(target_os = "linux", target_os = "android"))
 const CLOCK_REALTIME: c_int = 0
@@ -34,9 +43,68 @@ implement Clone for Timespec {
     func clone(&self) -> Timespec { *self }
 }
 
+@cfg(not(target_os = "windows"))
 unsafe extern "C" {
     func clock_gettime(clkId: c_int, tp: *mut Timespec) -> c_int
     func nanosleep(req: *const Timespec, rem: *mut Timespec) -> c_int
+}
+
+/// Windows: the monotonic clock is the performance counter, and the wall
+/// clock is the system time (100 ns ticks since 1601) moved to 1970.
+@cfg(target_os = "windows")
+unsafe func clock_gettime(clkId: c_int, tp: *mut Timespec) -> c_int {
+    if clkId == CLOCK_MONOTONIC {
+        var count: int64 = 0
+        var freq: int64 = 0
+        let _ = unsafe { sys.QueryPerformanceCounter(&mut count as *mut int64) }
+        let _ = unsafe { sys.QueryPerformanceFrequency(&mut freq as *mut int64) }
+        let secs = count / freq
+        let nanos = (count % freq) * 1_000_000_000 / freq
+        unsafe { *tp = Timespec { tvSec: secs, tvNsec: nanos } }
+    } else {
+        var ft: uint64 = 0
+        unsafe { sys.GetSystemTimePreciseAsFileTime(&mut ft as *mut uint64) }
+        // 1601-01-01 to 1970-01-01, in 100 ns ticks.
+        let ticks = ft as int64 - 116_444_736_000_000_000
+        var secs = ticks / 10_000_000
+        var rest = ticks % 10_000_000
+        if rest < 0 {
+            secs -= 1
+            rest += 10_000_000
+        }
+        unsafe { *tp = Timespec { tvSec: secs, tvNsec: rest * 100 } }
+    }
+    0
+}
+
+/// Windows: a high-resolution waitable timer, so a short sleep isn't
+/// rounded up to the 15.6 ms scheduler tick as `Sleep`'s is; `Sleep` if
+/// the system has no such timers (before Windows 10 1803).
+@cfg(target_os = "windows")
+unsafe func nanosleep(req: *const Timespec, rem: *mut Timespec) -> c_int {
+    let r = unsafe { *req }
+    let total = r.tvSec as uint128 * 1_000_000_000 + r.tvNsec as uint128
+    // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS
+    let timer = unsafe { sys.CreateWaitableTimerExW(null<uint8>(), null<uint16>(), 2, 0x1F0003) }
+    if timer != 0 {
+        // Negative: relative, in 100 ns units (rounded up).
+        let ticks = (total + 99) / 100
+        let due: int64 = if ticks > (int64.MAX as uint128) { int64.MIN + 1 } else { -(ticks as int64) }
+        if unsafe { sys.SetWaitableTimer(timer, &due as *const int64, 0, null<uint8>(), null<uint8>(), 0) } != 0 {
+            let _ = unsafe { sys.WaitForSingleObject(timer, sys.INFINITE) }
+            let _ = unsafe { sys.CloseHandle(timer) }
+            return 0
+        }
+        let _ = unsafe { sys.CloseHandle(timer) }
+    }
+    var left = total
+    while left > 0 {
+        let ms = sys.timeoutMs(left)
+        unsafe { sys.Sleep(ms) }
+        let slept = ms as uint128 * 1_000_000
+        left = if slept >= left { 0 } else { left - slept }
+    }
+    0
 }
 
 /// A measurement of a monotonically nondecreasing clock.

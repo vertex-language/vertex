@@ -32,6 +32,11 @@ fn vsc_bin() -> PathBuf {
     v.with_file_name(name)
 }
 
+/// `name` as an executable's file name: `name.exe` on Windows.
+fn exe(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
 /// A `file:` URL for `path`: `file:///C:/dir` on Windows.
 fn file_url(path: &Path) -> String {
     let p = path.display().to_string().replace('\\', "/");
@@ -87,7 +92,7 @@ fn new_run_build_test_clean_and_standalone_file() {
 
     let out = run_vertex(&app, &home, &["build", "--release"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
-    assert!(app.join("target/release/hello").is_file());
+    assert!(app.join("target/release").join(exe("hello")).is_file());
 
     let out = run_vertex(&app, &home, &["clean"]);
     assert!(out.status.success());
@@ -326,7 +331,7 @@ fn git_dependency_tag_lock_checksum_and_update() {
     run_git(&repo, &["add", "."]);
     run_git(&repo, &["commit", "-m", "v2"]);
 
-    let repo_url = format!("file://{}", repo.display());
+    let repo_url = file_url(&repo);
 
     let app = root.join("consumer");
     fs::create_dir_all(&app).unwrap();
@@ -429,8 +434,8 @@ fn programs_inside_a_module_and_edits_that_keep_comments() {
     // `vertex build` builds the library and both programs.
     let out = run_vertex(&m, &home, &["build"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
-    assert!(m.join("target/debug/area").is_file());
-    assert!(m.join("target/debug/twice").is_file());
+    assert!(m.join("target/debug").join(exe("area")).is_file());
+    assert!(m.join("target/debug").join(exe("twice")).is_file());
 
     // `vertex run DIR`, `vertex run` inside a program's folder, and `vertex run .`.
     let out = run_vertex(&m, &home, &["run", "./examples/area"]);
@@ -524,14 +529,14 @@ fn optimized_build_with_several_codegen_units() {
     )
     .unwrap();
     for units in ["1", "2", "4"] {
-        let _ = fs::remove_file(work.join("main"));
+        let _ = fs::remove_file(work.join(exe("main")));
         let build = Command::new(vsc_bin())
-            .args(["-O", "-C", &format!("codegen-units={units}"), "main.vs", "-o", "main"])
+            .args(["-O", "-C", &format!("codegen-units={units}"), "main.vs", "-o", &exe("main")])
             .current_dir(&work)
             .output()
             .unwrap();
         assert!(build.status.success(), "{units} units: {}", String::from_utf8_lossy(&build.stderr));
-        let run = Command::new(work.join("main")).output().unwrap();
+        let run = Command::new(work.join(exe("main"))).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n", "{units} units");
     }
     let _ = fs::remove_dir_all(&work);
@@ -540,7 +545,7 @@ fn optimized_build_with_several_codegen_units() {
 /// Builds each program in the `tests/` folders `dirs` with `vsc` and `args`
 /// (in its own folder under `root`), runs it, and reports each that doesn't
 /// build, fails, or prints other than its `.stdout` file.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn program_failures(root: &Path, dirs: &[&str], args: &[&str]) -> Vec<String> {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests");
     let mut programs: Vec<PathBuf> = dirs
@@ -562,14 +567,14 @@ fn program_failures(root: &Path, dirs: &[&str], args: &[&str]) -> Vec<String> {
                     fs::copy(program, work.join("main.vs")).unwrap();
                     let build = Command::new(vsc_bin())
                         .args(args)
-                        .args(["main.vs", "-o", "main"])
+                        .args(["main.vs", "-o", &exe("main")])
                         .current_dir(&work)
                         .output()
                         .unwrap();
                     if !build.status.success() {
                         return Some(format!("{name}: build failed\n{}", String::from_utf8_lossy(&build.stderr)));
                     }
-                    let run = Command::new(work.join("main")).output().unwrap();
+                    let run = Command::new(work.join(exe("main"))).output().unwrap();
                     let expected = fs::read_to_string(program.with_extension("stdout")).unwrap_or_default();
                     let stdout = String::from_utf8_lossy(&run.stdout);
                     if run.status.success() && stdout == expected {
@@ -594,6 +599,17 @@ fn program_failures(root: &Path, dirs: &[&str], args: &[&str]) -> Vec<String> {
 #[test]
 fn std_programs_with_the_system_linker() {
     let root = temp_dir("system_linker");
+    let failures = program_failures(&root, &["std"], &[]);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// On Windows, where vsc always links itself against the system DLLs, the
+/// `tests/std` programs print what they should.
+#[cfg(windows)]
+#[test]
+fn std_programs_on_windows() {
+    let root = temp_dir("windows");
     let failures = program_failures(&root, &["std"], &[]);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     let _ = fs::remove_dir_all(&root);

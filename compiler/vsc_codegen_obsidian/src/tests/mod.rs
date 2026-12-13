@@ -42,6 +42,20 @@ fn compile_and_run_binary(src: &str, name: &str) -> (i32, String, String, String
     compile_and_run_binary_with_opt(src, name, OptLevel::Default)
 }
 
+/// `/tmp/` in a test program or its expected output, spelled as this
+/// host's temp folder: Windows has no `/tmp` (with `/` separators, which
+/// Windows takes too).
+fn host_tmp(s: &str) -> String {
+    if !cfg!(windows) {
+        return s.to_string();
+    }
+    let mut t = std::env::temp_dir().to_string_lossy().replace('\\', "/");
+    if !t.ends_with('/') {
+        t.push('/');
+    }
+    s.replace("/tmp/", &t)
+}
+
 fn compile_and_run_binary_with_opt(
     src: &str,
     name: &str,
@@ -52,7 +66,7 @@ fn compile_and_run_binary_with_opt(
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let src_path = dir.join(format!("{name}.vs"));
-    let exe_path = dir.join(name);
+    let exe_path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     let ir_path = dir.join(format!("{name}.obs"));
     std::fs::write(&src_path, src).unwrap();
 
@@ -179,8 +193,13 @@ fn compile_and_run_binary_with_opt(
         .output()
         .expect("execute compiled binary");
     let code = run.status.code().unwrap_or(-1);
-    let stdout = String::from_utf8_lossy(&run.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&run.stderr).into_owned();
+    let mut stdout = String::from_utf8_lossy(&run.stdout).into_owned();
+    let mut stderr = String::from_utf8_lossy(&run.stderr).into_owned();
+    if cfg!(windows) {
+        // The C runtime writes text-mode `\r\n` for `puts` and `write`.
+        stdout = stdout.replace("\r\n", "\n");
+        stderr = stderr.replace("\r\n", "\n");
+    }
     let _ = std::fs::remove_dir_all(&dir);
     (code, stdout, stderr, ir)
 }
@@ -247,8 +266,10 @@ func main() -> int32 {
 "#;
     let (code, stdout, stderr, _ir) = compile_and_run_binary(src, "builtin_methods");
     assert_eq!(stdout, "hello, vertex\n", "stderr: {stderr}");
-    // 1 + 5 + 10 + 300 + 1000, as an exit status.
-    assert_eq!(code, 1316 % 256, "stderr: {stderr}");
+    // 1 + 5 + 10 + 300 + 1000, as an exit status: Unix keeps its low 8
+    // bits, Windows all 32.
+    let want = if cfg!(windows) { 1316 } else { 1316 % 256 };
+    assert_eq!(code, want, "stderr: {stderr}");
 }
 
 #[test]
@@ -464,6 +485,20 @@ unsafe extern "C" {
     safe func write(fd: int32, buf: *const uint8, count: uint) -> int
 }
 
+// Without std, a Windows program brings its own entry point, as a C
+// program linked without the C runtime does; elsewhere libc calls `main`.
+@cfg(target_os = "windows")
+unsafe extern "C" {
+    func ExitProcess(code: uint32)
+}
+
+@cfg(target_os = "windows")
+@unsafe(exportName = "mainCRTStartup")
+extern "C" func windowsStart() {
+    let code = main()
+    unsafe { ExitProcess(code as uint32) }
+}
+
 struct Point { x: int64; y: int64 }
 enum MaybeInt { None; Some(int64) }
 class Counter { var value: int64 }
@@ -633,14 +668,26 @@ func main() -> int32 {
 
 #[test]
 fn compiles_variadic_c_ffi_snprintf() {
-    let src = r#"
-package main
-
+    // `ucrtbase` has no `snprintf` (MSVC's is inline in `stdio.h`), so on
+    // Windows the same call goes to `msvcrt`'s `_snprintf`.
+    let externs = if cfg!(windows) {
+        r#"
+@link(name = "msvcrt")
+unsafe extern "C" {
+    @linkName("_snprintf")
+    func snprintf(buf: *mut uint8, cap: uint, fmt: *const uint8, ...) -> int32
+    func puts(s: *const uint8) -> int32
+}
+"#
+    } else {
+        r#"
 unsafe extern "C" {
     func snprintf(buf: *mut uint8, cap: uint, fmt: *const uint8, ...) -> int32
     func puts(s: *const uint8) -> int32
 }
-
+"#
+    };
+    let body = r#"
 func main() -> int32 {
     var buf: [uint8; 64] = [0; 64]
     let fmt: &[uint8; 17] = b"v=%d f=%.1f s=%s\0"
@@ -660,7 +707,8 @@ func main() -> int32 {
     }
 }
 "#;
-    let (code, stdout, stderr, _ir) = compile_and_run_binary(src, "variadic_snprintf");
+    let src = format!("package main\n{externs}{body}");
+    let (code, stdout, stderr, _ir) = compile_and_run_binary(&src, "variadic_snprintf");
     assert_eq!(stdout, "v=42 f=2.5 s=vsc\n", "unexpected stdout, stderr: {stderr}");
     assert_eq!(code, 16, "stderr: {stderr}");
 }
@@ -1512,18 +1560,26 @@ func main() {
     println("cleanup: exists={}", fs.existsBlocking(root.asStr()))
 }
 "#;
-    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_path_io_and_fs");
+    let (code, stdout, stderr, _) = compile_and_run_binary(&host_tmp(src), "std_path_io_and_fs");
     assert_eq!(code, 0, "stderr:\n{stderr}");
+    // Windows joins with `\\`, and leaves the `/` already in the path.
+    let path_line = if cfg!(windows) {
+        "path: str=/tmp/vertex_fs_test_dir\\nested/hello.txt abs=true parent=Some(\"/tmp/vertex_fs_test_dir\\\\nested\") name=Some(\"hello.txt\") stem=Some(\"hello\") ext=Some(\"txt\") md=/tmp/vertex_fs_test_dir\\nested/hello.md"
+    } else {
+        "path: str=/tmp/vertex_fs_test_dir/nested/hello.txt abs=true parent=Some(\"/tmp/vertex_fs_test_dir/nested\") name=Some(\"hello.txt\") stem=Some(\"hello\") ext=Some(\"txt\") md=/tmp/vertex_fs_test_dir/nested/hello.md"
+    };
     assert_eq!(
         stdout,
-        "\
-path: str=/tmp/vertex_fs_test_dir/nested/hello.txt abs=true parent=Some(\"/tmp/vertex_fs_test_dir/nested\") name=Some(\"hello.txt\") stem=Some(\"hello\") ext=Some(\"txt\") md=/tmp/vertex_fs_test_dir/nested/hello.md
+        host_tmp(&format!(
+            "\
+{path_line}
 fs1: exists=true isFile=true isDir=true len=18 same=true
 buf: lines=[\"alpha\", \"beta\", \"gamma\"]
 dir: copied=18 names=[\"buf.txt\", \"note.txt\", \"renamed.txt\"]
 err: kind=true
 cleanup: exists=false
 "
+        ))
     );
 }
 
@@ -1550,8 +1606,8 @@ func main() {
 
     // 2. process: id, Command.outputBlocking with args and env
     let pid = process.id()
-    var cmd = process.Command.new("/bin/sh")
-    cmd.arg("-c").arg("printf 'out=%s' \"$VSC_CHILD_VAR\"; printf 'err=ok' >&2")
+    var cmd = process.Command.new(SHELL)
+    cmd.arg(SHELL_FLAG).arg(PRINT_SCRIPT)
     cmd.env("VSC_CHILD_VAR", "42")
     let out = cmd.outputBlocking().unwrap()
     let outStr = fromUtf8(out.stdout.asSlice()).unwrap()
@@ -1559,8 +1615,8 @@ func main() {
     println("proc: pid_ok={} ok={} code={:?} out={} err={}",
         pid > 0, out.status.success(), out.status.code(), outStr, errStr)
 
-    var failCmd = process.Command.new("/bin/sh")
-    failCmd.arg("-c").arg("exit 7")
+    var failCmd = process.Command.new(SHELL)
+    failCmd.arg(SHELL_FLAG).arg("exit 7")
     let st = failCmd.statusBlocking().unwrap()
     println("proc_fail: ok={} code={:?}", st.success(), st.code())
 
@@ -1572,7 +1628,21 @@ func main() {
     println("time: slept_ok={} wall_ok={}", dt.asMillis() >= 10, wall.asSecs() > 1700000000)
 }
 "#;
-    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_env_process_and_time");
+    // `set /p` prints without a newline (and fails, reading nothing); its
+    // text runs up to the `<`, so nothing else may sit in between.
+    let shell = if cfg!(windows) {
+        r#"const SHELL: &string = "cmd"
+const SHELL_FLAG: &string = "/c"
+const PRINT_SCRIPT: &string = "set /p =out=%VSC_CHILD_VAR%<nul& 1>&2 set /p =err=ok<nul& exit 0"
+"#
+    } else {
+        r#"const SHELL: &string = "/bin/sh"
+const SHELL_FLAG: &string = "-c"
+const PRINT_SCRIPT: &string = "printf 'out=%s' \"$VSC_CHILD_VAR\"; printf 'err=ok' >&2"
+"#
+    };
+    let src = format!("{src}\n{shell}");
+    let (code, stdout, stderr, _) = compile_and_run_binary(&src, "std_env_process_and_time");
     assert_eq!(code, 0, "stderr:\n{stderr}");
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     assert_eq!(
@@ -1732,7 +1802,7 @@ async func main() {
         a, b, a + b, blk, elapsed.asMillis() >= 8, content)
 }
 "#;
-    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_async_task_runtime");
+    let (code, stdout, stderr, _) = compile_and_run_binary(&host_tmp(src), "std_async_task_runtime");
     assert_eq!(code, 0, "stderr:\n{stderr}");
     assert_eq!(
         stdout,
@@ -2353,7 +2423,7 @@ func main() {
     println("{e}")
     println("{e:?}")
     println("{:?} {:?}", e.kind(), e.rawOsError())
-    let p = Error.fromRawOsError(13)
+    let p = Error.fromRawOsError(DENIED)
     println("{p} | {:?}", p.kind())
     let k = Error.fromKind(ErrorKind.ConnectionRefused)
     println("{k} | {k:?}")
@@ -2365,9 +2435,17 @@ func main() {
     println("{f} [{:>12}] {}", ErrorKind.AddressInUse, ErrorKind.WouldBlock == ErrorKind.WouldBlock)
 }
 "#;
-    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_io_error_rust_formats");
+    // The OS's codes and messages: `ERROR_PATH_NOT_FOUND` and
+    // `ERROR_ACCESS_DENIED` on Windows, `ENOENT` and `EACCES` elsewhere.
+    let (denied, os_lines) = if cfg!(windows) {
+        (5, "The system cannot find the path specified. (os error 3)\nOs { code: 3, kind: NotFound, message: \"The system cannot find the path specified.\" }\nNotFound Some(3)\nAccess is denied. (os error 5) | PermissionDenied\n")
+    } else {
+        (13, "No such file or directory (os error 2)\nOs { code: 2, kind: NotFound, message: \"No such file or directory\" }\nNotFound Some(2)\nPermission denied (os error 13) | PermissionDenied\n")
+    };
+    let src = format!("{src}\nconst DENIED: int32 = {denied}\n");
+    let (code, stdout, stderr, _) = compile_and_run_binary(&src, "std_io_error_rust_formats");
     assert_eq!(code, 0, "stderr:\n{stderr}");
-    assert_eq!(stdout, "No such file or directory (os error 2)\nOs { code: 2, kind: NotFound, message: \"No such file or directory\" }\nNotFound Some(2)\nPermission denied (os error 13) | PermissionDenied\nconnection refused | Kind(ConnectionRefused)\nboom | Custom { kind: Other, error: \"boom\" }\nbad bytes | Error { kind: InvalidData, message: \"bad bytes\" } | bad bytes\ntimed out [address in use] true\n");
+    assert_eq!(stdout, os_lines.to_string() + "connection refused | Kind(ConnectionRefused)\nboom | Custom { kind: Other, error: \"boom\" }\nbad bytes | Error { kind: InvalidData, message: \"bad bytes\" } | bad bytes\ntimed out [address in use] true\n");
 }
 
 #[test]
@@ -2463,7 +2541,8 @@ func main() -> Result<(), IoError> {
     let deadAddr = dead.localAddress()?
     drop(dead)
     println("refused: {:?}", TcpStream.connectBlocking(deadAddr).unwrapErr().kind())
-    println("refused with timeout: {:?}", TcpStream.connectTimeoutBlocking(&deadAddr, Duration.fromSecs(2)).unwrapErr().kind())
+    // Windows retries a refused connect for about two seconds.
+    println("refused with timeout: {:?}", TcpStream.connectTimeoutBlocking(&deadAddr, Duration.fromSecs(5)).unwrapErr().kind())
 
     let a = UdpSocket.bindBlocking("127.0.0.1:0")?
     let b = UdpSocket.bindBlocking("127.0.0.1:0")?
@@ -3143,7 +3222,7 @@ async func main() -> Result<(), IoError> {
     Ok(())
 }
 "#;
-    let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_fs_async_file_and_seek");
+    let (code, stdout, stderr, _) = compile_and_run_binary(&host_tmp(src), "std_fs_async_file_and_seek");
     assert_eq!(code, 0, "stderr:\n{stderr}");
     assert_eq!(
         stdout,
@@ -3328,7 +3407,8 @@ async func main() -> Result<(), IoError> {
     let dead = TcpListener.bind("127.0.0.1:0").await?
     let deadAddr = dead.localAddress()?
     drop(dead)
-    println("refused: {:?}", TcpStream.connectTimeout(deadAddr, Duration.fromSecs(2)).await.unwrapErr().kind())
+    // Windows retries a refused connect for about two seconds.
+    println("refused: {:?}", TcpStream.connectTimeout(deadAddr, Duration.fromSecs(5)).await.unwrapErr().kind())
 
     // 7. `Arc.tryUnwrap`.
     let x = Arc.new(42 as int32)

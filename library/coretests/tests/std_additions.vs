@@ -25,14 +25,16 @@ import { Arc } from "sync"
 import { Duration } from "time"
 import { fromUtf8 } from "str"
 
+// Sends a signal to this process (Unix only: Windows has no SIGUSR1).
+@cfg(unix)
 unsafe extern "C" {
     @linkName("kill")
     func testKill(pid: c_int, sig: c_int) -> c_int
 }
 
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))
 const TEST_SIGUSR1: c_int = 30
-@cfg(any(target_os = "linux", target_os = "android"))
+@cfg(all(unix, any(target_os = "linux", target_os = "android")))
 const TEST_SIGUSR1: c_int = 10
 
 // ---------------------------------------------------------------------------
@@ -344,6 +346,7 @@ func time_pause_advance_and_interval() {
 // 7. std/signal
 // ---------------------------------------------------------------------------
 
+@cfg(unix)
 @test
 func signal_async_and_blocking() {
     let pid = process.id() as c_int
@@ -373,6 +376,7 @@ func signal_async_and_blocking() {
 // 8. Async process & Child
 // ---------------------------------------------------------------------------
 
+@cfg(unix)
 @test
 func process_async_and_child() {
     task.blockOn(async {
@@ -409,6 +413,49 @@ func process_async_and_child() {
         let killedStatus = sleeper.wait().await.unwrap()
         assert(!killedStatus.success())
         assertEq(killedStatus.signal(), Option.Some(9))
+    })
+}
+
+@cfg(windows)
+@test
+func process_async_and_child() {
+    task.blockOn(async {
+        // Command.status().await
+        var cmdTrue = process.Command.new("cmd")
+        cmdTrue.args(&["/c", "exit 0"])
+        let st = cmdTrue.status().await.unwrap()
+        assert(st.success())
+
+        // Command.output().await
+        var cmdEcho = process.Command.new("cmd")
+        cmdEcho.args(&["/c", "echo hello-vertex"])
+        let out = cmdEcho.output().await.unwrap()
+        assert(out.status.success())
+        let txt = fromUtf8(out.stdout.asSlice()).unwrap()
+        assertEq(txt.trim(), "hello-vertex")
+
+        // Piped stdin -> findstr (every line) -> stdout via Child
+        var cmdCat = process.Command.new("findstr")
+        cmdCat.arg("^")
+        cmdCat.stdin(process.Stdio.Piped).stdout(process.Stdio.Piped)
+        var child = cmdCat.spawn().unwrap()
+        assert(child.id() > 0)
+        var childIn = child.stdin.take().unwrap()
+        childIn.writeAll("piped-async-data\n".asBytes()).await.unwrap()
+        childIn.close().await.unwrap()
+        let catOut = child.waitWithOutput().await.unwrap()
+        assert(catOut.status.success())
+        assertEq(fromUtf8(catOut.stdout.asSlice()).unwrap().trim(), "piped-async-data")
+
+        // Kill a long-running child: TerminateProcess, exit code 1
+        var cmdSleep = process.Command.new("ping")
+        cmdSleep.args(&["-n", "60", "127.0.0.1"]).stdout(process.Stdio.Null)
+        var sleeper = cmdSleep.spawn().unwrap()
+        sleeper.kill().unwrap()
+        let killedStatus = sleeper.wait().await.unwrap()
+        assert(!killedStatus.success())
+        assertEq(killedStatus.code(), Option.Some(1))
+        assertEq(killedStatus.signal(), Option.None)
     })
 }
 

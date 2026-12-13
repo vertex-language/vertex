@@ -1,5 +1,5 @@
 // The I/O reactor behind async sockets: idle executor workers drive kqueue
-// (macOS) or epoll (Linux, Android) directly under a single driver token,
+// (macOS), epoll (Linux, Android) or WSAPoll (Windows) directly under a single driver token,
 // waking ready tasks onto their own local queues with zero `io-driver` thread
 // hop, zero global fd-table lock, and zero per-wait heap allocations.
 //
@@ -29,7 +29,10 @@ import { Arc } from "alloc/sync"
 import { Mutex as SyncMutex } from "std/sync"
 import { yieldNow as threadYield } from "std/thread"
 import { Error, ErrorKind, Result } from "std/io"
+@cfg(target_os = "windows")
+import "std/sys"
 
+@cfg(not(target_os = "windows"))
 unsafe extern "C" {
     func close(fd: c_int) -> c_int
 }
@@ -391,7 +394,7 @@ func pollReactor(block: bool) -> uint {
 // kqueue (macOS)
 // ---------------------------------------------------------------------------
 
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 unsafe extern "C" {
     func kqueue() -> c_int
     func kevent(kq: c_int, changes: *const uint8, nChanges: c_int, events: *mut uint8, nEvents: c_int, timeout: *const uint8) -> c_int
@@ -400,26 +403,26 @@ unsafe extern "C" {
 
 // `struct kevent`: ident (8), filter (int16), flags (uint16), fflags
 // (uint32), data (8), udata (8): 32 bytes.
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 const KEVENT_SIZE: uint = 32
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 const EVFILT_READ: int16 = -1
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 const EVFILT_WRITE: int16 = -2
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 const EVFILT_USER: int16 = -10
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 const EV_ADD: uint16 = 0x1
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 const EV_DELETE: uint16 = 0x2
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 const EV_CLEAR: uint16 = 0x20
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 const EV_ERROR: uint16 = 0x4000
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 const NOTE_TRIGGER: uint32 = 0x01000000
 
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 func writeU64Le(buf: &mut [uint8], at: uint, val: uint64) {
     var k: uint = 0
     while k < 8 {
@@ -428,7 +431,7 @@ func writeU64Le(buf: &mut [uint8], at: uint, val: uint64) {
     }
 }
 
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 func readU64Le(buf: &[uint8], at: uint) -> uint64 {
     var v: uint64 = 0
     var k: uint = 0
@@ -439,7 +442,7 @@ func readU64Le(buf: &[uint8], at: uint) -> uint64 {
     v
 }
 
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 func putKevent(buf: &mut [uint8], at: uint, ident: uint64, filter: int16, flags: uint16, fflags: uint32, udata: uint64) {
     var k: uint = 0
     while k < 32 {
@@ -458,12 +461,12 @@ func putKevent(buf: &mut [uint8], at: uint, ident: uint64, filter: int16, flags:
     writeU64Le(buf, at + 24, udata)
 }
 
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 struct PlatformBackend {
     poller: c_int
 }
 
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 implement Drop for PlatformBackend {
     func drop(&mut self) {
         if self.poller >= 0 {
@@ -472,7 +475,7 @@ implement Drop for PlatformBackend {
     }
 }
 
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 implement PlatformBackend {
     func new() -> Option<PlatformBackend> {
         let kq = unsafe { kqueue() }
@@ -547,7 +550,7 @@ implement PlatformBackend {
     }
 }
 
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 func waitEvents(poller: c_int, events: &mut [uint8; 4096], block: bool) -> c_int {
     if block {
         unsafe { kevent(poller, 0 as *const uint8, 0, events.asMutPtr(), (4096 / KEVENT_SIZE) as c_int, 0 as *const uint8) }
@@ -557,7 +560,7 @@ func waitEvents(poller: c_int, events: &mut [uint8; 4096], block: bool) -> c_int
     }
 }
 
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 func decodeEvent(events: &[uint8; 4096], i: uint) -> (uint64, uint) {
     let at = i * KEVENT_SIZE
     let filter = ((events[at + 8] as uint16) | ((events[at + 9] as uint16) << 8)) as int16
@@ -576,6 +579,172 @@ func decodeEvent(events: &[uint8; 4096], i: uint) -> (uint64, uint) {
         0
     }
     (token, bits)
+}
+
+/// After a task starts waiting on a descriptor. Windows' poller watches
+/// only descriptors with waiters, so one blocked in `WSAPoll` is woken to
+/// watch this one too; kqueue and epoll already watch every descriptor.
+@cfg(not(target_os = "windows"))
+func waiterAdded(r: &Reactor) {}
+
+@cfg(target_os = "windows")
+func waiterAdded(r: &Reactor) {
+    wakeSpecificReactor(r)
+}
+
+// ---------------------------------------------------------------------------
+// WSAPoll (Windows)
+// ---------------------------------------------------------------------------
+//
+// WSAPoll is level-triggered, so each wait polls only the registered sockets
+// that have a task waiting (a waker in their slot), for the ways they wait;
+// waking a task empties its slot, so a socket that stays ready isn't
+// reported again until a task waits on it again: kqueue's `EV_CLEAR` and
+// epoll's `EPOLLET`, near enough. A wakeup is a byte sent to a loopback UDP
+// socket in the poll set.
+
+@cfg(target_os = "windows")
+const POLLRDNORM: int16 = 0x100
+@cfg(target_os = "windows")
+const POLLWRNORM: int16 = 0x10
+@cfg(target_os = "windows")
+const POLLERR: int16 = 0x1
+@cfg(target_os = "windows")
+const POLLHUP: int16 = 0x2
+@cfg(target_os = "windows")
+const POLLNVAL: int16 = 0x4
+
+/// `WSAPOLLFD`.
+@cfg(target_os = "windows")
+@repr(C)
+struct PollFd {
+    fd: uint64
+    events: int16
+    revents: int16
+}
+
+@cfg(target_os = "windows")
+struct PlatformBackend {
+    /// The registered sockets and their entries' tokens.
+    sockets: SyncMutex<Vec<(c_int, uint64)>>
+    /// The wakeup socket: UDP, non-blocking, connected to itself.
+    wakeSock: uint64
+}
+
+@cfg(target_os = "windows")
+implement Drop for PlatformBackend {
+    func drop(&mut self) {
+        let _ = unsafe { sys.closesocket(self.wakeSock) }
+    }
+}
+
+@cfg(target_os = "windows")
+implement PlatformBackend {
+    func new() -> Option<PlatformBackend> {
+        sys.wsaInit()
+        // AF_INET, SOCK_DGRAM, IPPROTO_UDP
+        let sock = unsafe { sys.socket(2, 2, 17) }
+        if sock == sys.INVALID_SOCKET {
+            return Option.None
+        }
+        // 127.0.0.1, any port; then connect to wherever that is.
+        var addr: [uint8; 16] = [2, 0, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+        var len: c_int = 16
+        var nonblocking: uint32 = 1
+        let ok = unsafe { sys.bind(sock, addr.asPtr(), 16) } == 0
+            && unsafe { sys.getsockname(sock, addr.asMutPtr(), &mut len as *mut c_int) } == 0
+            && unsafe { sys.connect(sock, addr.asPtr(), 16) } == 0
+            && unsafe { sys.ioctlsocket(sock, sys.FIONBIO, &mut nonblocking as *mut uint32) } == 0
+        if !ok {
+            let _ = unsafe { sys.closesocket(sock) }
+            return Option.None
+        }
+        Option.Some(PlatformBackend { sockets: SyncMutex.new(Vec.new()), wakeSock: sock })
+    }
+
+    func needsWakeOnAdd(&self) -> bool { false }
+
+    func addFd(&self, fd: c_int, token: uint64) -> c_int {
+        self.sockets.lock().push((fd, token))
+        0
+    }
+
+    func addWriteFd(&self, _fd: c_int, _token: uint64) {}
+
+    func removeFd(&self, fd: c_int, token: uint64, _hasWrite: bool) {
+        var list = self.sockets.lock()
+        var i: uint = 0
+        while i < list.len() {
+            if list[i].1 == token {
+                let _ = list.swapRemove(i)
+                return
+            }
+            i += 1
+        }
+    }
+
+    func triggerWake(&self) {
+        let b: [uint8; 1] = [1]
+        let _ = unsafe { sys.send(self.wakeSock, b.asPtr(), 1, 0) }
+    }
+
+    func waitAndDispatch(&self, block: bool, sleeping: &AtomicUint) -> uint {
+        var fds: Vec<PollFd> = Vec.new()
+        var tokens: Vec<uint64> = Vec.new()
+        fds.push(PollFd { fd: self.wakeSock, events: POLLRDNORM, revents: 0 })
+        tokens.push(WAKE_TOKEN)
+        {
+            let list = self.sockets.lock()
+            for (fd, token) in list.iter() {
+                // The entry stays alive until the next wait: a removed
+                // one's reference is dropped only then.
+                let entry = unsafe { &*(*token as uint as *const IoEntry) }
+                var events: int16 = 0
+                if (entry.readWakers.state.load(Ordering.Acquire) & SLOT_NONEMPTY) != 0 {
+                    events = events | POLLRDNORM
+                }
+                if (entry.writeWakers.state.load(Ordering.Acquire) & SLOT_NONEMPTY) != 0 {
+                    events = events | POLLWRNORM
+                }
+                if events != 0 {
+                    fds.push(PollFd { fd: *fd as uint64, events, revents: 0 })
+                    tokens.push(*token)
+                }
+            }
+        }
+        let n = unsafe { sys.WSAPoll(fds.asMutPtr() as *mut uint8, fds.len() as uint32, if block { -1 } else { 0 }) }
+        if block {
+            sleeping.store(0, Ordering.Release)
+        }
+        if n < 0 {
+            let e = Error.lastOsError()
+            panic("the I/O reactor failed: {e}")
+        }
+        var dispatched: uint = 0
+        var i: uint = 0
+        while i < fds.len() {
+            let rev = fds[i].revents
+            if rev != 0 {
+                if tokens[i] == WAKE_TOKEN {
+                    var buf: [uint8; 64] = [0; 64]
+                    while unsafe { sys.recv(self.wakeSock, buf.asMutPtr(), 64, 0) } > 0 {}
+                } else {
+                    var bits: uint = 0
+                    if (rev & (POLLRDNORM | POLLERR | POLLHUP | POLLNVAL)) != 0 {
+                        bits = bits | READABLE
+                    }
+                    if (rev & (POLLWRNORM | POLLERR | POLLHUP | POLLNVAL)) != 0 {
+                        bits = bits | WRITABLE
+                    }
+                    let entry = unsafe { &*(tokens[i] as uint as *const IoEntry) }
+                    entry.setReady(bits)
+                    dispatched += 1
+                }
+            }
+            i += 1
+        }
+        dispatched
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -889,6 +1058,7 @@ implement Readiness {
                     }
                 }
                 e.wait(interest, cx.waker())
+                waiterAdded(self.owner())
                 // An event between the load and storing the waker would
                 // have found no waker: look again.
                 if (e.state.load(Ordering.Acquire) & want) == 0 {

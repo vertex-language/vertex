@@ -7,9 +7,20 @@ import { Option } from "core/option"
 import { Range } from "core/ops"
 import { panicMsg } from "core/panicking"
 import { Vec } from "alloc/vec"
+@cfg(target_os = "windows")
+import "std/sys"
 
+@cfg(not(target_os = "windows"))
 unsafe extern "C" {
     func getentropy(buf: *mut uint8, len: uint) -> c_int
+}
+
+/// Windows: `ProcessPrng` (bcryptprimitives), the system CSPRNG, which
+/// never fails.
+@cfg(target_os = "windows")
+unsafe func getentropy(buf: *mut uint8, len: uint) -> c_int {
+    let _ = unsafe { sys.ProcessPrng(buf, len) }
+    0
 }
 
 /// Fills `buf` with cryptographically secure random bytes from the OS.

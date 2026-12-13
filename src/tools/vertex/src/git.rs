@@ -174,6 +174,10 @@ fn rev_parse(db: &Path, spec: &str) -> Result<String, String> {
 
 fn run_git(args: &[&str], cwd: Option<&Path>) -> Result<(), String> {
     let mut cmd = Command::new("git");
+    // Check sources out byte for byte as committed: Git for Windows turns
+    // LF into CRLF by default, which would change every checksum in `vs.sum`.
+    // (`clone -c` keeps the setting in the new checkout for its `checkout`.)
+    cmd.args(["-c", "core.autocrlf=false"]);
     cmd.args(args);
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     if let Some(dir) = cwd {

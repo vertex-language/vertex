@@ -20,6 +20,8 @@ import { Arc } from "alloc/sync"
 import { Error as IoError, Result as IoResult } from "std/io"
 import { Mutex, Condition } from "std/sync"
 import { sleepBlocking } from "std/time"
+@cfg(target_os = "windows")
+import "std/sys"
 
 @cfg(not(any(target_os = "linux", target_os = "android")))
 const SC_NPROCESSORS_ONLN: c_int = 58
@@ -32,7 +34,7 @@ struct PthreadAttr {
     words: [uint64; 16]
 }
 
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 unsafe extern "C" {
     func pthread_setname_np(name: *const uint8) -> c_int
 }
@@ -50,7 +52,15 @@ const OS_NAME_MAX: uint = 63
 @cfg(any(target_os = "linux", target_os = "android"))
 const OS_NAME_MAX: uint = 15
 
+/// Names the calling thread for debuggers and tools.
+@cfg(target_os = "windows")
+func setOsThreadName(name: &string) {
+    let wide = sys.toWide(name)
+    let _ = unsafe { sys.SetThreadDescription(sys.GetCurrentThread(), wide.asPtr()) }
+}
+
 /// Names the calling thread for debuggers and `ps`.
+@cfg(not(target_os = "windows"))
 func setOsThreadName(name: &string) {
     let bytes = name.asBytes()
     var n = bytes.len()
@@ -71,7 +81,7 @@ func setOsThreadName(name: &string) {
     setOsThreadNameRaw(buf.asPtr())
 }
 
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 func setOsThreadNameRaw(name: *const uint8) {
     let _ = unsafe { pthread_setname_np(name) }
 }
@@ -81,6 +91,7 @@ func setOsThreadNameRaw(name: *const uint8) {
     let _ = unsafe { pthread_setname_np_linux(pthread_self(), name) }
 }
 
+@cfg(not(target_os = "windows"))
 unsafe extern "C" {
     func pthread_create(
         thread: *mut uint64,
@@ -95,6 +106,76 @@ unsafe extern "C" {
     func pthread_attr_destroy(attr: *mut PthreadAttr) -> c_int
     func sched_yield() -> c_int
     func sysconf(name: c_int) -> int
+}
+
+// Windows: threads are `CreateThread` handles. The start routine is
+// called the same way (one pointer argument), and what it returns becomes
+// the thread's exit code, which nothing reads.
+@cfg(target_os = "windows")
+unsafe extern "C" {
+    @linkName("CreateThread")
+    func createThread(
+        attrs: *const uint8,
+        stackSize: uint,
+        startRoutine: extern "C" func(*mut ()) -> *mut (),
+        arg: *mut (),
+        flags: uint32,
+        threadId: *mut uint32
+    ) -> int
+}
+
+/// `STACK_SIZE_PARAM_IS_A_RESERVATION`: the size is the stack's reserve,
+/// committed as it grows, like a pthread stack.
+@cfg(target_os = "windows")
+const STACK_SIZE_PARAM_IS_A_RESERVATION: uint32 = 0x10000
+
+@cfg(target_os = "windows")
+unsafe func pthread_attr_init(attr: *mut PthreadAttr) -> c_int { 0 }
+@cfg(target_os = "windows")
+unsafe func pthread_attr_destroy(attr: *mut PthreadAttr) -> c_int { 0 }
+@cfg(target_os = "windows")
+unsafe func pthread_attr_setstacksize(attr: *mut PthreadAttr, size: uint) -> c_int {
+    unsafe { (*attr).words[0] = size as uint64 }
+    0
+}
+@cfg(target_os = "windows")
+unsafe func pthread_create(
+    thread: *mut uint64,
+    attr: *const uint8,
+    startRoutine: extern "C" func(*mut ()) -> *mut (),
+    arg: *mut ()
+) -> c_int {
+    let stack = unsafe { (*(attr as *const PthreadAttr)).words[0] } as uint
+    var tid: uint32 = 0
+    let h = unsafe { createThread(null<uint8>(), stack, startRoutine, arg, STACK_SIZE_PARAM_IS_A_RESERVATION, &mut tid as *mut uint32) }
+    if h == 0 {
+        return sys.lastError()
+    }
+    unsafe { *thread = h as uint64 }
+    0
+}
+@cfg(target_os = "windows")
+unsafe func pthread_join(thread: uint64, retval: *mut *mut ()) -> c_int {
+    if unsafe { sys.WaitForSingleObject(thread as sys.Handle, sys.INFINITE) } != sys.WAIT_OBJECT_0 {
+        return sys.lastError()
+    }
+    let _ = unsafe { sys.CloseHandle(thread as sys.Handle) }
+    0
+}
+@cfg(target_os = "windows")
+unsafe func pthread_detach(thread: uint64) -> c_int {
+    let _ = unsafe { sys.CloseHandle(thread as sys.Handle) }
+    0
+}
+@cfg(target_os = "windows")
+unsafe func sched_yield() -> c_int {
+    let _ = unsafe { sys.SwitchToThread() }
+    0
+}
+@cfg(target_os = "windows")
+unsafe func sysconf(name: c_int) -> int {
+    // ALL_PROCESSOR_GROUPS: every logical processor, past 64 too.
+    unsafe { sys.GetActiveProcessorCount(0xFFFF) as int }
 }
 
 /// Error returned when a thread fails to join.

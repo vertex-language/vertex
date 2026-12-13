@@ -27,6 +27,16 @@ import { ByteBuffer } from "std/bytes"
 import { min } from "core/cmp"
 import { FnOnce } from "core/ops"
 import { Send } from "core/marker"
+@cfg(target_os = "windows")
+import { null, copyNonoverlapping } from "core/ptr"
+@cfg(target_os = "windows")
+import { fromRawParts } from "core/slice"
+@cfg(target_os = "windows")
+import { Box } from "alloc/boxed"
+@cfg(target_os = "windows")
+import { read, write } from "std/io"
+@cfg(target_os = "windows")
+import "std/sys"
 
 @cfg(not(any(target_os = "linux", target_os = "android")))
 const O_RDONLY: c_int = 0
@@ -69,7 +79,15 @@ const S_IFLNK: uint32 = 0xA000
 
 const DT_DIR: uint8 = 4
 const DT_REG: uint8 = 8
+const DT_LNK: uint8 = 10
 
+/// `EINVAL`, or on Windows `ERROR_INVALID_PARAMETER`.
+@cfg(not(target_os = "windows"))
+const INVALID_ARGUMENT: int32 = 22
+@cfg(target_os = "windows")
+const INVALID_ARGUMENT: int32 = 87
+
+@cfg(not(target_os = "windows"))
 unsafe extern "C" {
     func open(path: *const uint8, oflag: c_int, ...) -> c_int
     func close(fd: c_int) -> c_int
@@ -98,7 +116,7 @@ unsafe extern "C" {
     func closedir(dir: *mut uint8) -> c_int
 }
 
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 func decodeStatBuf(buf: &[uint8; 160]) -> Metadata {
     // macOS arm64: offsetof(st_mode) = 4 (u16), offsetof(st_size) = 96 (i64)
     let mode = (buf[4] as uint32) | ((buf[5] as uint32) << 8)
@@ -127,7 +145,7 @@ func decodeStatBuf(buf: &[uint8; 160]) -> Metadata {
     Metadata { size, mode }
 }
 
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 unsafe func decodeDirent(entry: *const uint8) -> (string, uint8) {
     // macOS arm64: offsetof(d_type) = 20, offsetof(d_name) = 21
     let dtype = unsafe { *entry.add(20) }
@@ -280,7 +298,7 @@ implement OpenOptions {
         } else if self.readFlag {
             O_RDONLY
         } else {
-            return CoreResult.Err(Error.fromRawOsError(22)) // EINVAL, as Rust
+            return CoreResult.Err(Error.fromRawOsError(INVALID_ARGUMENT)) // as Rust
         }
         if self.appendFlag { flags = flags | O_APPEND }
         if self.truncateFlag { flags = flags | O_TRUNC }
@@ -290,11 +308,8 @@ implement OpenOptions {
             flags = flags | O_CREAT
         }
         let cpath = cStringBytes(path)
-        let fd = if (flags & O_CREAT) != 0 {
-            unsafe { open(cpath.asPtr(), flags, 420 as c_int) } // 0o644 = 420
-        } else {
-            unsafe { open(cpath.asPtr(), flags) }
-        }
+        // The mode (0o644) is used only when the file is created.
+        let fd = unsafe { open(cpath.asPtr(), flags, 420 as c_int) }
         if fd < 0 {
             CoreResult.Err(Error.lastOsError())
         } else {
@@ -882,7 +897,10 @@ public func removeDirAllBlocking(path: &string) -> Result<()> {
     var i: uint = 0
     while i < entries.len() {
         let ep = entries[i].path()
-        if entries[i].isDir() {
+        if entries[i].dtype == DT_LNK {
+            // The link itself, not what it points to.
+            removeLinkBlocking(ep.asStr())?
+        } else if entries[i].isDir() {
             removeDirAllBlocking(ep.asStr())?
         } else {
             removeFileBlocking(ep.asStr())?
@@ -890,6 +908,24 @@ public func removeDirAllBlocking(path: &string) -> Result<()> {
         i += 1
     }
     removeDirBlocking(path)
+}
+
+/// Removes the symbolic link `path`. On Windows a link to a directory (or a
+/// junction) is removed as a directory.
+@cfg(not(target_os = "windows"))
+func removeLinkBlocking(path: &string) -> Result<()> {
+    removeFileBlocking(path)
+}
+
+@cfg(target_os = "windows")
+func removeLinkBlocking(path: &string) -> Result<()> {
+    let wide = sys.toWide(path)
+    let attrs = unsafe { sys.GetFileAttributesW(wide.asPtr()) }
+    if attrs != 0xFFFF_FFFF && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 {
+        removeDirBlocking(path)
+    } else {
+        removeFileBlocking(path)
+    }
 }
 
 /// Renames a file or directory to a new name.
@@ -1060,4 +1096,433 @@ public async func readLink(path: &string) -> Result<Path> {
 public async func canonicalize(path: &string) -> Result<Path> {
     let owned = String.from(path)
     spawnBlocking(func() -> Result<Path> { canonicalizeBlocking(owned.asStr()) }).await
+}
+
+// ---------------------------------------------------------------------------
+// Windows: the POSIX calls above, on Win32 handles
+// ---------------------------------------------------------------------------
+//
+// A file descriptor here is the file's `HANDLE` (whose value fits in 32
+// bits), as the standard streams' are in `std/io`; `read` and `write` are
+// `std/io`'s. Paths are UTF-8 converted to UTF-16. `stat` fills its buffer
+// with the mode at 0 and the size at 8, which `decodeStatBuf` reads back,
+// and a directory entry is its type byte, then its name, NUL-terminated.
+
+@cfg(target_os = "windows")
+const GENERIC_READ: uint32 = 0x8000_0000
+@cfg(target_os = "windows")
+const GENERIC_WRITE: uint32 = 0x4000_0000
+/// `FILE_GENERIC_WRITE` without `FILE_WRITE_DATA`: writes go to the end.
+@cfg(target_os = "windows")
+const APPEND_ACCESS: uint32 = 0x0012_0114
+/// `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`, as Rust opens files.
+@cfg(target_os = "windows")
+const SHARE_ALL: uint32 = 7
+@cfg(target_os = "windows")
+const CREATE_NEW: uint32 = 1
+@cfg(target_os = "windows")
+const CREATE_ALWAYS: uint32 = 2
+@cfg(target_os = "windows")
+const OPEN_EXISTING: uint32 = 3
+@cfg(target_os = "windows")
+const OPEN_ALWAYS: uint32 = 4
+@cfg(target_os = "windows")
+const TRUNCATE_EXISTING: uint32 = 5
+@cfg(target_os = "windows")
+const FILE_ATTRIBUTE_READONLY: uint32 = 0x1
+@cfg(target_os = "windows")
+const FILE_ATTRIBUTE_DIRECTORY: uint32 = 0x10
+@cfg(target_os = "windows")
+const FILE_ATTRIBUTE_NORMAL: uint32 = 0x80
+@cfg(target_os = "windows")
+const FILE_ATTRIBUTE_REPARSE_POINT: uint32 = 0x400
+/// Lets a directory be opened, to read its metadata.
+@cfg(target_os = "windows")
+const FILE_FLAG_BACKUP_SEMANTICS: uint32 = 0x0200_0000
+/// Opens a link itself, not what it points to.
+@cfg(target_os = "windows")
+const FILE_FLAG_OPEN_REPARSE_POINT: uint32 = 0x0020_0000
+@cfg(target_os = "windows")
+const IO_REPARSE_TAG_MOUNT_POINT: uint32 = 0xA000_0003
+@cfg(target_os = "windows")
+const IO_REPARSE_TAG_SYMLINK: uint32 = 0xA000_000C
+@cfg(target_os = "windows")
+const FSCTL_GET_REPARSE_POINT: uint32 = 0x0009_00A8
+
+@cfg(target_os = "windows")
+unsafe extern "C" {
+    func free(ptr: *mut uint8)
+    func malloc(size: uint) -> *mut uint8
+}
+
+/// `path`, NUL-terminated UTF-8, as NUL-terminated UTF-16.
+@cfg(target_os = "windows")
+unsafe func widePath(path: *const uint8) -> Vec<uint16> {
+    sys.toWide(unsafe { cStrToString(path) }.asStr())
+}
+
+/// A handle as a descriptor, or -1 for `INVALID_HANDLE_VALUE`.
+@cfg(target_os = "windows")
+func handleFd(h: sys.Handle) -> c_int {
+    if h == sys.INVALID_HANDLE_VALUE { -1 } else { h as c_int }
+}
+
+@cfg(target_os = "windows")
+unsafe func open(path: *const uint8, oflag: c_int, mode: c_int) -> c_int {
+    let acc = oflag & 3
+    let readable = acc == O_RDONLY || acc == O_RDWR
+    let writable = acc == O_WRONLY || acc == O_RDWR
+    var access: uint32 = if readable { GENERIC_READ } else { 0 }
+    if (oflag & O_APPEND) != 0 {
+        access = access | APPEND_ACCESS
+    } else if writable {
+        access = access | GENERIC_WRITE
+    }
+    let creat = (oflag & O_CREAT) != 0
+    let trunc = (oflag & O_TRUNC) != 0
+    let disposition = if creat && (oflag & O_EXCL) != 0 {
+        CREATE_NEW
+    } else if creat && trunc {
+        CREATE_ALWAYS
+    } else if creat {
+        OPEN_ALWAYS
+    } else if trunc {
+        TRUNCATE_EXISTING
+    } else {
+        OPEN_EXISTING
+    }
+    let wide = unsafe { widePath(path) }
+    let h = unsafe {
+        sys.CreateFileW(wide.asPtr(), access, SHARE_ALL, null<uint8>(), disposition, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS, 0)
+    }
+    handleFd(h)
+}
+
+@cfg(target_os = "windows")
+unsafe func close(fd: c_int) -> c_int {
+    if unsafe { sys.CloseHandle(fd as sys.Handle) } != 0 { 0 } else { -1 }
+}
+
+@cfg(target_os = "windows")
+unsafe func fsync(fd: c_int) -> c_int {
+    if unsafe { sys.FlushFileBuffers(fd as sys.Handle) } != 0 { 0 } else { -1 }
+}
+
+@cfg(target_os = "windows")
+unsafe func lseek(fd: c_int, offset: int64, whence: c_int) -> int64 {
+    // FILE_BEGIN, FILE_CURRENT and FILE_END are SEEK_SET, SEEK_CUR and SEEK_END.
+    var pos: int64 = 0
+    if unsafe { sys.SetFilePointerEx(fd as sys.Handle, offset, &mut pos as *mut int64, whence as uint32) } == 0 {
+        return -1
+    }
+    pos
+}
+
+@cfg(target_os = "windows")
+unsafe func ftruncate(fd: c_int, len: int64) -> c_int {
+    // FileEndOfFileInfo
+    if unsafe { sys.SetFileInformationByHandle(fd as sys.Handle, 6, &len as *const int64 as *const uint8, 8) } != 0 { 0 } else { -1 }
+}
+
+@cfg(target_os = "windows")
+unsafe func access(path: *const uint8, mode: c_int) -> c_int {
+    let wide = unsafe { widePath(path) }
+    if unsafe { sys.GetFileAttributesW(wide.asPtr()) } == 0xFFFF_FFFF { -1 } else { 0 }
+}
+
+@cfg(target_os = "windows")
+unsafe func mkdir(path: *const uint8, mode: uint32) -> c_int {
+    let wide = unsafe { widePath(path) }
+    if unsafe { sys.CreateDirectoryW(wide.asPtr(), null<uint8>()) } != 0 { 0 } else { -1 }
+}
+
+@cfg(target_os = "windows")
+unsafe func unlink(path: *const uint8) -> c_int {
+    let wide = unsafe { widePath(path) }
+    if unsafe { sys.DeleteFileW(wide.asPtr()) } != 0 { 0 } else { -1 }
+}
+
+@cfg(target_os = "windows")
+unsafe func rmdir(path: *const uint8) -> c_int {
+    let wide = unsafe { widePath(path) }
+    if unsafe { sys.RemoveDirectoryW(wide.asPtr()) } != 0 { 0 } else { -1 }
+}
+
+/// Replaces `newPath` if it exists, as POSIX `rename` does.
+@cfg(target_os = "windows")
+unsafe func renamePath(oldPath: *const uint8, newPath: *const uint8) -> c_int {
+    let from = unsafe { widePath(oldPath) }
+    let to = unsafe { widePath(newPath) }
+    // MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED
+    if unsafe { sys.MoveFileExW(from.asPtr(), to.asPtr(), 3) } != 0 { 0 } else { -1 }
+}
+
+/// Opens `path` for its metadata only, following links or not.
+@cfg(target_os = "windows")
+unsafe func openMeta(path: *const uint8, follow: bool) -> sys.Handle {
+    let wide = unsafe { widePath(path) }
+    let flags = if follow { FILE_FLAG_BACKUP_SEMANTICS } else { FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT }
+    unsafe { sys.CreateFileW(wide.asPtr(), 0, SHARE_ALL, null<uint8>(), OPEN_EXISTING, flags, 0) }
+}
+
+/// Fills `buf` from the open file `h`: the mode at 0, the size at 8.
+@cfg(target_os = "windows")
+unsafe func statHandle(h: sys.Handle, buf: *mut uint8, follow: bool) -> c_int {
+    // BY_HANDLE_FILE_INFORMATION: attributes at 0, size high/low at 32/36.
+    var info: [uint8; 52] = [0; 52]
+    if unsafe { sys.GetFileInformationByHandle(h, info.asMutPtr()) } == 0 {
+        return -1
+    }
+    let attrs = uint32.fromLeBytes([info[0], info[1], info[2], info[3]])
+    let high = uint32.fromLeBytes([info[32], info[33], info[34], info[35]]) as uint64
+    let low = uint32.fromLeBytes([info[36], info[37], info[38], info[39]]) as uint64
+    let kind = if !follow && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        S_IFLNK
+    } else if (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 {
+        S_IFDIR
+    } else {
+        S_IFREG
+    }
+    let perm: uint32 = if (attrs & FILE_ATTRIBUTE_READONLY) != 0 { 0o444 } else { 0o666 }
+    let mode = (kind | perm).toLeBytes()
+    let size = ((high << 32) | low).toLeBytes()
+    var i: uint = 0
+    while i < 4 {
+        unsafe { *buf.add(i) = mode[i] }
+        i += 1
+    }
+    i = 0
+    while i < 8 {
+        unsafe { *buf.add(8 + i) = size[i] }
+        i += 1
+    }
+    0
+}
+
+@cfg(target_os = "windows")
+unsafe func statPath(path: *const uint8, buf: *mut uint8, follow: bool) -> c_int {
+    let h = unsafe { openMeta(path, follow) }
+    if h == sys.INVALID_HANDLE_VALUE {
+        return -1
+    }
+    let rc = unsafe { statHandle(h, buf, follow) }
+    let _ = unsafe { sys.CloseHandle(h) }
+    rc
+}
+
+@cfg(target_os = "windows")
+unsafe func stat(path: *const uint8, buf: *mut uint8) -> c_int {
+    unsafe { statPath(path, buf, true) }
+}
+
+@cfg(target_os = "windows")
+unsafe func lstat(path: *const uint8, buf: *mut uint8) -> c_int {
+    unsafe { statPath(path, buf, false) }
+}
+
+@cfg(target_os = "windows")
+unsafe func fstat(fd: c_int, buf: *mut uint8) -> c_int {
+    unsafe { statHandle(fd as sys.Handle, buf, true) }
+}
+
+@cfg(target_os = "windows")
+func decodeStatBuf(buf: &[uint8; 160]) -> Metadata {
+    let mode = uint32.fromLeBytes([buf[0], buf[1], buf[2], buf[3]])
+    let size = uint64.fromLeBytes([buf[8], buf[9], buf[10], buf[11], buf[12], buf[13], buf[14], buf[15]])
+    Metadata { size, mode }
+}
+
+/// A link to a directory if `target` (from where the link is) is one.
+/// Creating links needs Developer Mode or the right to create them.
+@cfg(target_os = "windows")
+unsafe func cSymlink(target: *const uint8, linkpath: *const uint8) -> c_int {
+    let t = unsafe { cStrToString(target) }
+    let l = unsafe { cStrToString(linkpath) }
+    let wideTarget = sys.toWide(t.asStr())
+    let wideLink = sys.toWide(l.asStr())
+    // The target as seen from the link's directory.
+    let resolved = if Path.from(t.asStr()).isAbsolute() {
+        Path.from(t.asStr())
+    } else {
+        match Path.from(l.asStr()).parent() {
+            Option.Some(dir) => Path.from(dir).join(t.asStr())
+            Option.None => Path.from(t.asStr())
+        }
+    }
+    let wideResolved = sys.toWide(resolved.asStr())
+    let attrs = unsafe { sys.GetFileAttributesW(wideResolved.asPtr()) }
+    // SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE, and _DIRECTORY
+    var flags: uint32 = 2
+    if attrs != 0xFFFF_FFFF && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 {
+        flags = flags | 1
+    }
+    if unsafe { sys.CreateSymbolicLinkW(wideLink.asPtr(), wideTarget.asPtr(), flags) } != 0 { 0 } else { -1 }
+}
+
+/// The target of the symbolic link or junction `path`, as UTF-8, into
+/// `buf`: its length (`bufsiz` if it didn't fit), or -1.
+@cfg(target_os = "windows")
+unsafe func cReadlink(path: *const uint8, buf: *mut uint8, bufsiz: uint) -> int {
+    let h = unsafe { openMeta(path, false) }
+    if h == sys.INVALID_HANDLE_VALUE {
+        return -1
+    }
+    // MAXIMUM_REPARSE_DATA_BUFFER_SIZE
+    var data: Vec<uint8> = vec[0 as uint8; 16384]
+    var got: uint32 = 0
+    let ok = unsafe {
+        sys.DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, null<uint8>(), 0, data.asMutPtr(), 16384, &mut got as *mut uint32, null<uint8>())
+    }
+    let _ = unsafe { sys.CloseHandle(h) }
+    if ok == 0 {
+        return -1
+    }
+    let u16At = func(at: uint) -> uint { (data[at] as uint) | ((data[at + 1] as uint) << 8) }
+    let tag = uint32.fromLeBytes([data[0], data[1], data[2], data[3]])
+    // After the 8-byte header: substitute name offset and length, print
+    // name offset and length, then (for a symlink) 4 bytes of flags.
+    let names = if tag == IO_REPARSE_TAG_SYMLINK {
+        20
+    } else if tag == IO_REPARSE_TAG_MOUNT_POINT {
+        16
+    } else {
+        unsafe { sys.SetLastError(4390) } // ERROR_NOT_A_REPARSE_POINT
+        return -1
+    }
+    var off = u16At(12)
+    var len = u16At(14)
+    var strip = false
+    if len == 0 {
+        // No print name: the substitute name, without its `\??\` prefix.
+        off = u16At(8)
+        len = u16At(10)
+        strip = true
+    }
+    var units: Vec<uint16> = Vec.new()
+    var i: uint = 0
+    while i < len / 2 {
+        units.push(u16At(names + off + i * 2) as uint16)
+        i += 1
+    }
+    var text = sys.fromWide(units.asSlice())
+    if strip && text.startsWith("\\??\\") {
+        text = String.from(&text[4..])
+    }
+    let bytes = text.asBytes()
+    let n = if bytes.len() < bufsiz { bytes.len() } else { bufsiz }
+    unsafe { copyNonoverlapping(bytes.asPtr(), buf, n) }
+    n as int
+}
+
+/// The final path of `path`, links resolved, as malloc'd UTF-8, or null.
+/// Windows writes it as `\\?\C:\…`; the `\\?\` is left off unless the
+/// path needs it (`\\?\UNC\…` becomes `\\server\share\…`).
+@cfg(target_os = "windows")
+unsafe func realpath(path: *const uint8, resolved: *mut uint8) -> *mut uint8 {
+    let h = unsafe { openMeta(path, true) }
+    if h == sys.INVALID_HANDLE_VALUE {
+        return nullMut<uint8>()
+    }
+    let got = sys.fillWide(func(b: *mut uint16, size: uint32) -> uint32 {
+        unsafe { sys.GetFinalPathNameByHandleW(h, b, size, 0) }
+    })
+    let _ = unsafe { sys.CloseHandle(h) }
+    var text = match got {
+        Option.Some(v) => sys.fromWide(v.asSlice())
+        Option.None => return nullMut<uint8>()
+    }
+    if text.startsWith("\\\\?\\UNC\\") {
+        var unc = String.from("\\\\")
+        unc.pushStr(&text[8..])
+        text = unc
+    } else if text.startsWith("\\\\?\\") && text.len() < 4 + 248 {
+        text = String.from(&text[4..])
+    }
+    let bytes = text.asBytes()
+    let out = unsafe { malloc(bytes.len() + 1) }
+    if out.isNull() {
+        return out
+    }
+    unsafe {
+        copyNonoverlapping(bytes.asPtr(), out, bytes.len())
+        *out.add(bytes.len()) = 0
+    }
+    out
+}
+
+/// A directory listing in progress: the find handle, the entry
+/// `FindFirstFileW` returned and `readdir` hasn't, and the last entry given
+/// out (its type byte and NUL-terminated name).
+@cfg(target_os = "windows")
+struct DirState {
+    handle: sys.Handle
+    pending: bool
+    data: [uint8; 592]
+    entry: Vec<uint8>
+}
+
+@cfg(target_os = "windows")
+unsafe func opendir(path: *const uint8) -> *mut uint8 {
+    var pattern = unsafe { cStrToString(path) }
+    if !pattern.isEmpty() && !pattern.endsWith("\\") && !pattern.endsWith("/") {
+        pattern.push('\\')
+    }
+    pattern.push('*')
+    let wide = sys.toWide(pattern.asStr())
+    var state = Box.new(DirState { handle: 0, pending: true, data: [0; 592], entry: Vec.new() })
+    state.handle = unsafe { sys.FindFirstFileW(wide.asPtr(), state.data.asMutPtr()) }
+    if state.handle == sys.INVALID_HANDLE_VALUE {
+        return nullMut<uint8>()
+    }
+    Box.intoRaw(state) as *mut uint8
+}
+
+@cfg(target_os = "windows")
+unsafe func readdir(dir: *mut uint8) -> *const uint8 {
+    let state = unsafe { &mut *(dir as *mut DirState) }
+    if !state.pending {
+        if unsafe { sys.FindNextFileW(state.handle, state.data.asMutPtr()) } == 0 {
+            return null<uint8>()
+        }
+    }
+    state.pending = false
+    // WIN32_FIND_DATAW: attributes at 0, reparse tag at 36, name at 44.
+    let d = &state.data
+    let attrs = uint32.fromLeBytes([d[0], d[1], d[2], d[3]])
+    let tag = uint32.fromLeBytes([d[36], d[37], d[38], d[39]])
+    let dtype = if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && (tag == IO_REPARSE_TAG_SYMLINK || tag == IO_REPARSE_TAG_MOUNT_POINT) {
+        DT_LNK
+    } else if (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 {
+        DT_DIR
+    } else {
+        DT_REG
+    }
+    var units: Vec<uint16> = Vec.new()
+    var i: uint = 0
+    while i < 260 {
+        let u = (d[44 + i * 2] as uint16) | ((d[45 + i * 2] as uint16) << 8)
+        if u == 0 {
+            break
+        }
+        units.push(u)
+        i += 1
+    }
+    let name = sys.fromWide(units.asSlice())
+    state.entry.clear()
+    state.entry.push(dtype)
+    state.entry.extendFromSlice(name.asBytes())
+    state.entry.push(0)
+    state.entry.asPtr()
+}
+
+@cfg(target_os = "windows")
+unsafe func closedir(dir: *mut uint8) -> c_int {
+    let state = unsafe { Box.fromRaw(dir as *mut DirState) }
+    let _ = unsafe { sys.FindClose(state.handle) }
+    0
+}
+
+@cfg(target_os = "windows")
+unsafe func decodeDirent(entry: *const uint8) -> (string, uint8) {
+    (unsafe { cStrToString(entry.add(1)) }, unsafe { *entry })
 }

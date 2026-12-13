@@ -167,6 +167,7 @@ static var TL_INIT: int64 = 100
 @threadLocal
 static var TL_ZERO: int64 = 0
 
+@cfg(not(target_os = "windows"))
 unsafe extern "C" {
     func pthread_create(
         tid: *mut *mut uint8,
@@ -175,6 +176,44 @@ unsafe extern "C" {
         arg: *mut uint8
     ) -> int32;
     func pthread_join(tid: *mut uint8, retval: *mut *mut uint8) -> int32;
+}
+
+@cfg(target_os = "windows")
+unsafe extern "C" {
+    func CreateThread(
+        attrs: *const uint8,
+        stack: uint,
+        start: extern "C" func(*mut uint8) -> *mut uint8,
+        arg: *mut uint8,
+        flags: uint32,
+        id: *mut uint32
+    ) -> *mut uint8;
+    func WaitForSingleObject(h: *mut uint8, ms: uint32) -> uint32;
+    func GetExitCodeThread(h: *mut uint8, code: *mut uint32) -> int32;
+}
+
+// The two pthread calls on Windows threads; the exit code carries the
+// worker's (small) result.
+@cfg(target_os = "windows")
+unsafe func pthread_create(
+    tid: *mut *mut uint8,
+    _attr: *const uint8,
+    start: extern "C" func(*mut uint8) -> *mut uint8,
+    arg: *mut uint8
+) -> int32 {
+    unsafe { *tid = CreateThread(0 as *const uint8, 0, start, arg, 0, 0 as *mut uint32) }
+    0
+}
+
+@cfg(target_os = "windows")
+unsafe func pthread_join(tid: *mut uint8, retval: *mut *mut uint8) -> int32 {
+    var code: uint32 = 0
+    unsafe {
+        WaitForSingleObject(tid, 0xFFFF_FFFF)
+        GetExitCodeThread(tid, &mut code as *mut uint32)
+        *retval = code as uint as *mut uint8
+    }
+    0
 }
 
 extern "C" func worker(_arg: *mut uint8) -> *mut uint8 {

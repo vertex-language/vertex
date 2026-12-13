@@ -9,6 +9,10 @@ import { Result as CoreResult } from "core/result"
 import { AtomicInt32, Ordering } from "core/sync/atomic"
 import { Error, ErrorKind, Result } from "std/io"
 import { Readiness, Interest } from "std/task"
+@cfg(target_os = "windows")
+import { AtomicBool } from "core/sync/atomic"
+@cfg(target_os = "windows")
+import "std/sys"
 
 const SIGHUP: c_int = 1
 const SIGINT: c_int = 2
@@ -36,8 +40,10 @@ const O_NONBLOCK: c_int = 0x0004
 @cfg(any(target_os = "linux", target_os = "android"))
 const O_NONBLOCK: c_int = 0x0800
 
+@cfg(not(target_os = "windows"))
 const POLLIN: int16 = 1
 
+@cfg(not(target_os = "windows"))
 @repr(C)
 struct PollFd {
     fd: c_int
@@ -45,6 +51,7 @@ struct PollFd {
     revents: int16
 }
 
+@cfg(not(target_os = "windows"))
 unsafe extern "C" {
     @linkName("signal")
     func cSignal(sig: c_int, handler: unsafe extern "C" func(c_int)) -> uint
@@ -148,6 +155,7 @@ func slotsFor(sig: Signal) -> (&static AtomicInt32, &static AtomicInt32) {
 }
 
 /// Async-signal-safe handler: writes a single byte into the signal's self-pipe.
+@cfg(not(target_os = "windows"))
 unsafe extern "C" func signalHandler(sig: c_int) {
     if let Option.Some(slot) = writeSlotForNumber(sig) {
         let wfd = slot.load(Ordering.Relaxed)
@@ -158,6 +166,7 @@ unsafe extern "C" func signalHandler(sig: c_int) {
     }
 }
 
+@cfg(not(target_os = "windows"))
 func configurePipeFd(fd: c_int) {
     let fdFlags = unsafe { cFcntl(fd, F_GETFD, 0) }
     if fdFlags >= 0 {
@@ -175,26 +184,16 @@ func ensureInstalled(sig: Signal) -> Result<c_int> {
     if existing >= 0 {
         return CoreResult.Ok(existing as c_int)
     }
-    var fds: [c_int; 2] = [-1, -1]
-    if unsafe { cPipe(fds.asMutPtr()) } < 0 {
-        return CoreResult.Err(Error.lastOsError())
-    }
-    configurePipeFd(fds[0])
-    configurePipeFd(fds[1])
+    let fds = makeChannel()?
     match writeSlot.compareExchange(-1, fds[1] as int32, Ordering.AcqRel, Ordering.Acquire) {
         CoreResult.Ok(_) => {
             readSlot.store(fds[0] as int32, Ordering.Release)
-            let prev = unsafe { cSignal(signalNumber(sig), signalHandler) }
-            // SIG_ERR is (void*)-1.
-            if prev == uint.MAX {
-                return CoreResult.Err(Error.lastOsError())
-            }
+            installHandler(sig)?
             CoreResult.Ok(fds[0])
         }
         CoreResult.Err(_) => {
             // Another thread won the race; close our extra pipe and wait for readSlot.
-            let _ = unsafe { cClose(fds[0]) }
-            let _ = unsafe { cClose(fds[1]) }
+            closeChannel(fds)
             loop {
                 let r = readSlot.load(Ordering.Acquire)
                 if r >= 0 {
@@ -235,8 +234,7 @@ public func onBlocking(sig: Signal) -> Result<()> {
         if err.kind() != ErrorKind.WouldBlock && err.kind() != ErrorKind.Interrupted {
             return CoreResult.Err(err)
         }
-        var pfd = PollFd { fd: rfd, events: POLLIN, revents: 0 }
-        let prc = unsafe { cPoll(&mut pfd as *mut PollFd, 1, -1) }
+        let prc = waitReadable(rfd)
         if prc < 0 {
             let pe = Error.lastOsError()
             if pe.kind() != ErrorKind.Interrupted {
@@ -254,4 +252,126 @@ public async func ctrlC() -> Result<()> {
 /// Blocks the current thread until `SIGINT` (Ctrl-C) is delivered.
 public func ctrlCBlocking() -> Result<()> {
     onBlocking(Signal.Interrupt)
+}
+
+// ---------------------------------------------------------------------------
+// Each signal's channel: a self-pipe, or on Windows a loopback UDP socket
+// connected to itself (one descriptor for both ends), which the reactor can
+// watch.
+// ---------------------------------------------------------------------------
+
+@cfg(not(target_os = "windows"))
+func makeChannel() -> Result<[c_int; 2]> {
+    var fds: [c_int; 2] = [-1, -1]
+    if unsafe { cPipe(fds.asMutPtr()) } < 0 {
+        return CoreResult.Err(Error.lastOsError())
+    }
+    configurePipeFd(fds[0])
+    configurePipeFd(fds[1])
+    CoreResult.Ok(fds)
+}
+
+@cfg(not(target_os = "windows"))
+func closeChannel(fds: [c_int; 2]) {
+    let _ = unsafe { cClose(fds[0]) }
+    let _ = unsafe { cClose(fds[1]) }
+}
+
+@cfg(not(target_os = "windows"))
+func installHandler(sig: Signal) -> Result<()> {
+    let prev = unsafe { cSignal(signalNumber(sig), signalHandler) }
+    // SIG_ERR is (void*)-1.
+    if prev == uint.MAX {
+        return CoreResult.Err(Error.lastOsError())
+    }
+    CoreResult.Ok(())
+}
+
+@cfg(not(target_os = "windows"))
+func waitReadable(fd: c_int) -> c_int {
+    var pfd = PollFd { fd, events: POLLIN, revents: 0 }
+    unsafe { cPoll(&mut pfd as *mut PollFd, 1, -1) }
+}
+
+// Windows has console control events, not signals: Ctrl+C is `Interrupt`,
+// Ctrl+Break `Quit`, and closing the console (or logging off, or shutting
+// down) `Hangup`. `Terminate`, `User1` and `User2` are unsupported.
+
+@cfg(target_os = "windows")
+const SIGBREAK: c_int = 21
+@cfg(target_os = "windows")
+static HANDLER_SET: AtomicBool = AtomicBool.new(false)
+
+@cfg(target_os = "windows")
+func makeChannel() -> Result<[c_int; 2]> {
+    sys.wsaInit()
+    // AF_INET, SOCK_DGRAM, IPPROTO_UDP
+    let sock = unsafe { sys.socket(2, 2, 17) }
+    if sock == sys.INVALID_SOCKET {
+        return CoreResult.Err(Error.lastOsError())
+    }
+    var addr: [uint8; 16] = [2, 0, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+    var len: c_int = 16
+    var on: uint32 = 1
+    let ok = unsafe { sys.bind(sock, addr.asPtr(), 16) } == 0
+        && unsafe { sys.getsockname(sock, addr.asMutPtr(), &mut len as *mut c_int) } == 0
+        && unsafe { sys.connect(sock, addr.asPtr(), 16) } == 0
+        && unsafe { sys.ioctlsocket(sock, sys.FIONBIO, &mut on as *mut uint32) } == 0
+    if !ok {
+        let e = Error.lastOsError()
+        let _ = unsafe { sys.closesocket(sock) }
+        return CoreResult.Err(e)
+    }
+    CoreResult.Ok([sock as c_int, sock as c_int])
+}
+
+@cfg(target_os = "windows")
+func closeChannel(fds: [c_int; 2]) {
+    let _ = unsafe { sys.closesocket(fds[0] as uint64) }
+}
+
+@cfg(target_os = "windows")
+func installHandler(sig: Signal) -> Result<()> {
+    match sig {
+        Signal.Interrupt | Signal.Quit | Signal.Hangup => {}
+        _ => return CoreResult.Err(Error.fromStatic(ErrorKind.Unsupported, "Windows has no such signal"))
+    }
+    if !HANDLER_SET.swap(true, Ordering.AcqRel) {
+        if unsafe { sys.SetConsoleCtrlHandler(consoleHandler, 1) } == 0 {
+            return CoreResult.Err(Error.lastOsError())
+        }
+    }
+    CoreResult.Ok(())
+}
+
+/// Runs on a thread Windows starts for the event: passes it to whoever
+/// waits for it. An event nobody listens for gets Windows' default (the
+/// process exits).
+@cfg(target_os = "windows")
+unsafe extern "C" func consoleHandler(event: uint32) -> c_int {
+    let sig = match event {
+        0 => SIGINT // CTRL_C_EVENT
+        1 => SIGBREAK // CTRL_BREAK_EVENT
+        _ => SIGHUP // CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT
+    }
+    let slot = if sig == SIGINT { &WRITE_INT } else if sig == SIGBREAK { &WRITE_QUIT } else { &WRITE_HUP }
+    let fd = slot.load(Ordering.Acquire)
+    if fd < 0 {
+        return 0
+    }
+    let b: [uint8; 1] = [1]
+    let _ = unsafe { sys.send(fd as uint64, b.asPtr(), 1, 0) }
+    1
+}
+
+@cfg(target_os = "windows")
+unsafe func cRead(fd: c_int, buf: *mut uint8, count: uint) -> int {
+    unsafe { sys.recv(fd as uint64, buf, count as c_int, 0) as int }
+}
+
+@cfg(target_os = "windows")
+func waitReadable(fd: c_int) -> c_int {
+    // WSAPOLLFD: the socket, then POLLRDNORM.
+    var pfd: [uint64; 2] = [fd as uint64, 0x100]
+    unsafe { sys.WSAPoll(pfd.asMutPtr() as *mut uint8, 1, -1) }
 }

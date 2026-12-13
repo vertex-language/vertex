@@ -16,8 +16,12 @@ import { fromUtf8 } from "core/str"
 import { Vec } from "alloc/vec"
 import { String, ToString } from "alloc/string"
 import { Box } from "alloc/boxed"
+@cfg(target_os = "windows")
+import { null } from "core/ptr"
+@cfg(target_os = "windows")
+import "std/sys"
 
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 unsafe extern "C" {
     @linkName("__error")
     func errnoLocation() -> *mut c_int
@@ -35,7 +39,14 @@ unsafe extern "C" {
     func errnoLocation() -> *mut c_int
 }
 
+/// Reads the current thread's OS error: `GetLastError()` on Windows.
+@cfg(target_os = "windows")
+public func lastErrno() -> int32 {
+    sys.lastError()
+}
+
 /// Reads the current thread's OS `errno`.
+@cfg(not(target_os = "windows"))
 public func lastErrno() -> int32 {
     let p = unsafe { errnoLocation() }
     if p.isNull() {
@@ -86,7 +97,7 @@ public unsafe func cStrToString(ptr: *const uint8) -> string {
 
 // The XSI `strerror_r`, which fills `buf` and returns 0. glibc's plain
 // `strerror_r` is the GNU form, so Linux links the XSI one by its real name.
-@cfg(not(target_os = "linux"))
+@cfg(not(any(target_os = "linux", target_os = "windows")))
 unsafe extern "C" {
     @linkName("strerror_r")
     func strerrorR(code: c_int, buf: *mut uint8, len: uint) -> c_int
@@ -98,7 +109,24 @@ unsafe extern "C" {
     func strerrorR(code: c_int, buf: *mut uint8, len: uint) -> c_int
 }
 
+/// The OS's description of the Win32 or Winsock error `code`, such as "The
+/// system cannot find the file specified.", from `FormatMessageW`.
+@cfg(target_os = "windows")
+public func osErrorString(code: int32) -> string {
+    // FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS
+    var buf: [uint16; 2048] = [0; 2048]
+    let n = unsafe { sys.FormatMessageW(0x1000 | 0x200, null<uint8>(), code as uint32, 0, buf.asMutPtr(), 2048, null<uint8>()) }
+    if n == 0 {
+        var out = String.from("Unknown error ")
+        out.pushStr(code.toString().asStr())
+        return out
+    }
+    let text = sys.fromWide(unsafe { fromRawParts(buf.asPtr(), n as uint) })
+    String.from(text.trimEnd())
+}
+
 /// The OS's description of `errno` value `code`, such as "No such file or directory".
+@cfg(not(target_os = "windows"))
 public func osErrorString(code: int32) -> string {
     var buf: [uint8; 128] = [0; 128]
     // An unknown code returns EINVAL but still fills `buf` ("Unknown error:
@@ -298,8 +326,56 @@ implement Display for ErrorKind {
     }
 }
 
+/// The kind a Win32 or Winsock error maps to, as in Rust's `decode_error_kind`.
+@cfg(target_os = "windows")
+func decodeErrorKind(code: int32) -> ErrorKind {
+    match code {
+        5 => ErrorKind.PermissionDenied // ERROR_ACCESS_DENIED
+        80 | 183 => ErrorKind.AlreadyExists // ERROR_FILE_EXISTS, ERROR_ALREADY_EXISTS
+        109 | 232 => ErrorKind.BrokenPipe // ERROR_BROKEN_PIPE, ERROR_NO_DATA
+        2 | 3 => ErrorKind.NotFound // ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
+        123 | 161 | 206 => ErrorKind.InvalidFilename // ERROR_INVALID_NAME, ERROR_BAD_PATHNAME, ERROR_FILENAME_EXCED_RANGE
+        87 => ErrorKind.InvalidInput // ERROR_INVALID_PARAMETER
+        8 | 14 => ErrorKind.OutOfMemory // ERROR_NOT_ENOUGH_MEMORY, ERROR_OUTOFMEMORY
+        121 | 258 | 995 | 1053 | 1121 | 1170 | 1460 | 5910 => ErrorKind.TimedOut
+        120 => ErrorKind.Unsupported // ERROR_CALL_NOT_IMPLEMENTED
+        1232 => ErrorKind.HostUnreachable // ERROR_HOST_UNREACHABLE
+        1231 => ErrorKind.NetworkUnreachable // ERROR_NETWORK_UNREACHABLE
+        267 => ErrorKind.NotADirectory // ERROR_DIRECTORY
+        336 => ErrorKind.IsADirectory // ERROR_DIRECTORY_NOT_SUPPORTED
+        145 => ErrorKind.DirectoryNotEmpty // ERROR_DIR_NOT_EMPTY
+        19 => ErrorKind.ReadOnlyFilesystem // ERROR_WRITE_PROTECT
+        39 | 112 => ErrorKind.StorageFull // ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL
+        132 => ErrorKind.NotSeekable // ERROR_SEEK_ON_DEVICE
+        1295 => ErrorKind.QuotaExceeded // ERROR_DISK_QUOTA_EXCEEDED
+        223 => ErrorKind.FileTooLarge // ERROR_FILE_TOO_LARGE
+        170 => ErrorKind.ResourceBusy // ERROR_BUSY
+        1131 => ErrorKind.Deadlock // ERROR_POSSIBLE_DEADLOCK
+        17 => ErrorKind.CrossesDevices // ERROR_NOT_SAME_DEVICE
+        1142 => ErrorKind.TooManyLinks // ERROR_TOO_MANY_LINKS
+        1921 => ErrorKind.FilesystemLoop // ERROR_CANT_RESOLVE_FILENAME
+        10004 => ErrorKind.Interrupted // WSAEINTR
+        10013 => ErrorKind.PermissionDenied // WSAEACCES
+        10022 => ErrorKind.InvalidInput // WSAEINVAL
+        10035 => ErrorKind.WouldBlock // WSAEWOULDBLOCK
+        10036 => ErrorKind.InProgress // WSAEINPROGRESS
+        10048 => ErrorKind.AddressInUse // WSAEADDRINUSE
+        10049 => ErrorKind.AddressNotAvailable // WSAEADDRNOTAVAIL
+        10050 => ErrorKind.NetworkDown // WSAENETDOWN
+        10051 => ErrorKind.NetworkUnreachable // WSAENETUNREACH
+        10053 => ErrorKind.ConnectionAborted // WSAECONNABORTED
+        10054 => ErrorKind.ConnectionReset // WSAECONNRESET
+        10057 => ErrorKind.NotConnected // WSAENOTCONN
+        10060 => ErrorKind.TimedOut // WSAETIMEDOUT
+        10061 => ErrorKind.ConnectionRefused // WSAECONNREFUSED
+        10065 => ErrorKind.HostUnreachable // WSAEHOSTUNREACH
+        10069 => ErrorKind.QuotaExceeded // WSAEDQUOT
+        _ => ErrorKind.Uncategorized
+    }
+}
+
 /// The kind an `errno` value maps to, as in Rust's `decode_error_kind`.
-@cfg(not(any(target_os = "linux", target_os = "android")))
+@cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
 func decodeErrorKind(code: int32) -> ErrorKind {
     match code {
         7 => ErrorKind.ArgumentListTooLong // E2BIG

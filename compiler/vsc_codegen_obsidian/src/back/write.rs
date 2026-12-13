@@ -57,15 +57,19 @@ pub fn codegen_and_write_module(
         let is_exe_only = crate_types.len() == 1 && crate_types[0] == CrateType::Executable;
         if is_exe_only || sess.opts.cg.lto {
             // Only a module that is the whole program can hide everything but
-            // `main`: with several codegen units, the others call into this one.
+            // `main` (and on Windows the image's entry point, which calls
+            // `main`): with several codegen units, the others call into this one.
             let whole_program = is_exe_only && sess.codegen_units() == 1;
+            let mut roots = Vec::new();
+            if whole_program {
+                roots.push("main".to_string());
+                if sess.target.binary_format == vsc_target::spec::BinaryFormat::Coff {
+                    roots.push(super::link::WINDOWS_ENTRY.to_string());
+                }
+            }
             let lto_cfg = obsidian::opt::LtoConfig {
                 opt_level: obs_opt_level,
-                exported_roots: if whole_program {
-                    vec!["main".to_string()]
-                } else {
-                    Vec::new()
-                },
+                exported_roots: roots,
                 internalize: whole_program,
             };
             obsidian::opt::optimize_lto(&mut module.module_backend.module, &lto_cfg);
