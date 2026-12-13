@@ -11,6 +11,20 @@ and Android. This repository also holds Vertex's core, alloc and standard librar
 > New to Vertex? Start with the language tour in
 > [vertex-language/vertex-language](https://github.com/vertex-language/vertex-language).
 
+### Install
+
+```bash
+curl -fsSL https://vertex-language.github.io/install.sh | sh
+```
+
+That installs `vertex`, `vsc` and the standard library into `~/.vertex` and puts
+`~/.vertex/bin` on your `PATH`. Check it with `vertex --version`. On Linux,
+programs link through the system C compiler, so install `cc` too (Debian or
+Ubuntu: `sudo apt install build-essential`). On Windows, run the command in
+[WSL](https://learn.microsoft.com/windows/wsl/install) for now: `vsc` can't
+link Windows programs yet.
+See [more install options](#install-vertex), or [build from source](#build-from-source).
+
 ### What's inside
 
 1. [**Compiler**](compiler): the `vsc` driver and every stage from parsing to code generation
@@ -24,28 +38,32 @@ and Android. This repository also holds Vertex's core, alloc and standard librar
 
 ### Install Vertex
 
-Vertex is built from source. You need [rustup](https://rustup.rs) and `git`.
-Cargo fetches [`obsidian`](https://github.com/vertex-language/obsidian), the
-native backend, at the commit in `Cargo.lock`. Obsidian writes the object
-files itself. On macOS it links programs too, so Xcode isn't needed. On Linux,
-`vsc` links through the system C compiler, so install `cc` first (on
-Debian or Ubuntu: `sudo apt install build-essential`).
+The installer downloads the
+[latest release](https://github.com/vertex-language/vertex/releases/latest) for
+your platform, checks it against the release's `SHA256SUMS.txt`, installs it and
+builds the standard library's metadata:
 
 ```bash
-git clone https://github.com/vertex-language/vertex
-cd vertex && ./x install
+curl -fsSL https://vertex-language.github.io/install.sh | sh
 ```
 
-On Windows, run `.\x.ps1 install` instead. `rustup` picks the right Rust
-toolchain for you.
+On Windows, use [WSL](https://learn.microsoft.com/windows/wsl/install) for now.
+Once `vsc` links Windows programs, releases will include Windows builds and
+`irm https://vertex-language.github.io/install.ps1 | iex` will install them.
 
-`./x install` builds a release `vsc` and `vertex`, then installs them along
-with the standard library into `~/.vertex`. Add its `bin` folder to your
-`PATH` (the installer prints the line to add to your shell's profile):
+To read the script before running it:
 
 ```bash
-export PATH="$HOME/.vertex/bin:$PATH"
-vertex --version
+curl -fsSL https://vertex-language.github.io/install.sh -o install.sh
+less install.sh && sh install.sh
+```
+
+Set `VERTEX_VERSION=v0.1.0` to install a particular release, `VERTEX_HOME=DIR`
+to install somewhere other than `~/.vertex`, or `VERTEX_NO_MODIFY_PATH=1` to
+leave your shell profile alone:
+
+```bash
+curl -fsSL https://vertex-language.github.io/install.sh | VERTEX_VERSION=v0.1.0 sh
 ```
 
 Everything Vertex installs or caches lives in that one folder:
@@ -57,12 +75,29 @@ Everything Vertex installs or caches lives in that one folder:
 | `~/.vertex/lib/vsc/cache` | Compiled metadata for the standard library, built at install |
 | `~/.vertex/git` | Git modules that `vertex add --git` fetches, shared by every project |
 
-Set `VERTEX_HOME` to move it, or pass `./x install --prefix DIR` to install
-somewhere else. The installed toolchain doesn't need the checkout: you can
-move or delete it afterwards.
+To update, run the installer again: it replaces the binaries and the library
+and keeps `~/.vertex/git`. To uninstall, delete `~/.vertex` and the line the
+installer added to your shell profile.
 
-To update, pull and install again; this replaces the binaries and the
-library and rebuilds the cache. To uninstall, delete `~/.vertex`.
+### Build from source
+
+You need [rustup](https://rustup.rs) and `git`. Cargo fetches
+[`obsidian`](https://github.com/vertex-language/obsidian), the native backend,
+at the commit in `Cargo.lock`. On Linux, `vsc` links through the system C
+compiler, so install `cc` first (on Debian or Ubuntu:
+`sudo apt install build-essential`).
+
+```bash
+git clone https://github.com/vertex-language/vertex
+cd vertex && ./x install
+```
+
+On Windows, run `.\x.ps1 install` instead. `rustup` picks the right Rust
+toolchain for you. `./x install` builds a release `vsc` and `vertex` and
+installs them, with the standard library, into the same `~/.vertex` layout as
+the installer. Set `VERTEX_HOME` or pass `./x install --prefix DIR` to install
+somewhere else. The installed toolchain doesn't need the checkout: you can move
+or delete it afterwards.
 
 > [!NOTE]
 > Why not `cargo install`? It installs only a binary, and `vsc` also needs the
