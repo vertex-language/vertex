@@ -73,7 +73,8 @@ jobs:
         shell: pwsh
         run: .\x.ps1 install --prefix "$env:RUNNER_TEMP\$env:NAME"
 
-      - name: Smoke test
+      - name: Smoke test (Linux, macOS)
+        if: matrix.os != 'windows'
         shell: bash
         run: |
           bin="$RUNNER_TEMP/$NAME/bin"
@@ -84,6 +85,29 @@ jobs:
           out=$("$bin/vertex" run hello.vs)
           echo "$out"
           [ "$out" = "Hello, Vertex!" ]
+
+      # vsc runs `link.exe` from PATH, so load the MSVC environment the way a
+      # Developer PowerShell for Visual Studio does.
+      - name: Smoke test (Windows)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -property installationPath
+          $vsArch = if ("${{ matrix.arch }}" -eq "aarch64") { "arm64" } else { "x64" }
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvarsall.bat`" $vsArch > nul && set" | ForEach-Object {
+            if ($_ -match "^([^=]+)=(.*)$") { Set-Item -Path "env:$($Matches[1])" -Value $Matches[2] }
+          }
+          $bin = Join-Path $env:RUNNER_TEMP "$env:NAME\bin"
+          & "$bin\vertex.exe" --version
+          $smoke = Join-Path $env:RUNNER_TEMP "smoke"
+          New-Item -ItemType Directory -Force $smoke | Out-Null
+          Set-Location $smoke
+          Set-Content -Path hello.vs -Value "package main`n`nfunc main() {`n    println(`"Hello, Vertex!`")`n}`n" -NoNewline
+          $out = & "$bin\vertex.exe" run hello.vs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output $out
+          if ("$out".Trim() -ne "Hello, Vertex!") { Write-Error "unexpected output: $out"; exit 1 }
 
       - name: Package (Linux, macOS)
         if: matrix.os != 'windows'
