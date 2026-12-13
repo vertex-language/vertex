@@ -216,14 +216,18 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
 }
 
 fn float_op(op: BinOp, a: f64, b: f64) -> Option<f64> {
-    Some(match op {
+    let v = match op {
         BinOp::Add => a + b,
         BinOp::Sub => a - b,
         BinOp::Mul => a * b,
         BinOp::Div => a / b,
         BinOp::Rem => a % b,
         _ => return None,
-    })
+    };
+    // A NaN made from numbers (`0.0 / 0.0`, `inf - inf`) is the positive
+    // quiet NaN, as in rustc's const eval, whatever CPU runs the compiler:
+    // x86 makes it negative, so `float64.NAN` would depend on the host.
+    Some(if v.is_nan() && !a.is_nan() && !b.is_nan() { f64::NAN } else { v })
 }
 
 fn cmp_f<'tcx>(op: BinOp, o: Option<Ordering>) -> Option<Value<'tcx>> {
