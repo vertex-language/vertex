@@ -46,7 +46,7 @@ jobs:
     env:
       NAME: vertex-${{ matrix.os }}-${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ env.TAG }}
 
@@ -78,7 +78,8 @@ jobs:
         run: |
           bin="$RUNNER_TEMP/$NAME/bin"
           "$bin/vertex" --version
-          cd "$RUNNER_TEMP"
+          # Its own folder: `vertex run` treats the folders beside the file as packages.
+          mkdir -p "$RUNNER_TEMP/smoke" && cd "$RUNNER_TEMP/smoke"
           printf 'package main\n\nfunc main() {\n    println("Hello, Vertex!")\n}\n' > hello.vs
           out=$("$bin/vertex" run hello.vs)
           echo "$out"
@@ -103,7 +104,7 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Compress-Archive -Path "$env:RUNNER_TEMP\$env:NAME" -DestinationPath "dist\$env:NAME.zip"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: ${{ env.NAME }}
           path: dist/*
@@ -116,7 +117,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: dist
           merge-multiple: true
