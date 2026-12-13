@@ -312,7 +312,21 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             }
             ExprKind::Assign { lhs, rhs } => {
                 let (b, value) = self.as_operand(block, *rhs);
-                let (b, place) = self.as_place(b, *lhs);
+                let (mut b, place) = self.as_place(b, *lhs);
+                // Assigning through a reference or pointer (`self.ready =
+                // Option.None`) replaces a value that's always there, and
+                // drop elaboration, which tracks only locals, can't see it:
+                // drop the old value first, as rustc's MIR building does.
+                let ty = self.thir.exprs[*lhs].ty;
+                if place.projection.iter().any(|p| matches!(p, PlaceElem::Deref)) && self.tcx.needs_drop_raw(ty) {
+                    let next = self.new_block();
+                    self.terminate(
+                        b,
+                        TerminatorKind::Drop { place: place.clone(), target: next, unwind: UnwindAction::Continue },
+                        span,
+                    );
+                    b = next;
+                }
                 self.push_assign(b, place, Rvalue::Use(value), span);
                 self.push_unit(b, dest, span);
                 b

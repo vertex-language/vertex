@@ -24,3 +24,4 @@ vsc_mir_build.workspace = true
 vsc_passes.workspace = true
 vsc_resolve.workspace = true
 vsc_session.workspace = true
+vsc_ty_utils.workspace = true

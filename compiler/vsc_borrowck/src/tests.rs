@@ -35,6 +35,7 @@ fn run_borrowck(src: &str) -> (usize, String) {
     vsc_hir_analysis::provide(&mut providers);
     vsc_hir_typeck::provide(&mut providers);
     vsc_mir_build::provide(&mut providers);
+    vsc_ty_utils::provide(&mut providers);
     crate::provide(&mut providers);
 
     let defs = IndexVec::from_raw(

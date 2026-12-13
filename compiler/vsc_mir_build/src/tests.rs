@@ -45,6 +45,7 @@ fn with_tcx<R>(src: &str, f: impl for<'tcx> FnOnce(TyCtxt<'tcx>, String) -> R) -
     vsc_passes::provide(&mut providers);
     vsc_hir_analysis::provide(&mut providers);
     vsc_hir_typeck::provide(&mut providers);
+    vsc_ty_utils::provide(&mut providers);
     crate::provide(&mut providers);
     let arena = Arena::default();
     let gcx = OnceCell::new();

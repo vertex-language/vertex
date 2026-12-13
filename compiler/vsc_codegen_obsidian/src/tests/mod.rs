@@ -3647,3 +3647,51 @@ func saxpy_div(a: *const float32, b: *const float32, out: *mut float32, scale: f
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Assigning through a reference drops the value it replaces, as assigning to
+/// a local does. (std's child pipes reset `self.ready = Option.None` on close:
+/// without the drop, the reactor kept polling a closed pipe, and with
+/// io_uring that kept it open, so the child never saw end of file.)
+#[test]
+fn assignment_through_a_reference_drops_the_old_value() {
+    let src = r#"
+package main
+
+struct Noisy {
+    id: int32
+}
+
+implement Drop for Noisy {
+    func drop(&mut self) {
+        println("drop {}", self.id)
+    }
+}
+
+struct Holder {
+    ready: Option<Noisy>
+}
+
+implement Holder {
+    func reset(&mut self) {
+        self.ready = Option.None
+        println("reset")
+    }
+}
+
+func replace(slot: &mut Noisy, id: int32) {
+    *slot = Noisy { id }
+    println("replaced")
+}
+
+func main() {
+    var h = Holder { ready: Option.Some(Noisy { id: 1 }) }
+    h.reset()
+    var n = Noisy { id: 2 }
+    replace(&mut n, 3)
+    println("end")
+}
+"#;
+    let (code, stdout, stderr, _) = compile_and_run_binary(src, "assign_through_ref_drops");
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+    assert_eq!(stdout, "drop 1\nreset\ndrop 2\nreplaced\nend\ndrop 3\n");
+}
