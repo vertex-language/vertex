@@ -61,12 +61,12 @@ curl -fsSL https://vertex-language.github.io/install.sh -o install.sh
 less install.sh && sh install.sh
 ```
 
-Set `VERTEX_VERSION=v0.1.0` to install a particular release, `VERTEX_HOME=DIR`
+Set `VERTEX_VERSION=v0.1.1` to install a particular release, `VERTEX_HOME=DIR`
 to install somewhere other than `~/.vertex`, or `VERTEX_NO_MODIFY_PATH=1` to
 leave your shell profile alone:
 
 ```bash
-curl -fsSL https://vertex-language.github.io/install.sh | VERTEX_VERSION=v0.1.0 sh
+curl -fsSL https://vertex-language.github.io/install.sh | VERTEX_VERSION=v0.1.1 sh
 ```
 
 Everything Vertex installs or caches lives in that one folder:
