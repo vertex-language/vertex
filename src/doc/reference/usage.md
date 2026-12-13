@@ -125,6 +125,9 @@ collide with std. A module can also import its own packages by its own name.
 > `vs.mod` is written as Go's `go.mod` is: `module geo`, `version 0.1.0`, then
 > `require NAME git URL [tag|branch|rev|dir VALUE]` or `require NAME path DIR`
 > lines (or a `require ( … )` block), `link` for native libraries, and `//` comments.
+> A `require`, block or `link` for some platforms only takes `@cfg(...)` before it,
+> as in source (`@cfg(target_os = "windows") require windows git …`); it may test
+> only the target (`target_os`, `target_family`, `target_arch`, `unix`, `windows`, …).
 > `vsc` stays available for build systems (`--extern NAME=PATH`, `--test`,
 > `--module-type=lib`) and automatically loads `core`, `alloc` and `std`
 > (`"fs"`, `"io"`, `"bytes"`, `"net"`, `"task"`, `"thread"`, `"sync"`,

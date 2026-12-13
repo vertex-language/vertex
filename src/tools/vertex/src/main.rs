@@ -1,6 +1,7 @@
 //! The `vertex` command: build tool and package manager for Vertex.
 
 mod build;
+mod cfg;
 mod git;
 mod lockfile;
 mod manifest;
@@ -26,7 +27,7 @@ Commands:
                                     Build and run a program of the module (the one
                                     in DIR or the current folder), or one .vs file
     test [FILTER...] [--release]    Build and run tests
-    add NAME (--path DIR | --git URL [--rev R | --tag T | --branch B] [--dir SUBDIR])
+    add NAME (--path DIR | --git URL [--rev R | --tag T | --branch B] [--dir SUBDIR]) [--cfg COND]
                                     Add a dependency to vs.mod
     remove NAME                     Remove a dependency from vs.mod
     update [NAME]                   Update git dependencies in vs.sum
@@ -183,6 +184,7 @@ fn dispatch(args: &[String]) -> Result<ExitCode, String> {
             let mut tag: Option<String> = None;
             let mut branch: Option<String> = None;
             let mut dir: Option<String> = None;
+            let mut cfg: Option<cfg::Cfg> = None;
             let mut it = rest.iter();
             while let Some(a) = it.next() {
                 match a.as_str() {
@@ -192,8 +194,12 @@ fn dispatch(args: &[String]) -> Result<ExitCode, String> {
                     "--tag" => tag = Some(it.next().ok_or("`--tag` requires a tag name")?.clone()),
                     "--branch" => branch = Some(it.next().ok_or("`--branch` requires a branch name")?.clone()),
                     "--dir" => dir = Some(it.next().ok_or("`--dir` requires a subdirectory")?.clone()),
+                    "--cfg" => {
+                        let text = it.next().ok_or("`--cfg` requires a condition, such as 'target_os = \"windows\"'")?;
+                        cfg = Some(cfg::Cfg::parse(text)?);
+                    }
                     "-h" | "--help" => {
-                        println!("Usage: vertex add NAME (--path DIR | --git URL [--rev R | --tag T | --branch B] [--dir SUBDIR])");
+                        println!("Usage: vertex add NAME (--path DIR | --git URL [--rev R | --tag T | --branch B] [--dir SUBDIR]) [--cfg COND]");
                         return Ok(ExitCode::SUCCESS);
                     }
                     s if s.starts_with('-') => return Err(format!("unknown option `{s}` for `vertex add`")),
@@ -229,7 +235,7 @@ fn dispatch(args: &[String]) -> Result<ExitCode, String> {
                     ));
                 }
             };
-            build::cmd_add(&name, spec)?;
+            build::cmd_add(&name, spec, cfg)?;
             Ok(ExitCode::SUCCESS)
         }
         "remove" | "rm" => {

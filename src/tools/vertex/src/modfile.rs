@@ -6,7 +6,7 @@
 //! version 0.1.0
 //! vertex 0.1
 //!
-//! require objc git https://github.com/vertex-language/objc tag v0.1.0
+//! require darwin git https://github.com/vertex-language/darwin tag v0.1.0
 //! require (
 //!     http git https://github.com/vertex-language/http
 //!     "@acme/log" path ../log
@@ -20,12 +20,25 @@
 //! `workspace` also take a block: `(` ending the line, one entry per line,
 //! then `)` on a line of its own.
 //!
+//! A `require` or `link` needed on some targets only takes `@cfg(...)`, as
+//! source does: at the start of its line, on lines of their own above it, or
+//! on a `require (` block (whose entries may add their own, all of which must
+//! hold). It may test the target only (see [`crate::cfg`]):
+//!
+//! ```text
+//! @cfg(target_os = "macos") require darwin git https://github.com/vertex-language/darwin
+//! @cfg(target_os = "windows")
+//! require windows git https://github.com/vertex-language/windows
+//! @cfg(target_os = "macos") link AppKit
+//! ```
+//!
 //! `vertex add` and `vertex remove` change only the `require` lines they
 //! touch ([`patch`]), so comments, blank lines and order survive.
 
 use std::collections::BTreeMap;
 
-use crate::manifest::{DepSpec, Manifest, ModuleInfo, WorkspaceInfo, validate_module_name};
+use crate::cfg::Cfg;
+use crate::manifest::{DepSpec, Link, Manifest, ModuleInfo, WorkspaceInfo, validate_module_name};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Token {
@@ -112,10 +125,87 @@ enum Kind {
 /// them and leave every other line as it was.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Layout {
-    /// Each dependency's line (0-based).
-    deps: BTreeMap<String, usize>,
-    /// The `require (` and `)` lines of each `require` block.
-    blocks: Vec<(usize, usize)>,
+    /// Each dependency's line.
+    deps: BTreeMap<String, DepLine>,
+    /// Each `require` block.
+    blocks: Vec<Block>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DepLine {
+    /// The line (0-based).
+    line: usize,
+    /// `@cfg(...) ` written on the line itself, kept when it is rewritten.
+    prefix: String,
+    /// `@cfg(...)` lines above it that apply to it alone.
+    attr_lines: Vec<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Block {
+    open: usize,
+    close: usize,
+    /// `@cfg(...)` lines above `require (`, and whether there were any.
+    attr_lines: Vec<usize>,
+    gated: bool,
+}
+
+/// Splits the `@cfg(...)` attributes off the start of `line`: their
+/// predicates, the attribute text itself, and the rest of the line.
+fn split_attrs(line: &str) -> Result<(Vec<Cfg>, &str, &str), String> {
+    let body = line.trim_start();
+    let mut cfgs = Vec::new();
+    let mut rest = body;
+    while rest.starts_with('@') {
+        let Some(after) = rest.strip_prefix("@cfg(") else {
+            let name: String = rest.chars().take_while(|c| *c != '(' && !c.is_whitespace()).collect();
+            return Err(format!("unknown attribute `{name}`: `vs.mod` takes only `@cfg(...)`"));
+        };
+        let (mut depth, mut in_str, mut end) = (1, false, None);
+        for (i, c) in after.char_indices() {
+            match c {
+                '"' => in_str = !in_str,
+                '(' if !in_str => depth += 1,
+                ')' if !in_str => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let end = end.ok_or("`@cfg(` is never closed with `)`")?;
+        cfgs.push(Cfg::parse(&after[..end])?);
+        rest = after[end + 1..].trim_start();
+    }
+    Ok((cfgs, &body[..body.len() - rest.len()], rest))
+}
+
+/// Every predicate in `cfgs` at once, or `None` for none.
+fn all_of(mut cfgs: Vec<Cfg>) -> Option<Cfg> {
+    match cfgs.len() {
+        0 => None,
+        1 => cfgs.pop(),
+        _ => Some(Cfg::All(cfgs)),
+    }
+}
+
+fn both(a: &Option<Cfg>, b: Option<Cfg>) -> Option<Cfg> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(Cfg::and(a.clone(), b)),
+        (Some(a), None) => Some(a.clone()),
+        (None, b) => b,
+    }
+}
+
+/// An open block: its kind, `(` line, condition and attribute lines.
+struct Open {
+    kind: Kind,
+    line: usize,
+    cfg: Option<Cfg>,
+    attr_lines: Vec<usize>,
 }
 
 /// Parses a `vs.mod` in this format. Errors name the line.
@@ -126,37 +216,69 @@ pub fn parse(text: &str) -> Result<(Manifest, Layout), String> {
     let mut vertex: Option<String> = None;
     let mut members: Option<Vec<String>> = None;
     let mut dependencies = BTreeMap::new();
-    let mut link_libs = Vec::new();
-    let mut block: Option<(Kind, usize)> = None;
+    let mut cfgs = BTreeMap::new();
+    let mut links = Vec::new();
+    let mut block: Option<Open> = None;
+    // `@cfg` lines waiting for the line they apply to.
+    let mut pending: Vec<Cfg> = Vec::new();
+    let mut pending_lines: Vec<usize> = Vec::new();
 
     for (i, raw) in text.lines().enumerate() {
         let at = |e: String| format!("line {}: {e}", i + 1);
-        let (toks, _) = tokenize(raw).map_err(at)?;
+        let (attrs, prefix, rest) = split_attrs(raw).map_err(at)?;
+        let (toks, _) = tokenize(rest).map_err(at)?;
         if toks.is_empty() {
+            if !attrs.is_empty() {
+                pending.extend(attrs);
+                pending_lines.push(i);
+            }
             continue;
         }
-        let mut entry = |kind: Kind, args: &[Token]| -> Result<(), String> {
+        let mut line_cfgs = std::mem::take(&mut pending);
+        line_cfgs.extend(attrs);
+        let line_cfg = all_of(line_cfgs);
+        let attr_lines = std::mem::take(&mut pending_lines);
+        let not_here = |what: &str| at(format!("`@cfg` can't apply to {what}"));
+
+        let mut entry = |kind: Kind, args: &[Token], cfg: Option<Cfg>, attr_lines: Vec<usize>| -> Result<(), String> {
             match kind {
                 Kind::Require => {
                     let (name, spec) = parse_require(args)?;
                     if dependencies.insert(name.clone(), spec).is_some() {
                         return Err(format!("`{name}` is required twice"));
                     }
-                    layout.deps.insert(name, i);
+                    if let Some(c) = cfg {
+                        cfgs.insert(name.clone(), c);
+                    }
+                    layout.deps.insert(name, DepLine { line: i, prefix: prefix.to_string(), attr_lines });
                 }
-                Kind::Link => link_libs.extend(args.iter().map(|t| t.text.clone())),
-                Kind::Workspace => members.get_or_insert_with(Vec::new).extend(args.iter().map(|t| t.text.clone())),
+                Kind::Link => links.extend(args.iter().map(|t| Link { name: t.text.clone(), cfg: cfg.clone() })),
+                Kind::Workspace => {
+                    if cfg.is_some() {
+                        return Err("`@cfg` can't apply to workspace members".to_string());
+                    }
+                    members.get_or_insert_with(Vec::new).extend(args.iter().map(|t| t.text.clone()))
+                }
             }
             Ok(())
         };
-        if let Some((kind, open)) = block {
+        if let Some(open) = &block {
             if toks.len() == 1 && toks[0].is(")") {
-                if kind == Kind::Require {
-                    layout.blocks.push((open, i));
+                if line_cfg.is_some() {
+                    return Err(not_here("`)`"));
+                }
+                if open.kind == Kind::Require {
+                    layout.blocks.push(Block {
+                        open: open.line,
+                        close: i,
+                        attr_lines: open.attr_lines.clone(),
+                        gated: open.cfg.is_some(),
+                    });
                 }
                 block = None;
             } else {
-                entry(kind, &toks).map_err(at)?;
+                let cfg = both(&open.cfg, line_cfg);
+                entry(open.kind, &toks, cfg, attr_lines).map_err(at)?;
             }
             continue;
         }
@@ -170,7 +292,8 @@ pub fn parse(text: &str) -> Result<(Manifest, Layout), String> {
         };
         if args.len() == 1 && args[0].is("(") {
             match kind {
-                Some(kind) => block = Some((kind, i)),
+                Some(Kind::Workspace) if line_cfg.is_some() => return Err(not_here("a `workspace` block")),
+                Some(kind) => block = Some(Open { kind, line: i, cfg: line_cfg, attr_lines }),
                 None => return Err(at(format!("`{}` doesn't take a `(` block", head.text))),
             }
             continue;
@@ -188,12 +311,15 @@ pub fn parse(text: &str) -> Result<(Manifest, Layout), String> {
             *slot = Some(one(what)?);
             Ok(())
         };
+        if kind.is_none() && line_cfg.is_some() {
+            return Err(not_here(&format!("`{}`: only `require` and `link` can be conditional", head.text)));
+        }
         match (kind, head.text.as_str()) {
             (Some(kind), _) => {
                 if args.is_empty() {
                     return Err(at(format!("`{}` needs a value, or `(` to start a block", head.text)));
                 }
-                entry(kind, args).map_err(at)?;
+                entry(kind, args, line_cfg, attr_lines).map_err(at)?;
             }
             (None, "module") if !head.quoted => set(&mut module, "module").map_err(at)?,
             (None, "version") if !head.quoted => set(&mut version, "version").map_err(at)?,
@@ -205,13 +331,16 @@ pub fn parse(text: &str) -> Result<(Manifest, Layout), String> {
             }
         }
     }
-    if let Some((kind, open)) = block {
-        let name = match kind {
+    if let Some(open) = block {
+        let name = match open.kind {
             Kind::Require => "require",
             Kind::Link => "link",
             Kind::Workspace => "workspace",
         };
-        return Err(format!("line {}: `{name} (` is never closed with `)`", open + 1));
+        return Err(format!("line {}: `{name} (` is never closed with `)`", open.line + 1));
+    }
+    if let Some(&line) = pending_lines.first() {
+        return Err(format!("line {}: `@cfg` must come before a `require` or `link`", line + 1));
     }
 
     let module = match module {
@@ -228,7 +357,7 @@ pub fn parse(text: &str) -> Result<(Manifest, Layout), String> {
         return Err("a `vs.mod` needs a `module NAME` line (or `workspace` for a workspace)".to_string());
     }
     let workspace = members.map(|members| WorkspaceInfo { members });
-    let m = Manifest { module, workspace, dependencies, link_libs, origin: None };
+    let m = Manifest { module, workspace, dependencies, cfgs, links, origin: None };
     Ok((m, layout))
 }
 
@@ -302,6 +431,11 @@ pub fn require_entry(name: &str, spec: &DepSpec) -> String {
     out
 }
 
+/// `@cfg(c) `, the attribute put before an entry, or nothing.
+fn cfg_prefix(cfg: Option<&Cfg>) -> String {
+    cfg.map(|c| format!("@cfg({c}) ")).unwrap_or_default()
+}
+
 /// A whole new `vs.mod` for `m`.
 pub fn render(m: &Manifest) -> String {
     let mut sections: Vec<String> = Vec::new();
@@ -312,76 +446,135 @@ pub fn render(m: &Manifest) -> String {
         }
         sections.push(s);
     }
-    let block = |head: &str, items: Vec<String>| -> String {
+    // Each item is its attribute prefix and its text.
+    let block = |head: &str, items: Vec<(String, String)>| -> String {
         match items.as_slice() {
-            [one] => format!("{head} {one}\n"),
-            _ => format!("{head} (\n{}\n)\n", items.iter().map(|i| format!("    {i}")).collect::<Vec<_>>().join("\n")),
+            [(pre, one)] => format!("{pre}{head} {one}\n"),
+            _ => format!(
+                "{head} (\n{}\n)\n",
+                items.iter().map(|(pre, i)| format!("    {pre}{i}")).collect::<Vec<_>>().join("\n")
+            ),
         }
     };
     if !m.dependencies.is_empty() {
-        sections.push(block("require", m.dependencies.iter().map(|(n, s)| require_entry(n, s)).collect()));
+        sections.push(block(
+            "require",
+            m.dependencies.iter().map(|(n, s)| (cfg_prefix(m.cfgs.get(n)), require_entry(n, s))).collect(),
+        ));
     }
-    if !m.link_libs.is_empty() {
-        sections.push(format!("link {}\n", m.link_libs.iter().map(|l| quote(l)).collect::<Vec<_>>().join(" ")));
+    if !m.links.is_empty() {
+        // Unconditional libraries on one line, then one line per condition.
+        let mut groups: Vec<(Option<&Cfg>, Vec<String>)> = Vec::new();
+        for link in &m.links {
+            match groups.iter_mut().find(|(c, _)| *c == link.cfg.as_ref()) {
+                Some((_, names)) => names.push(quote(&link.name)),
+                None => groups.push((link.cfg.as_ref(), vec![quote(&link.name)])),
+            }
+        }
+        groups.sort_by_key(|(c, _)| c.is_some());
+        let lines: Vec<String> =
+            groups.iter().map(|(c, names)| format!("{}link {}\n", cfg_prefix(*c), names.join(" "))).collect();
+        sections.push(lines.concat());
     }
     if let Some(ws) = &m.workspace
         && !ws.members.is_empty()
     {
-        sections.push(block("workspace", ws.members.iter().map(|d| quote(d)).collect()));
+        sections.push(block("workspace", ws.members.iter().map(|d| (String::new(), quote(d))).collect()));
     }
     sections.join("\n")
 }
 
-/// `text`, parsed into `layout` with dependencies `old`, changed to require
+/// A module's requirements: each dependency, and the `@cfg` of those
+/// required only on some targets.
+#[derive(Clone, Copy)]
+pub struct Requires<'a> {
+    pub deps: &'a BTreeMap<String, DepSpec>,
+    pub cfgs: &'a BTreeMap<String, Cfg>,
+}
+
+/// `text`, parsed into `layout` with requirements `old`, changed to require
 /// `new` instead: changed entries are rewritten in place (keeping their
-/// comment), removed ones deleted, and added ones put after the last
-/// `require` entry. Every other line is kept as it was.
-pub fn patch(text: &str, layout: &Layout, old: &BTreeMap<String, DepSpec>, new: &BTreeMap<String, DepSpec>) -> String {
+/// comment and `@cfg`), removed ones deleted with their `@cfg` lines, and
+/// added ones put after the last `require` entry. An entry whose `@cfg`
+/// changed is removed and added again. Every other line is kept as it was.
+pub fn patch(text: &str, layout: &Layout, old: Requires<'_>, new: Requires<'_>) -> String {
     let originals: Vec<&str> = text.lines().collect();
     let mut lines: Vec<Option<String>> = originals.iter().map(|l| Some(l.to_string())).collect();
-    let in_block = |at: usize| layout.blocks.iter().find(|(open, close)| *open < at && at < *close).copied();
+    let in_block = |at: usize| layout.blocks.iter().find(|b| b.open < at && at < b.close);
 
-    for (name, &at) in &layout.deps {
-        match new.get(name) {
-            None => lines[at] = None,
-            Some(spec) if old.get(name) != Some(spec) => {
-                let raw = originals[at];
+    let mut readded: Vec<&String> = Vec::new();
+    for (name, dl) in &layout.deps {
+        let gone = match new.deps.get(name) {
+            None => true,
+            Some(_) if old.cfgs.get(name) != new.cfgs.get(name) => {
+                readded.push(name);
+                true
+            }
+            Some(spec) if old.deps.get(name) != Some(spec) => {
+                let raw = originals[dl.line];
                 let indent: String = raw.chars().take_while(|c| c.is_whitespace()).collect();
                 let comment = tokenize(raw).ok().and_then(|(_, c)| c).map(|c| format!(" {}", &raw[c..])).unwrap_or_default();
-                let head = if in_block(at).is_some() { "" } else { "require " };
-                lines[at] = Some(format!("{indent}{head}{}{comment}", require_entry(name, spec)));
+                let head = if in_block(dl.line).is_some() { "" } else { "require " };
+                lines[dl.line] = Some(format!("{indent}{}{head}{}{comment}", dl.prefix, require_entry(name, spec)));
+                false
             }
-            Some(_) => {}
+            Some(_) => false,
+        };
+        if gone {
+            lines[dl.line] = None;
+            for &a in &dl.attr_lines {
+                lines[a] = None;
+            }
         }
     }
     // A block whose entries were all removed goes too.
-    for &(open, close) in &layout.blocks {
-        let entries: Vec<usize> = layout.deps.values().copied().filter(|&at| open < at && at < close).collect();
+    for b in &layout.blocks {
+        let entries: Vec<usize> = layout.deps.values().map(|d| d.line).filter(|&at| b.open < at && at < b.close).collect();
         if !entries.is_empty() && entries.iter().all(|&at| lines[at].is_none()) {
-            lines[open] = None;
-            lines[close] = None;
+            lines[b.open] = None;
+            lines[b.close] = None;
+            for &a in &b.attr_lines {
+                lines[a] = None;
+            }
         }
     }
 
-    let added: Vec<String> =
-        new.iter().filter(|(n, _)| !layout.deps.contains_key(*n)).map(|(n, s)| require_entry(n, s)).collect();
+    // Each added entry, with its `@cfg` prefix.
+    let added: Vec<(String, String)> = new
+        .deps
+        .iter()
+        .filter(|(n, _)| !layout.deps.contains_key(*n) || readded.contains(n))
+        .map(|(n, s)| (cfg_prefix(new.cfgs.get(n)), require_entry(n, s)))
+        .collect();
     let mut before: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     let mut at_end: Vec<String> = Vec::new();
     if !added.is_empty() {
-        let live_block = layout.blocks.iter().rev().find(|&&(open, close)| lines[open].is_some() && lines[close].is_some());
-        let last_entry = layout.deps.values().copied().filter(|&at| lines[at].is_some()).max();
+        // Not into a conditional block: its condition would apply to them.
+        let live_block = layout
+            .blocks
+            .iter()
+            .rev()
+            .find(|b| !b.gated && lines[b.open].is_some() && lines[b.close].is_some());
+        // After the last entry left, or after the block holding it.
+        let last_entry = layout
+            .deps
+            .values()
+            .map(|d| d.line)
+            .filter(|&at| lines[at].is_some())
+            .map(|at| in_block(at).map_or(at, |b| b.close))
+            .max();
         match (live_block, last_entry) {
-            (Some(&(open, close)), _) => {
+            (Some(b), _) => {
                 let indent = layout
                     .deps
                     .values()
-                    .find(|&&at| open < at && at < close)
-                    .map(|&at| originals[at].chars().take_while(|c| c.is_whitespace()).collect::<String>())
+                    .find(|d| b.open < d.line && d.line < b.close)
+                    .map(|d| originals[d.line].chars().take_while(|c| c.is_whitespace()).collect::<String>())
                     .unwrap_or_else(|| "    ".to_string());
-                before.entry(close).or_default().extend(added.iter().map(|e| format!("{indent}{e}")));
+                before.entry(b.close).or_default().extend(added.iter().map(|(pre, e)| format!("{indent}{pre}{e}")));
             }
             (None, Some(at)) => {
-                let new_lines: Vec<String> = added.iter().map(|e| format!("require {e}")).collect();
+                let new_lines: Vec<String> = added.iter().map(|(pre, e)| format!("{pre}require {e}")).collect();
                 if at + 1 < lines.len() {
                     before.entry(at + 1).or_default().extend(new_lines);
                 } else {
@@ -393,10 +586,10 @@ pub fn patch(text: &str, layout: &Layout, old: &BTreeMap<String, DepSpec>, new: 
                     at_end.push(String::new());
                 }
                 match added.as_slice() {
-                    [one] => at_end.push(format!("require {one}")),
+                    [(pre, one)] => at_end.push(format!("{pre}require {one}")),
                     _ => {
                         at_end.push("require (".to_string());
-                        at_end.extend(added.iter().map(|e| format!("    {e}")));
+                        at_end.extend(added.iter().map(|(pre, e)| format!("    {pre}{e}")));
                         at_end.push(")".to_string());
                     }
                 }
@@ -426,13 +619,21 @@ pub fn patch(text: &str, layout: &Layout, old: &BTreeMap<String, DepSpec>, new: 
 mod tests {
     use super::*;
 
+    fn req<'a>(deps: &'a BTreeMap<String, DepSpec>, cfgs: &'a BTreeMap<String, Cfg>) -> Requires<'a> {
+        Requires { deps, cfgs }
+    }
+
+    fn cfg(text: &str) -> Cfg {
+        Cfg::parse(text).unwrap()
+    }
+
     fn deps(m: &Manifest) -> Vec<String> {
         m.dependencies.iter().map(|(n, s)| require_entry(n, s)).collect()
     }
 
     #[test]
     fn parses_directives_blocks_and_comments() {
-        let text = "// window\nmodule window // the name\nversion 0.2.0\nvertex 0.1\n\nrequire objc git https://github.com/vertex-language/objc tag v0.1.0\nrequire (\n    http git https://x.dev/http dir sub // pinned\n    \"@acme/log\" path \"../my log\"\n)\n\nlink System Foundation\n";
+        let text = "// window\nmodule window // the name\nversion 0.2.0\nvertex 0.1\n\nrequire darwin git https://github.com/vertex-language/darwin tag v0.1.0\nrequire (\n    http git https://x.dev/http dir sub // pinned\n    \"@acme/log\" path \"../my log\"\n)\n\nlink System Foundation\n";
         let (m, _) = parse(text).unwrap();
         let module = m.module.as_ref().unwrap();
         assert_eq!((module.name.as_str(), module.version.as_str(), module.vertex.as_deref()), ("window", "0.2.0", Some("0.1")));
@@ -440,11 +641,11 @@ mod tests {
             deps(&m),
             [
                 "@acme/log path \"../my log\"".to_string(),
+                "darwin git https://github.com/vertex-language/darwin tag v0.1.0".to_string(),
                 "http git https://x.dev/http dir sub".to_string(),
-                "objc git https://github.com/vertex-language/objc tag v0.1.0".to_string(),
             ]
         );
-        assert_eq!(m.link_libs, ["System", "Foundation"]);
+        assert_eq!(m.links.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["System", "Foundation"]);
     }
 
     #[test]
@@ -465,6 +666,7 @@ mod tests {
 
     #[test]
     fn patch_keeps_comments_and_other_lines() {
+        let none = BTreeMap::new();
         let text = "// My app.\nmodule app\n\n// Pinned for the TLS fix.\nrequire http git https://x.dev/http tag v1 // keep\nrequire log path ../log\n";
         let (m, layout) = parse(text).unwrap();
         let mut new = m.dependencies.clone();
@@ -472,27 +674,35 @@ mod tests {
         new.remove("log");
         new.insert("json".into(), DepSpec::Path { path: "../json".into() });
         assert_eq!(
-            patch(text, &layout, &m.dependencies, &new),
+            patch(text, &layout, req(&m.dependencies, &none), req(&new, &none)),
             "// My app.\nmodule app\n\n// Pinned for the TLS fix.\nrequire http git https://x.dev/http tag v2 // keep\nrequire json path ../json\n"
         );
     }
 
     #[test]
     fn patch_adds_into_a_block_and_drops_an_emptied_one() {
+        let none = BTreeMap::new();
         let text = "module app\n\nrequire (\n\ta path ../a\n)\n";
         let (m, layout) = parse(text).unwrap();
         let mut new = m.dependencies.clone();
         new.insert("b".into(), DepSpec::Path { path: "../b".into() });
-        assert_eq!(patch(text, &layout, &m.dependencies, &new), "module app\n\nrequire (\n\ta path ../a\n\tb path ../b\n)\n");
-        assert_eq!(patch(text, &layout, &m.dependencies, &BTreeMap::new()), "module app\n\n");
+        assert_eq!(
+            patch(text, &layout, req(&m.dependencies, &none), req(&new, &none)),
+            "module app\n\nrequire (\n\ta path ../a\n\tb path ../b\n)\n"
+        );
+        assert_eq!(patch(text, &layout, req(&m.dependencies, &none), req(&BTreeMap::new(), &none)), "module app\n\n");
     }
 
     #[test]
     fn patch_appends_the_first_require() {
+        let none = BTreeMap::new();
         let (m, layout) = parse("module app\nversion 0.1.0\n").unwrap();
         let mut new = BTreeMap::new();
         new.insert("a".to_string(), DepSpec::Path { path: "../a".into() });
-        assert_eq!(patch("module app\nversion 0.1.0\n", &layout, &m.dependencies, &new), "module app\nversion 0.1.0\n\nrequire a path ../a\n");
+        assert_eq!(
+            patch("module app\nversion 0.1.0\n", &layout, req(&m.dependencies, &none), req(&new, &none)),
+            "module app\nversion 0.1.0\n\nrequire a path ../a\n"
+        );
     }
 
     #[test]
@@ -502,5 +712,81 @@ mod tests {
         assert_eq!(quote("my dir"), "\"my dir\"");
         assert_eq!(quote(""), "\"\"");
         assert_eq!(tokenize("a \"b \\\"c\" // d").unwrap().0.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["a", "b \"c"]);
+    }
+
+    const GATED: &str = "module window\n\nrequire core path ../core\n@cfg(target_os = \"macos\") require darwin git https://x.dev/darwin\n\n// Win32.\n@cfg(target_os = \"windows\")\nrequire windows git https://x.dev/windows // bindings\n\n@cfg(unix)\nrequire (\n    posix path ../posix\n    @cfg(target_os = \"linux\") wayland path ../wayland\n)\n\n@cfg(target_os = \"macos\") link AppKit\nlink c\n";
+
+    #[test]
+    fn cfg_gates_requires_and_links() {
+        let (m, _) = parse(GATED).unwrap();
+        assert_eq!(m.dependencies.len(), 5);
+        assert_eq!(m.cfgs.get("core"), None);
+        assert_eq!(m.cfgs["darwin"], cfg("target_os = \"macos\""));
+        assert_eq!(m.cfgs["windows"], cfg("target_os = \"windows\""));
+        assert_eq!(m.cfgs["posix"], cfg("unix"));
+        // A block's condition and the entry's both apply.
+        assert_eq!(m.cfgs["wayland"], cfg("all(unix, target_os = \"linux\")"));
+        assert_eq!(m.links.len(), 2);
+        assert_eq!((m.links[0].name.as_str(), m.links[0].cfg.clone()), ("AppKit", Some(cfg("target_os = \"macos\""))));
+        assert_eq!((m.links[1].name.as_str(), m.links[1].cfg.clone()), ("c", None));
+    }
+
+    #[test]
+    fn cfg_errors() {
+        assert!(parse("module a\n@cfg(unix) module b\n").unwrap_err().contains("only `require` and `link`"));
+        assert!(parse("module a\n@cfg(unix)\n").unwrap_err().contains("must come before"));
+        assert!(parse("module a\n@cfg(debug_assertions) require b path ../b\n").unwrap_err().contains("target only"));
+        assert!(parse("module a\n@test require b path ../b\n").unwrap_err().contains("only `@cfg"));
+        assert!(parse("module a\n@cfg(unix require b path ../b\n").unwrap_err().contains("never closed"));
+        assert!(parse("workspace (\n  @cfg(unix) a\n)\n").unwrap_err().contains("workspace members"));
+        assert!(parse("module a\nrequire (\n  b path ../b\n@cfg(unix) )\n").unwrap_err().starts_with("line 4"));
+    }
+
+    #[test]
+    fn renders_conditions() {
+        let (m, _) = parse(GATED).unwrap();
+        let text = render(&m);
+        assert!(text.contains("    @cfg(target_os = \"windows\") windows git https://x.dev/windows\n"), "{text}");
+        assert!(text.contains("    @cfg(all(unix, target_os = \"linux\")) wayland path ../wayland\n"), "{text}");
+        assert!(text.contains("link c\n@cfg(target_os = \"macos\") link AppKit\n"), "{text}");
+        let (again, _) = parse(&text).unwrap();
+        assert_eq!((again.dependencies, again.cfgs, again.links.len()), (m.dependencies, m.cfgs, 2));
+    }
+
+    #[test]
+    fn patch_keeps_conditions() {
+        let (m, layout) = parse(GATED).unwrap();
+        let old = req(&m.dependencies, &m.cfgs);
+        // Changing a gated entry keeps its `@cfg` and comment.
+        let mut deps = m.dependencies.clone();
+        deps.insert("windows".into(), DepSpec::Git { url: "https://x.dev/windows".into(), rev: None, tag: Some("v1".into()), branch: None, dir: None });
+        let out = patch(GATED, &layout, old, req(&deps, &m.cfgs));
+        assert!(out.contains("// Win32.\n@cfg(target_os = \"windows\")\nrequire windows git https://x.dev/windows tag v1 // bindings\n"), "{out}");
+        // Removing one takes its `@cfg` line too; a block emptied goes with its own.
+        let mut deps = m.dependencies.clone();
+        deps.remove("windows");
+        deps.remove("posix");
+        deps.remove("wayland");
+        let out = patch(GATED, &layout, old, req(&deps, &m.cfgs));
+        assert!(!out.contains("windows") && !out.contains("@cfg(unix)") && !out.contains("require ("), "{out}");
+        assert!(out.contains("// Win32.\n"), "{out}");
+        // Added entries go after the gated block, not into it.
+        let mut deps = m.dependencies.clone();
+        let mut cfgs = m.cfgs.clone();
+        deps.insert("json".into(), DepSpec::Path { path: "../json".into() });
+        deps.insert("win2".into(), DepSpec::Path { path: "../win2".into() });
+        cfgs.insert("win2".into(), cfg("windows"));
+        let out = patch(GATED, &layout, old, req(&deps, &cfgs));
+        assert!(out.contains("    @cfg(target_os = \"linux\") wayland path ../wayland\n)\nrequire json path ../json\n@cfg(windows) require win2 path ../win2\n"), "{out}");
+        let (again, _) = parse(&out).unwrap();
+        assert_eq!(again.cfgs.get("json"), None);
+        assert_eq!(again.cfgs["win2"], cfg("windows"));
+        // A changed condition: removed and added again.
+        let mut cfgs = m.cfgs.clone();
+        cfgs.insert("darwin".into(), cfg("any(target_os = \"macos\", target_os = \"ios\")"));
+        let out = patch(GATED, &layout, old, req(&m.dependencies, &cfgs));
+        let (again, _) = parse(&out).unwrap();
+        assert_eq!(again.cfgs["darwin"], cfgs["darwin"]);
+        assert_eq!(again.dependencies, m.dependencies);
     }
 }

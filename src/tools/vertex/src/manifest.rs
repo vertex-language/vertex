@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::cfg::Cfg;
 use crate::modfile;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,10 +13,20 @@ pub struct Manifest {
     pub module: Option<ModuleInfo>,
     pub workspace: Option<WorkspaceInfo>,
     pub dependencies: BTreeMap<String, DepSpec>,
-    pub link_libs: Vec<String>,
+    /// The condition of each dependency required only on some targets: its
+    /// own `@cfg`s and its block's, all of which must hold.
+    pub cfgs: BTreeMap<String, Cfg>,
+    pub links: Vec<Link>,
     /// The text this was read from, so `save` changes only the `require`
     /// lines and keeps the rest. `None` for a manifest made in memory.
     pub origin: Option<Origin>,
+}
+
+/// A native library to link, on every target or only where `cfg` holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub name: String,
+    pub cfg: Option<Cfg>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,6 +34,7 @@ pub struct Origin {
     text: String,
     layout: modfile::Layout,
     dependencies: BTreeMap<String, DepSpec>,
+    cfgs: BTreeMap<String, Cfg>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,7 +146,12 @@ impl Manifest {
 
     pub fn parse(text: &str) -> Result<Self, String> {
         let (mut m, layout) = modfile::parse(text)?;
-        m.origin = Some(Origin { text: text.to_string(), layout, dependencies: m.dependencies.clone() });
+        m.origin = Some(Origin {
+            text: text.to_string(),
+            layout,
+            dependencies: m.dependencies.clone(),
+            cfgs: m.cfgs.clone(),
+        });
         Ok(m)
     }
 
@@ -142,7 +159,12 @@ impl Manifest {
     /// changed `require` lines touched, or a new file.
     pub fn render(&self) -> String {
         match &self.origin {
-            Some(o) => modfile::patch(&o.text, &o.layout, &o.dependencies, &self.dependencies),
+            Some(o) => modfile::patch(
+                &o.text,
+                &o.layout,
+                modfile::Requires { deps: &o.dependencies, cfgs: &o.cfgs },
+                modfile::Requires { deps: &self.dependencies, cfgs: &self.cfgs },
+            ),
             None => modfile::render(self),
         }
     }

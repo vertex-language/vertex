@@ -361,6 +361,21 @@ require @acme/log path ../log
 commit and a SHA-256 checksum, one line per module; path dependencies are read
 from disk as they are.
 
+A dependency or native library that only some platforms need takes the same
+`@cfg(...)` as source does, on its line, on a line of its own above it, or on a
+`require (` block:
+
+```
+@cfg(target_os = "macos") require darwin git https://github.com/vertex-language/darwin
+@cfg(target_os = "windows") require windows git https://github.com/vertex-language/windows
+@cfg(target_os = "macos") link AppKit
+```
+
+A build fetches and compiles only the dependencies for its target, and the
+code importing them carries the same `@cfg`. `vs.sum` still locks all of
+them, so it's the same file on every platform: `vertex add NAME … --cfg
+'target_os = "windows"'` writes such a line.
+
 ## Call C code
 
 Declare C functions in an `unsafe extern "C"` block. C's types are already in

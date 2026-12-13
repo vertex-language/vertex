@@ -1,12 +1,19 @@
 //! Recursive dependency resolution (`path` and `git`) with `vs.sum`
 //! locking and SHA-256 verification.
+//!
+//! A dependency required under `@cfg(...)` is taken only where its
+//! condition holds for the target, so a build never fetches another
+//! platform's packages. `vs.sum` stays the same on every platform: a build
+//! keeps the locks of the dependencies it skipped, and `vertex add`,
+//! `remove` and `update` resolve every dependency, whatever its condition.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use crate::cfg::{Cfg, TargetCfg};
 use crate::git::{self, GitRef};
 use crate::lockfile::{self, LockedPackage, Lockfile};
-use crate::manifest::{self, DepSpec, Manifest};
+use crate::manifest::{self, DepSpec, Link, Manifest};
 use crate::sha256;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,37 +43,39 @@ pub struct ResolvedGraph {
     pub all_link_libs: Vec<String>,
 }
 
+/// Resolves `root_manifest`'s dependencies: those for the target being
+/// built, or with `every_target` all of them, whatever their `@cfg`.
 pub fn resolve(
     root_dir: &Path,
     root_manifest: &Manifest,
     lock_path: &Path,
     mode: UpdateMode,
+    every_target: bool,
 ) -> Result<ResolvedGraph, String> {
     let existing_lock = match &mode {
         UpdateMode::All => None,
         UpdateMode::Locked | UpdateMode::One(_) => Lockfile::load(lock_path)?,
     };
 
-    let mut resolved: BTreeMap<String, ResolvedDep> = BTreeMap::new();
-    let mut stack: Vec<String> = Vec::new();
+    let mut walk = Walk {
+        lock: existing_lock.as_ref(),
+        mode: &mode,
+        every_target,
+        resolved: BTreeMap::new(),
+        skipped: BTreeSet::new(),
+        stack: Vec::new(),
+    };
     if let Some(pkg) = &root_manifest.module {
-        stack.push(pkg.name.clone());
+        walk.stack.push(pkg.name.clone());
     }
-
-    resolve_deps(
-        root_dir,
-        &root_manifest.dependencies,
-        existing_lock.as_ref(),
-        &mode,
-        &mut resolved,
-        &mut stack,
-    )?;
+    walk.deps(root_dir, root_manifest)?;
+    let Walk { resolved, skipped, .. } = walk;
 
     let mut all_link_libs = Vec::new();
     let mut seen_libs = BTreeSet::new();
-    for lib in &root_manifest.link_libs {
+    for lib in active_links(&root_manifest.links)? {
         if seen_libs.insert(lib.clone()) {
-            all_link_libs.push(lib.clone());
+            all_link_libs.push(lib);
         }
     }
     let mut deps = Vec::new();
@@ -90,6 +99,18 @@ pub fn resolve(
         deps.push(dep);
     }
 
+    // What this target skipped is still locked for the others. (Which of
+    // those locks are stale can't be told without fetching them: `vertex
+    // update` drops those.)
+    if !skipped.is_empty()
+        && let Some(old) = &existing_lock
+    {
+        for p in &old.packages {
+            if !deps.iter().any(|d: &ResolvedDep| d.name == p.name) {
+                locked_pkgs.push(p.clone());
+            }
+        }
+    }
     let lockfile = Lockfile { packages: locked_pkgs };
     if !lockfile.packages.is_empty() {
         lockfile.save(lock_path)?;
@@ -100,55 +121,85 @@ pub fn resolve(
     Ok(ResolvedGraph { deps, all_link_libs })
 }
 
-fn resolve_deps(
-    base_dir: &Path,
-    deps: &BTreeMap<String, DepSpec>,
-    existing_lock: Option<&Lockfile>,
-    mode: &UpdateMode,
-    resolved: &mut BTreeMap<String, ResolvedDep>,
-    stack: &mut Vec<String>,
-) -> Result<(), String> {
-    for (name, spec) in deps {
-        if stack.contains(name) {
-            let chain = stack.join(" -> ");
-            return Err(format!("dependency cycle detected: {chain} -> {name}"));
-        }
+/// Whether `cfg` holds for the target being built: always, without one.
+fn holds(cfg: Option<&Cfg>) -> Result<bool, String> {
+    match cfg {
+        None => Ok(true),
+        Some(c) => Ok(c.eval(TargetCfg::host()?)),
+    }
+}
 
-        let dep = fetch_one(name, spec, base_dir, existing_lock, mode)?;
-        if let Some(prev) = resolved.get(name) {
-            if prev.source != dep.source {
-                return Err(format!(
-                    "conflicting sources for dependency `{name}`:\n  {}\n  {}\n(phase 1 allows one version of each module per build)",
-                    prev.source, dep.source
-                ));
-            }
-            continue;
-        }
-
-        let sub_manifest_path = dep.dir.join("vs.mod");
-        let sub_manifest = if sub_manifest_path.is_file() {
-            Some(Manifest::load(&sub_manifest_path)?)
-        } else {
-            None
-        };
-
-        let mut dep = dep;
-        if let Some(m) = &sub_manifest {
-            if let Some(pkg) = &m.module {
-                dep.version = pkg.version.clone();
-            }
-            dep.link_libs = m.link_libs.clone();
-        }
-        let dep_dir = dep.dir.clone();
-        resolved.insert(name.clone(), dep);
-
-        if let Some(m) = &sub_manifest {
-            stack.push(name.clone());
-            resolve_deps(&dep_dir, &m.dependencies, existing_lock, mode, resolved, stack)?;
-            stack.pop();
+/// The libraries of `links` to link on this target.
+fn active_links(links: &[Link]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for link in links {
+        if holds(link.cfg.as_ref())? {
+            out.push(link.name.clone());
         }
     }
-    Ok(())
+    Ok(out)
+}
+
+struct Walk<'a> {
+    lock: Option<&'a Lockfile>,
+    mode: &'a UpdateMode,
+    /// Take every dependency, whatever its `@cfg`: to lock them all.
+    every_target: bool,
+    resolved: BTreeMap<String, ResolvedDep>,
+    /// Dependencies left out because their `@cfg` doesn't hold.
+    skipped: BTreeSet<String>,
+    stack: Vec<String>,
+}
+
+impl Walk<'_> {
+    /// Resolves the dependencies `m` (in `base_dir`) requires, and theirs.
+    fn deps(&mut self, base_dir: &Path, m: &Manifest) -> Result<(), String> {
+        for (name, spec) in &m.dependencies {
+            if !self.every_target && !holds(m.cfgs.get(name))? {
+                self.skipped.insert(name.clone());
+                continue;
+            }
+            if self.stack.contains(name) {
+                let chain = self.stack.join(" -> ");
+                return Err(format!("dependency cycle detected: {chain} -> {name}"));
+            }
+
+            let dep = fetch_one(name, spec, base_dir, self.lock, self.mode)?;
+            if let Some(prev) = self.resolved.get(name) {
+                if prev.source != dep.source {
+                    return Err(format!(
+                        "conflicting sources for dependency `{name}`:\n  {}\n  {}\n(phase 1 allows one version of each module per build)",
+                        prev.source, dep.source
+                    ));
+                }
+                continue;
+            }
+
+            let sub_manifest_path = dep.dir.join("vs.mod");
+            let sub_manifest = if sub_manifest_path.is_file() {
+                Some(Manifest::load(&sub_manifest_path)?)
+            } else {
+                None
+            };
+
+            let mut dep = dep;
+            if let Some(sub) = &sub_manifest {
+                if let Some(pkg) = &sub.module {
+                    dep.version = pkg.version.clone();
+                }
+                dep.link_libs = active_links(&sub.links)?;
+            }
+            let dep_dir = dep.dir.clone();
+            self.resolved.insert(name.clone(), dep);
+
+            if let Some(sub) = &sub_manifest {
+                self.stack.push(name.clone());
+                self.deps(&dep_dir, sub)?;
+                self.stack.pop();
+            }
+        }
+        Ok(())
+    }
 }
 
 fn fetch_one(

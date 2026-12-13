@@ -32,6 +32,12 @@ fn vsc_bin() -> PathBuf {
     v.with_file_name(name)
 }
 
+/// A `file:` URL for `path`: `file:///C:/dir` on Windows.
+fn file_url(path: &Path) -> String {
+    let p = path.display().to_string().replace('\\', "/");
+    if p.starts_with('/') { format!("file://{p}") } else { format!("file:///{p}") }
+}
+
 fn run_vertex(cwd: &Path, home: &Path, args: &[&str]) -> Output {
     Command::new(vertex_bin())
         .args(args)
@@ -223,6 +229,72 @@ fn transitive_scoped_path_deps_async_tests_and_remove() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let mod_text = fs::read_to_string(app_dir.join("vs.mod")).unwrap();
     assert!(!mod_text.contains("@acme/web"));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cfg_gated_requires() {
+    let root = temp_dir("cfg");
+    let home = root.join("home");
+    let os = std::env::consts::OS;
+    let lib = |name: &str, body: &str| {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("vs.mod"), format!("module {name}\nversion 0.1.0\n")).unwrap();
+        fs::write(dir.join(format!("{name}.vs")), format!("package {name}\n{body}\n")).unwrap();
+        dir
+    };
+    lib("here", "public func hello() -> &static string { \"here\" }");
+    // Another platform's package: it doesn't compile here, and is never built.
+    lib("elsewhere", "public func hello() -> &static string { notDefinedHere() }");
+
+    let app_dir = root.join("app");
+    fs::create_dir_all(&app_dir).unwrap();
+    fs::write(
+        app_dir.join("vs.mod"),
+        format!(
+            "module app\n\n@cfg(target_os = \"{os}\") require here path ../here\n\n\
+             // For the others.\n@cfg(not(target_os = \"{os}\"))\nrequire elsewhere path ../elsewhere\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app_dir.join("main.vs"),
+        format!(
+            "package main\n\
+             @cfg(target_os = \"{os}\") import {{ hello }} from \"here\"\n\
+             @cfg(not(target_os = \"{os}\")) import {{ hello }} from \"elsewhere\"\n\
+             func main() {{ println(\"{{}}\", hello()) }}\n"
+        ),
+    )
+    .unwrap();
+    let out = run_vertex(&app_dir, &home, &["run"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "here\n");
+
+    // A git dependency for no target here: `vertex add` locks it all the
+    // same, so `vs.sum` is the same on every platform, and builds keep it.
+    let repo = lib("faraway", "public func far() -> int { 1 }");
+    run_git(&repo, &["init", "-q", "-b", "main"]);
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-q", "-m", "init"]);
+    let url = file_url(&repo);
+    let out = run_vertex(&app_dir, &home, &["add", "faraway", "--git", &url, "--cfg", "target_os = \"nowhere\""]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let mod_text = fs::read_to_string(app_dir.join("vs.mod")).unwrap();
+    assert!(mod_text.contains(&format!("@cfg(target_os = \"nowhere\") require faraway git {url}\n")), "{mod_text}");
+    assert!(mod_text.contains("// For the others.\n"), "{mod_text}");
+    let sum = fs::read_to_string(app_dir.join("vs.sum")).unwrap();
+    assert!(sum.contains("faraway 0.1.0 git+"), "{sum}");
+    let out = run_vertex(&app_dir, &home, &["run"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(fs::read_to_string(app_dir.join("vs.sum")).unwrap(), sum);
+
+    let out = run_vertex(&app_dir, &home, &["remove", "faraway"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(!app_dir.join("vs.sum").exists());
+    assert!(!fs::read_to_string(app_dir.join("vs.mod")).unwrap().contains("faraway"));
 
     let _ = fs::remove_dir_all(&root);
 }

@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use crate::cfg::Cfg;
 use crate::manifest::{self, DepSpec, Manifest, ModuleInfo, Program, Targets};
 use crate::resolve::{self, ResolvedDep, ResolvedGraph, UpdateMode};
 
@@ -97,7 +98,8 @@ fn scaffold_project(dir: &Path, name: &str, lib: bool) -> Result<(), String> {
         }),
         workspace: None,
         dependencies: Default::default(),
-        link_libs: Vec::new(),
+        cfgs: Default::default(),
+        links: Vec::new(),
         origin: None,
     };
     m.save(&dir.join("vs.mod"))?;
@@ -203,7 +205,7 @@ fn build_module(
     which: Build<'_>,
 ) -> Result<Vec<(Program, PathBuf)>, String> {
     let module = m.module.as_ref().ok_or("`vs.mod` has no `module` line")?;
-    let graph = resolve::resolve(dir, m, lock_path, UpdateMode::Locked)?;
+    let graph = resolve::resolve(dir, m, lock_path, UpdateMode::Locked, false)?;
     let targets = targets_of(dir, module)?;
     let profile_dir = target_root.join(if release { "release" } else { "debug" });
     fs::create_dir_all(&profile_dir)
@@ -247,6 +249,15 @@ fn build_module(
     for p in programs {
         let out = profile_dir.join(if cfg!(windows) { format!("{}.exe", p.name) } else { p.name.clone() });
         let crate_name = if p.top { module.name.as_str() } else { p.name.as_str() };
+        // A program is a crate named after its folder, so it can't share a
+        // dependency's name (on a target that takes that dependency).
+        if !p.top && graph.deps.iter().any(|d| d.name == p.name) {
+            return Err(format!(
+                "the program in `{}` is named `{}`, as a dependency is: rename its folder",
+                p.dir.display(),
+                p.name
+            ));
+        }
         run_vsc(&VscInvocation {
             input: &p.root,
             crate_name,
@@ -384,7 +395,7 @@ fn test_module(
     release: bool,
 ) -> Result<ExitCode, String> {
     let module = m.module.as_ref().ok_or("`vs.mod` has no `module` line")?;
-    let graph = resolve::resolve(dir, m, lock_path, UpdateMode::Locked)?;
+    let graph = resolve::resolve(dir, m, lock_path, UpdateMode::Locked, false)?;
     let targets = targets_of(dir, module)?;
     let profile_dir = target_root.join(if release { "release" } else { "debug" }).join("deps");
     fs::create_dir_all(&profile_dir)
@@ -447,15 +458,20 @@ fn test_module(
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn cmd_add(name: &str, spec: DepSpec) -> Result<(), String> {
+/// Requires `name` from `spec`, on every target or only where `cfg` holds.
+pub fn cmd_add(name: &str, spec: DepSpec, cfg: Option<Cfg>) -> Result<(), String> {
     manifest::validate_module_name(name)?;
     let cwd = std::env::current_dir().map_err(|e| format!("could not read current directory: {e}"))?;
     let (dir, mut m) = Manifest::find_from(&cwd)?;
     m.dependencies.insert(name.to_string(), spec);
+    match cfg {
+        Some(c) => m.cfgs.insert(name.to_string(), c),
+        None => m.cfgs.remove(name),
+    };
 
     // Validate and resolve before writing vs.mod so broken specs don't corrupt it.
     let (_, lock_path) = target_and_lock_roots(&dir);
-    let _graph = resolve::resolve(&dir, &m, &lock_path, UpdateMode::One(name.to_string()))?;
+    let _graph = resolve::resolve(&dir, &m, &lock_path, UpdateMode::One(name.to_string()), true)?;
     m.save(&dir.join("vs.mod"))?;
     println!("Added `{name}` to `vs.mod`");
     Ok(())
@@ -467,9 +483,10 @@ pub fn cmd_remove(name: &str) -> Result<(), String> {
     if m.dependencies.remove(name).is_none() {
         return Err(format!("dependency `{name}` not found in `vs.mod`"));
     }
+    m.cfgs.remove(name);
     m.save(&dir.join("vs.mod"))?;
     let (_, lock_path) = target_and_lock_roots(&dir);
-    let _ = resolve::resolve(&dir, &m, &lock_path, UpdateMode::Locked)?;
+    let _ = resolve::resolve(&dir, &m, &lock_path, UpdateMode::Locked, true)?;
     println!("Removed `{name}` from `vs.mod`");
     Ok(())
 }
@@ -482,7 +499,7 @@ pub fn cmd_update(name: Option<&str>) -> Result<(), String> {
         Some(n) => UpdateMode::One(n.to_string()),
         None => UpdateMode::All,
     };
-    let graph = resolve::resolve(&dir, &m, &lock_path, mode)?;
+    let graph = resolve::resolve(&dir, &m, &lock_path, mode, true)?;
     println!("Updated {} dependencies in `vs.sum`", graph.deps.len());
     Ok(())
 }
