@@ -265,10 +265,6 @@ Import packages by path. `import "fs"` binds `fs`, and
 | Concurrency | `thread` · `sync` · `channel` · `task` |
 | Networking | `net` |
 
-### Read and write files
-
-<img src="docs/assets/snippets/files.png" alt="Writing notes.txt with fs.writeTextBlocking, reading it back, and printing each numbered line" width="100%">
-
 ## Use the official modules
 
 Modules the Vertex project publishes have bare names, like std's, and are
