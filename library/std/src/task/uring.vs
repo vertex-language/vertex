@@ -38,7 +38,7 @@ const IORING_ENTER_GETEVENTS: uint32 = 1
 @cfg(any(target_os = "linux", target_os = "android"))
 const IORING_OP_POLL_ADD: uint8 = 6
 @cfg(any(target_os = "linux", target_os = "android"))
-const IORING_OP_POLL_REMOVE: uint8 = 7
+const IORING_OP_ASYNC_CANCEL: uint8 = 14
 @cfg(any(target_os = "linux", target_os = "android"))
 const IORING_POLL_ADD_MULTI: uint32 = 1
 @cfg(any(target_os = "linux", target_os = "android"))
@@ -124,6 +124,10 @@ struct UringPoller {
 
     sqLock: SyncMutex<()>
     pendingSubmit: AtomicUint
+    /// Held while re-arming a poll for a descriptor that may be closing, and
+    /// while queueing a removal, so a re-arm always lands in the ring before
+    /// the removal that cancels it (see `submitPollRemove`).
+    armLock: SyncMutex<()>
 }
 
 @cfg(any(target_os = "linux", target_os = "android"))
@@ -227,6 +231,7 @@ implement UringPoller {
             cqes: unsafe { cqRingPtr.add(cqOffCqes) as *const uint8 },
             sqLock: SyncMutex.new(()),
             pendingSubmit: AtomicUint.new(0),
+            armLock: SyncMutex.new(()),
         }
 
         if wakeFd >= 0 {
@@ -278,10 +283,23 @@ implement UringPoller {
         self.pushSqe(IORING_OP_POLL_ADD, fd, 0, IORING_POLL_ADD_MULTI, events, token)
     }
 
-    /// Cancels an armed multishot poll by `token` (`IORING_OP_POLL_REMOVE`).
+    /// Cancels an armed multishot poll by `token`. This is
+    /// `IORING_OP_ASYNC_CANCEL`, not `IORING_OP_POLL_REMOVE`: a poll that's
+    /// completing as the removal arrives (always, for a writable pipe whose
+    /// poll was armed in the same batch) makes `POLL_REMOVE` fail with
+    /// `EALREADY` and stay armed, while a cancel marks it and the kernel
+    /// ends it once that completion is done.
+    ///
+    /// The caller has marked the descriptor closed: under `armLock`, a
+    /// re-arm in `waitAndDispatch` either saw that and stays away, or is
+    /// already in the ring ahead of this removal. Otherwise the kernel could
+    /// take the removal first and arm the new poll after it, and that poll
+    /// would keep the file open after `close`: a pipe's reader would never
+    /// see end of file.
     func submitPollRemove(&self, token: uint64) {
-        let _ = self.pushSqe(IORING_OP_POLL_REMOVE, -1, token, 0, 0, 0)
-        // Flush removal synchronously so no subsequent wait sees this token.
+        let _arm = self.armLock.lock()
+        let _ = self.pushSqe(IORING_OP_ASYNC_CANCEL, -1, token, 0, 0, 0)
+        // Submit now: the caller closes the descriptor next.
         let toSubmit = self.pendingSubmit.swap(0, Ordering.AcqRel) as uint32
         if toSubmit > 0 {
             let _ = unsafe { syscall(SYS_IO_URING_ENTER, self.ringFd as int, toSubmit as int, 0 as int, 0 as int, 0 as int, 0 as int) }
@@ -340,10 +358,14 @@ implement UringPoller {
                     let entry = unsafe { &*(token as uint as *const IoEntry) }
                     entry.setReady(bits)
                     dispatched += 1
-                    // On kernels < 5.13 where POLL_ADD_MULTI is treated as
-                    // one-shot, re-arm automatically if still open.
-                    if (cqeFlags & IORING_CQE_F_MORE) == 0 && entry.closed.load(Ordering.Acquire) == 0 {
-                        let _ = self.submitPollAdd(entry.fd, token, EPOLLIN | EPOLLOUT | EPOLLRDHUP)
+                    // The poll ended (kernels < 5.13 treat POLL_ADD_MULTI as
+                    // one-shot; newer ones end it when the completion queue
+                    // overflows): re-arm it if the descriptor is still open.
+                    if (cqeFlags & IORING_CQE_F_MORE) == 0 {
+                        let _arm = self.armLock.lock()
+                        if entry.closed.load(Ordering.Acquire) == 0 {
+                            let _ = self.submitPollAdd(entry.fd, token, EPOLLIN | EPOLLOUT | EPOLLRDHUP)
+                        }
                     }
                 }
             }
