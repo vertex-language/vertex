@@ -26,8 +26,10 @@ and Android. This repository also holds Vertex's core, alloc and standard librar
 
 Vertex is built from source. You need [rustup](https://rustup.rs) and `git`.
 Cargo fetches [`obsidian`](https://github.com/vertex-language/obsidian), the
-native backend, at the commit in `Cargo.lock`. Obsidian writes objects and
-links programs itself, so no C toolchain, Xcode or Visual Studio is needed.
+native backend, at the commit in `Cargo.lock`. Obsidian writes the object
+files itself. On macOS it links programs too, so Xcode isn't needed. On Linux,
+`vsc` links through the system C compiler, so install `cc` first (on
+Debian or Ubuntu: `sudo apt install build-essential`).
 
 ```bash
 git clone https://github.com/vertex-language/vertex

@@ -1574,14 +1574,17 @@ func main() {
 "#;
     let (code, stdout, stderr, _) = compile_and_run_binary(src, "std_env_process_and_time");
     assert_eq!(code, 0, "stderr:\n{stderr}");
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     assert_eq!(
         stdout,
-        "\
-env: argc_ok=true got=hello_vertex gone=true cwd_abs=true os=macos arch=aarch64
+        format!(
+            "\
+env: argc_ok=true got=hello_vertex gone=true cwd_abs=true os={os} arch={arch}
 proc: pid_ok=true ok=true code=Some(0) out=out=42 err=err=ok
 proc_fail: ok=false code=Some(7)
 time: slept_ok=true wall_ok=true
 "
+        )
     );
 }
 

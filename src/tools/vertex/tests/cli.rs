@@ -465,24 +465,20 @@ fn optimized_build_with_several_codegen_units() {
     let _ = fs::remove_dir_all(&work);
 }
 
-/// `-C link-self-contained` (obsidian-ld, in-process; macOS's default) on
-/// macOS: the `tests/std` programs and `tests/link-macos` (frameworks, a data
-/// import, thread-locals, a page of `.bss`) print what they should, and an
-/// undefined symbol is a link error naming it. `-C link-arg` falls back to
-/// the system linker with a note; `=no` uses it without one.
-#[cfg(target_os = "macos")]
-#[test]
-fn self_contained_link_on_macos() {
+/// Builds each program in the `tests/` folders `dirs` with `vsc` and `args`
+/// (in its own folder under `root`), runs it, and reports each that doesn't
+/// build, fails, or prints other than its `.stdout` file.
+#[cfg(unix)]
+fn program_failures(root: &Path, dirs: &[&str], args: &[&str]) -> Vec<String> {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests");
-    let mut programs: Vec<PathBuf> = ["std", "link-macos"]
+    let mut programs: Vec<PathBuf> = dirs
         .iter()
         .flat_map(|d| fs::read_dir(tests.join(d)).unwrap())
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|x| x == "vs"))
         .collect();
     programs.sort();
-    let root = temp_dir("self_contained");
-    let failures: Vec<String> = std::thread::scope(|s| {
+    std::thread::scope(|s| {
         let handles: Vec<_> = programs
             .iter()
             .map(|program| {
@@ -493,7 +489,8 @@ fn self_contained_link_on_macos() {
                     fs::create_dir_all(&work).unwrap();
                     fs::copy(program, work.join("main.vs")).unwrap();
                     let build = Command::new(vsc_bin())
-                        .args(["-C", "link-self-contained", "main.vs", "-o", "main"])
+                        .args(args)
+                        .args(["main.vs", "-o", "main"])
                         .current_dir(&work)
                         .output()
                         .unwrap();
@@ -516,7 +513,30 @@ fn self_contained_link_on_macos() {
             })
             .collect();
         handles.into_iter().filter_map(|h| h.join().unwrap()).collect()
-    });
+    })
+}
+
+/// The `tests/std` programs print what they should when linked by the
+/// system linker (`cc`), the default outside macOS.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn std_programs_with_the_system_linker() {
+    let root = temp_dir("system_linker");
+    let failures = program_failures(&root, &["std"], &[]);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// `-C link-self-contained` (obsidian-ld, in-process; macOS's default) on
+/// macOS: the `tests/std` programs and `tests/link-macos` (frameworks, a data
+/// import, thread-locals, a page of `.bss`) print what they should, and an
+/// undefined symbol is a link error naming it. `-C link-arg` falls back to
+/// the system linker with a note; `=no` uses it without one.
+#[cfg(target_os = "macos")]
+#[test]
+fn self_contained_link_on_macos() {
+    let root = temp_dir("self_contained");
+    let failures = program_failures(&root, &["std", "link-macos"], &["-C", "link-self-contained"]);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 
     let work = root.join("undefined");
