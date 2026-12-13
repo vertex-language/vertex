@@ -38,10 +38,25 @@ impl<'a> Parser<'a> {
         let mut imports = Vec::new();
         loop {
             while self.eat(TokenKind::Semi) {}
-            if !self.check_keyword(kw::Import) {
-                break;
-            }
-            match self.parse_import_decl() {
+            // Attributes before an import are its own (`@cfg(windows)`); before
+            // anything else they belong to the first item.
+            let checkpoint = (self.pos, self.token, self.prev_token);
+            let attrs = match self.parse_outer_attributes() {
+                Ok(attrs) if self.check_keyword(kw::Import) => attrs,
+                Ok(_) => {
+                    (self.pos, self.token, self.prev_token) = checkpoint;
+                    break;
+                }
+                Err(err) => {
+                    err.cancel();
+                    (self.pos, self.token, self.prev_token) = checkpoint;
+                    break;
+                }
+            };
+            match self.parse_import_decl().map(|mut spec| {
+                spec.attrs = attrs;
+                spec
+            }) {
                 Ok(spec) => {
                     imports.push(spec);
                     if let Err(err) = self.expect_terminator("imports") {
@@ -90,6 +105,7 @@ impl<'a> Parser<'a> {
                 self.dcx().span_err(path.span, "import path is empty");
             }
             return Ok(Import {
+                attrs: Default::default(),
                 rename: None,
                 items: None,
                 path: path.symbol,
@@ -138,6 +154,7 @@ impl<'a> Parser<'a> {
             self.dcx().span_err(path.span, "import path is empty");
         }
         Ok(Import {
+            attrs: Default::default(),
             rename,
             items,
             path: path.symbol,

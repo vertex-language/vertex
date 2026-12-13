@@ -76,6 +76,7 @@ pub fn walk_package<V: MutVisitor>(v: &mut V, package: &mut Package) {
                 walk_attribute(v, a);
             }
         }
+        filter(v, &mut file.imports, |i| Some(&mut i.attrs));
         filter(v, &mut file.items, |i| Some(&mut i.attrs));
         for item in &mut file.items {
             v.visit_item(item);

@@ -89,6 +89,8 @@ pub struct ImportItem {
 /// `import http, { Error as HttpError } from "http"`, or `import web from "@acme/web"`.
 #[derive(Clone, Debug)]
 pub struct Import {
+    /// Attributes on the import: `@cfg` keeps it only where its predicate holds.
+    pub attrs: AttrVec,
     /// The name the package is bound to, if given.
     pub rename: Option<Ident>,
     /// Named items imported from the package (`{ … }`), if given.
