@@ -162,6 +162,8 @@ impl<'tcx> CodegenCx<'tcx> {
             TyKind::Int(vsc_middle::ty::IntTy::I32) | TyKind::Uint(vsc_middle::ty::UintTy::U32) => ir::Type::I32,
             TyKind::Int(vsc_middle::ty::IntTy::I64 | vsc_middle::ty::IntTy::Isize)
             | TyKind::Uint(vsc_middle::ty::UintTy::U64 | vsc_middle::ty::UintTy::Usize) => ir::Type::I64,
+            TyKind::Float(vsc_middle::ty::FloatTy::F16) => ir::Type::F16,
+            TyKind::Float(vsc_middle::ty::FloatTy::Bf16) => ir::Type::Bf16,
             TyKind::Float(vsc_middle::ty::FloatTy::F32) => ir::Type::F32,
             TyKind::Float(vsc_middle::ty::FloatTy::F64) => ir::Type::F64,
             TyKind::RawPtr(_, _) | TyKind::Ref(_, _, _) => ir::Type::Ptr,

@@ -62,6 +62,14 @@ implement Default for uint {
     func default() -> uint { 0 }
 }
 
+implement Default for float16 {
+    func default() -> float16 { 0.0 }
+}
+
+implement Default for bfloat16 {
+    func default() -> bfloat16 { 0.0 }
+}
+
 implement Default for float32 {
     func default() -> float32 { 0.0 }
 }

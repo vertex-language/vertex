@@ -223,6 +223,7 @@ a reference, not a binding.
 | `u8` `u16` `u32` `u64` | `uint8` `uint16` `uint32` `uint64` |
 | `isize`, `usize` | `int`, `uint` |
 | `f32`, `f64` | `float32`, `float64` |
+| `f16` (unstable), no Rust type | `float16`, `bfloat16` |
 | `bool`, `char` | `bool`, `char` |
 | `String` | `string` |
 | `&str` | `&string` |
@@ -258,6 +259,18 @@ func fail() -> never { panic("stop") }
 ```
 
 Casts use `as`, as in Rust: `let n = count as int64`.
+
+`float16` is IEEE 754 half precision (Rust's unstable `f16`). `bfloat16` is
+the top 16 bits of a `float32`: the same range with 8 bits of precision, the
+format ML training uses. Both are ordinary types on every target: GPUs do
+them in hardware, and CPUs widen to `float32`, compute, and round back to
+nearest-even, which gives the same results bit for bit. Literals take a
+suffix, `0.1f16` and `0.1bf16`, or the type from context. They print with
+the fewest digits that read back as the same value, so `0.1f16` shows `0.1`.
+`float16`/`bfloat16` convert losslessly into `float32` and `float64`
+(`From`), and have the bit-level methods and constants (`toBits`, `isNan`,
+`abs`, `copysign`, `MAX`, `EPSILON`, …). For math (`sqrt`, `sin`, …),
+convert to `float32` and back.
 
 ---
 
@@ -2210,7 +2223,17 @@ Notes:
 - `subgroup` has `sum`, `min`, `max`, `inclusiveSum`, `exclusiveSum`,
   `shuffle`, `shuffleXor`, `shuffleUp`, `shuffleDown`, `broadcast`,
   `broadcastFirst`, `ballot`, `any`, `all`, `isFirst` and `barrier`, on
-  `int32`, `uint32` and `float32`. Every active lane must make the same call.
+  `int32`, `uint32`, `float32`, `float16` and `bfloat16`. Every active lane
+  must make the same call.
+- Everything a kernel calls is checked for its GPU before code is made, and
+  an error names the path from the kernel. Metal has no `float64`,
+  recursion, `dyn` methods, `func` values or inline `asm`; no GPU can call C
+  functions or use thread-locals.
+
+  ```
+  error: `half`, reached from kernel `k`, uses `float64`, which Metal (air64) doesn't have
+    = note: the path: `k` → `scaled` → `half`
+  ```
 - A GPU target builds against `core` only, as if the package said `@noStd`:
   no heap, no I/O. `@cfg(gpu = "apple")` and `@cfg(gpu = "nvidia")` choose
   vendor code.

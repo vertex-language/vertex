@@ -78,6 +78,7 @@ pub fn reg_obs_type<'tcx>(cx: &CodegenCx<'tcx>, reg: &Reg) -> ObsType {
             let elem_ty = match hint_vector_elem {
                 Primitive::Int(int, _) => cx.type_ix(int.size().bits()),
                 Primitive::Float(vsc_abi::Float::F16) => cx.type_f16(),
+                Primitive::Float(vsc_abi::Float::BF16) => cx.type_bf16(),
                 Primitive::Float(vsc_abi::Float::F32) => cx.type_f32(),
                 Primitive::Float(vsc_abi::Float::F64) => cx.type_f64(),
                 Primitive::Float(vsc_abi::Float::X87F80) => cx.type_x87_f80(),

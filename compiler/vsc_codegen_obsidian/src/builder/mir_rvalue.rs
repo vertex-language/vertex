@@ -337,24 +337,30 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 let OperandValue::Immediate(v) = src.val else {
                     return OperandValue::ZeroSized;
                 };
-                let src_bits = src.layout.size.bits();
-                let dst_bits = dst_layout.size.bits();
-                let out = if dst_bits < src_bits {
-                    let val = self.with_func(|func| {
-                        let s = materialize_scalar(func, v.as_scalar());
-                        func.float_demote(s)
-                    });
-                    ObsVal::ssa(val, ir::Type::F32)
-                } else if dst_bits > src_bits {
-                    let val = self.with_func(|func| {
-                        let s = materialize_scalar(func, v.as_scalar());
-                        func.float_promote(s)
-                    });
-                    ObsVal::ssa(val, ir::Type::F64)
-                } else {
-                    v
+                let dst_ir = dst_ty.as_ir_type();
+                // Wider formats hold every value of narrower ones; the two
+                // 16-bit formats don't hold each other's, so `float16 ↔
+                // bfloat16` goes through `float32`, which holds both.
+                let rank = |t: ir::Type| match t {
+                    ir::Type::F16 | ir::Type::Bf16 => 0,
+                    ir::Type::F32 => 1,
+                    _ => 2,
                 };
-                OperandValue::Immediate(out)
+                let val = self.with_func(|func| {
+                    let s = materialize_scalar(func, v.as_scalar());
+                    let src_ir = func.value_type(s);
+                    if src_ir == dst_ir {
+                        s
+                    } else if rank(src_ir) == rank(dst_ir) {
+                        let wide = func.float_promote_to(ir::Type::F32, s);
+                        func.float_demote_to(dst_ir, wide)
+                    } else if rank(dst_ir) > rank(src_ir) {
+                        func.float_promote_to(dst_ir, s)
+                    } else {
+                        func.float_demote_to(dst_ir, s)
+                    }
+                });
+                OperandValue::Immediate(ObsVal::ssa(val, dst_ir))
             }
             CastKind::IntToFloat => {
                 let OperandValue::Immediate(v) = src.val else {
@@ -375,10 +381,10 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                         let two64 = func.f64_const(18446744073709551616.0);
                         let scaled = func.f64_mul(hi_f, two64);
                         let sum = func.f64_add(scaled, lo_f);
-                        if ir_dst == ir::Type::F32 {
-                            func.float_demote(sum)
-                        } else {
+                        if ir_dst == ir::Type::F64 {
                             sum
+                        } else {
+                            func.float_demote_to(ir_dst, sum)
                         }
                     });
                     return OperandValue::Immediate(ObsVal::ssa(val, ir_dst));
@@ -401,10 +407,10 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 if dst_ty == ObsType::Pair(ir::Type::I64, ir::Type::I64) {
                     let (lo, hi) = self.with_func(|func| {
                         let raw = materialize_scalar(func, v.as_scalar());
-                        let f64_v = if func.value_type(raw) == ir::Type::F32 {
-                            func.float_promote(raw)
-                        } else {
+                        let f64_v = if func.value_type(raw) == ir::Type::F64 {
                             raw
+                        } else {
+                            func.float_promote_to(ir::Type::F64, raw)
                         };
                         let zero_f = func.f64_const(0.0);
                         let is_neg = func.fcmp(ir::FloatCC::Lt, f64_v, zero_f);
@@ -443,6 +449,12 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 // not at all), so clamp in `f64` first and pick the bounds
                 // by comparison, as `rustc_codegen_ssa::cast_float_to_int`
                 // does for backends without `fptosi.sat`.
+                //
+                // The clamp runs in `f32` unless the source is `f64`: halves
+                // widen to `f32` exactly, and Metal has no `f64` at all. The
+                // bounds are the source format's values nearest the integer
+                // range's ends, rounded toward zero, so no float lies between
+                // a bound and the end it stands for.
                 let ir_dst = dst_ty.as_ir_type();
                 let bits = dst_layout.size.bits().clamp(1, 64) as u32;
                 let (int_min, int_max, f_min, f_max): (i64, i64, f64, f64) = if signed {
@@ -456,16 +468,23 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 };
                 let val = self.with_func(|func| {
                     let raw = materialize_scalar(func, v.as_scalar());
-                    let x = if func.value_type(raw) == ir::Type::F32 { func.float_promote(raw) } else { raw };
-                    let lo_f = func.f64_const(f_min);
-                    let hi_f = func.f64_const(f_max);
-                    let zero_f = func.f64_const(0.0);
+                    let src_ir = func.value_type(raw);
+                    let (w, x, lo_f, hi_f, zero_f) = if src_ir == ir::Type::F64 {
+                        (ir::Type::F64, raw, func.f64_const(f_min), func.f64_const(f_max), func.f64_const(0.0))
+                    } else {
+                        let x = if src_ir == ir::Type::F32 { raw } else { func.float_promote_to(ir::Type::F32, raw) };
+                        let toward_zero = |v: f64| {
+                            let f = v as f32;
+                            if (f as f64).abs() > v.abs() { f32::from_bits(f.to_bits() - 1) } else { f }
+                        };
+                        (ir::Type::F32, x, func.f32_const(toward_zero(f_min)), func.f32_const(toward_zero(f_max)), func.f32_const(0.0))
+                    };
                     let below = func.fcmp(ir::FloatCC::Lt, x, lo_f);
                     let above = func.fcmp(ir::FloatCC::Gt, x, hi_f);
                     let nan = func.fcmp(ir::FloatCC::Uno, x, x);
-                    let c1 = func.select(ir::Type::F64, below, lo_f, x);
-                    let c2 = func.select(ir::Type::F64, above, hi_f, c1);
-                    let c3 = func.select(ir::Type::F64, nan, zero_f, c2);
+                    let c1 = func.select(w, below, lo_f, x);
+                    let c2 = func.select(w, above, hi_f, c1);
+                    let c3 = func.select(w, nan, zero_f, c2);
                     let r = if signed { func.from_float_sat_s(ir_dst, c3) } else { func.from_float_sat_u(ir_dst, c3) };
                     let max_c = func.iconst(ir_dst, int_max);
                     let r = func.select(ir_dst, above, max_c, r);

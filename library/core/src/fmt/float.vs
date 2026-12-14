@@ -1,12 +1,13 @@
-// `Display`, `Debug`, `LowerExp` and `UpperExp` for `float32` and
-// `float64` (Rust's `fmt/float.rs` and `num/flt2dec`).
+// `Display`, `Debug`, `LowerExp` and `UpperExp` for `float64`, `float32`,
+// `float16` and `bfloat16` (Rust's `fmt/float.rs` and `num/flt2dec`).
 //
 // Both of Rust's modes, and exact as Rust's are:
 //
 // - Shortest (no precision): the fewest digits that read back as the same
 //   value, closest to it, found with Ryū (Ulf Adams, PLDI 2018; tables in
 //   `ryu_tables.vs`). Rust uses Grisu with a Dragon4 fallback; the digits
-//   are the same.
+//   are the same. The half formats try 1, 2, 3, ... exact digits until
+//   they read back (at most 5 for `float16`, 4 for `bfloat16`).
 // - Exact (`{:.N}`, `{:.Ne}`): the value's exact decimal expansion, from
 //   big-integer arithmetic, rounded half to even.
 
@@ -368,9 +369,13 @@ func f2d(ieeeMantissa: uint32, ieeeExponent: uint32) -> (uint32, int32) {
     (output, e10 + removed)
 }
 
-/// The shortest digits of `a > 0` that read back as `a` (as a `float32`
-/// when `isF32`).
-func shortest(a: float64, isF32: bool) -> Decimal {
+/// The shortest digits of `a > 0` that read back as `a` in `format`.
+func shortest(a: float64, fmt: Format) -> Decimal {
+    let isF32 = match fmt {
+        Format.F16 | Format.Bf16 => return shortestHalf(a, fmt)
+        Format.F32 => true
+        Format.F64 => false
+    }
     var m: uint64 = 0
     var e: int32 = 0
     if isF32 {
@@ -401,6 +406,78 @@ func shortest(a: float64, isF32: bool) -> Decimal {
         d.len -= 1
     }
     d
+}
+
+/// Which fmt a float is printed as: its shortest digits are the fewest
+/// that read back as the same value in that format.
+enum Format {
+    F64
+    F32
+    F16
+    Bf16
+}
+
+/// The shortest digits of a `float16` or `bfloat16` `a > 0` (held exactly
+/// in `a`): the first count of exact, rounded significant digits that reads
+/// back as `a`. The closest such decimal, as Rust's.
+func shortestHalf(a: float64, fmt: Format) -> Decimal {
+    var p: uint = 0
+    loop {
+        var buf = Buf.new()
+        expDigits(a, p, false, &mut buf)
+        // `buf` is `d[.ddd]e[-]x`: the digits, then the exponent.
+        var d = Decimal { digits: [0; 17], len: 0, point: 0 }
+        var m: uint64 = 0
+        var i: uint = 0
+        while buf.data[i] != 101 {
+            if buf.data[i] != 46 {
+                d.digits[d.len] = buf.data[i]
+                d.len += 1
+                m = m * 10 + ((buf.data[i] - 48) as uint64)
+            }
+            i += 1
+        }
+        i += 1
+        let negExp = buf.data[i] == 45
+        if negExp {
+            i += 1
+        }
+        var exp: int32 = 0
+        while i < buf.len {
+            exp = exp * 10 + ((buf.data[i] - 48) as int32)
+            i += 1
+        }
+        if negExp {
+            exp = -exp
+        }
+        // `m × 10^(exp - p)` in `float64`. Its rounding error (none up to
+        // 10^22, a few ulps past it) is far below a half format's ulp, and a
+        // decimal this short is never that close to a halfway point
+        // without being on it.
+        var scale: float64 = 1.0
+        var k = exp - (p as int32)
+        let down = k < 0
+        if down {
+            k = -k
+        }
+        while k > 0 {
+            scale = scale * 10.0
+            k -= 1
+        }
+        let v = if down { (m as float64) / scale } else { (m as float64) * scale }
+        let back = match fmt {
+            Format.Bf16 => (v as bfloat16) as float64
+            _ => (v as float16) as float64
+        }
+        if back == a {
+            d.point = exp + 1
+            while d.len > 1 && d.digits[d.len - 1] == 48 {
+                d.len -= 1
+            }
+            return d
+        }
+        p += 1
+    }
 }
 
 // ---- Exact digits ----
@@ -730,7 +807,7 @@ enum Style {
     UpperExp
 }
 
-func fmtFloat(x: float64, isF32: bool, style: Style, f: &mut Formatter) -> Result {
+func fmtFloat(x: float64, fmt: Format, style: Style, f: &mut Formatter) -> Result {
     if x != x {
         return f.pad("NaN")
     }
@@ -766,7 +843,7 @@ func fmtFloat(x: float64, isF32: bool, style: Style, f: &mut Formatter) -> Resul
                         buf.push(48)
                         pushExponent(0, upper, &mut buf)
                     } else {
-                        let d = shortest(a, isF32)
+                        let d = shortest(a, fmt)
                         writeExp(&d, upper, &mut buf)
                     }
                 }
@@ -787,7 +864,7 @@ func fmtFloat(x: float64, isF32: bool, style: Style, f: &mut Formatter) -> Resul
                             buf.push(48)
                         }
                     } else {
-                        let d = shortest(a, isF32)
+                        let d = shortest(a, fmt)
                         // `{:?}` switches to exponent form outside 1e-4..1e16.
                         if debug && (d.point > 16 || d.point < -3) {
                             writeExp(&d, false, &mut buf)
@@ -804,48 +881,96 @@ func fmtFloat(x: float64, isF32: bool, style: Style, f: &mut Formatter) -> Resul
 
 implement Display for float64 {
     func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self, false, Style.Display, f)
+        fmtFloat(*self, Format.F64, Style.Display, f)
     }
 }
 
 implement Debug for float64 {
     func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self, false, Style.Debug, f)
+        fmtFloat(*self, Format.F64, Style.Debug, f)
     }
 }
 
 implement LowerExp for float64 {
     func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self, false, Style.LowerExp, f)
+        fmtFloat(*self, Format.F64, Style.LowerExp, f)
     }
 }
 
 implement UpperExp for float64 {
     func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self, false, Style.UpperExp, f)
+        fmtFloat(*self, Format.F64, Style.UpperExp, f)
     }
 }
 
 implement Display for float32 {
     func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self as float64, true, Style.Display, f)
+        fmtFloat(*self as float64, Format.F32, Style.Display, f)
     }
 }
 
 implement Debug for float32 {
     func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self as float64, true, Style.Debug, f)
+        fmtFloat(*self as float64, Format.F32, Style.Debug, f)
     }
 }
 
 implement LowerExp for float32 {
     func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self as float64, true, Style.LowerExp, f)
+        fmtFloat(*self as float64, Format.F32, Style.LowerExp, f)
     }
 }
 
 implement UpperExp for float32 {
     func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self as float64, true, Style.UpperExp, f)
+        fmtFloat(*self as float64, Format.F32, Style.UpperExp, f)
+    }
+}
+
+implement Display for float16 {
+    func fmt(&self, f: &mut Formatter) -> Result {
+        fmtFloat(*self as float64, Format.F16, Style.Display, f)
+    }
+}
+
+implement Debug for float16 {
+    func fmt(&self, f: &mut Formatter) -> Result {
+        fmtFloat(*self as float64, Format.F16, Style.Debug, f)
+    }
+}
+
+implement LowerExp for float16 {
+    func fmt(&self, f: &mut Formatter) -> Result {
+        fmtFloat(*self as float64, Format.F16, Style.LowerExp, f)
+    }
+}
+
+implement UpperExp for float16 {
+    func fmt(&self, f: &mut Formatter) -> Result {
+        fmtFloat(*self as float64, Format.F16, Style.UpperExp, f)
+    }
+}
+
+implement Display for bfloat16 {
+    func fmt(&self, f: &mut Formatter) -> Result {
+        fmtFloat(*self as float64, Format.Bf16, Style.Display, f)
+    }
+}
+
+implement Debug for bfloat16 {
+    func fmt(&self, f: &mut Formatter) -> Result {
+        fmtFloat(*self as float64, Format.Bf16, Style.Debug, f)
+    }
+}
+
+implement LowerExp for bfloat16 {
+    func fmt(&self, f: &mut Formatter) -> Result {
+        fmtFloat(*self as float64, Format.Bf16, Style.LowerExp, f)
+    }
+}
+
+implement UpperExp for bfloat16 {
+    func fmt(&self, f: &mut Formatter) -> Result {
+        fmtFloat(*self as float64, Format.Bf16, Style.UpperExp, f)
     }
 }

@@ -97,6 +97,7 @@ impl<'tcx> TyCtxt<'tcx> {
                 TyKind::Uint(u) => format!("{bits}_{}", PrimTy::Uint(u).name()),
                 TyKind::Float(vsc_hir::def::FloatTy::F32) => format!("{}_float32", f32::from_bits(bits as u32)),
                 TyKind::Float(vsc_hir::def::FloatTy::F64) => format!("{}_float64", f64::from_bits(bits as u64)),
+                TyKind::Float(t) => format!("{}_{}", t.f64_from_bits(bits), PrimTy::Float(t).name()),
                 _ => format!("{bits:#x}: {}", self.ty_to_string(c.ty)),
             },
             ConstValue::ZeroSized => match *c.ty.kind() {

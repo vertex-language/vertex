@@ -523,6 +523,8 @@ fn emit_const_bits(func: &mut ir::Function, ty: ir::Type, bits: u64) -> ir::Valu
     match ty {
         ir::Type::F32 => func.f32_const(f32::from_bits(bits as u32)),
         ir::Type::F64 => func.f64_const(f64::from_bits(bits)),
+        ir::Type::F16 => func.f16_const_bits(bits as u16),
+        ir::Type::Bf16 => func.bf16_const_bits(bits as u16),
         ir::Type::Ptr => {
             if bits == 0 {
                 let z = func.i64_const(0);

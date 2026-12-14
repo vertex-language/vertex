@@ -66,6 +66,14 @@ implement Clone for uint {
     func clone(&self) -> uint { *self }
 }
 
+implement Clone for float16 {
+    func clone(&self) -> float16 { *self }
+}
+
+implement Clone for bfloat16 {
+    func clone(&self) -> bfloat16 { *self }
+}
+
 implement Clone for float32 {
     func clone(&self) -> float32 { *self }
 }

@@ -420,7 +420,7 @@ fn starts_type(t: &vsc_ast::token::Token, next: Option<&vsc_ast::token::Token>) 
             }
             let builtin_ty = [
                 sym::int, sym::int8, sym::int16, sym::int32, sym::int64, sym::int128, sym::uint, sym::uint8, sym::uint16,
-                sym::uint32, sym::uint64, sym::uint128, sym::float32, sym::float64, sym::bool, sym::char, sym::string,
+                sym::uint32, sym::uint64, sym::uint128, sym::float16, sym::bfloat16, sym::float32, sym::float64, sym::bool, sym::char, sym::string,
                 sym::never,
             ];
             s.starts_with(|c: char| c.is_ascii_uppercase())

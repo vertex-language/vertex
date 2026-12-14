@@ -390,6 +390,8 @@ fn is_place(e: &hir::Expr) -> bool {
 fn suffix_ty<'tcx>(tcx: TyCtxt<'tcx>, s: &str, is_float: bool) -> Option<Ty<'tcx>> {
     use vsc_hir::def::FloatTy;
     let kind = match s {
+        "f16" => TyKind::Float(FloatTy::F16),
+        "bf16" => TyKind::Float(FloatTy::Bf16),
         "f32" => TyKind::Float(FloatTy::F32),
         "f64" => TyKind::Float(FloatTy::F64),
         _ if is_float => return None,

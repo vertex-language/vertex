@@ -449,6 +449,7 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
             TyKind::Char => Value::Char(char::from_u32(bits as u32).unwrap_or('\0')),
             TyKind::Float(ty::FloatTy::F32) => Value::F32(f32::from_bits(bits as u32)),
             TyKind::Float(ty::FloatTy::F64) => Value::F64(f64::from_bits(bits as u64)),
+            TyKind::Float(t) => Value::Half(t, bits as u16),
             _ => match self.int_size(ty) {
                 Some((size, signed)) => Value::Int(Int::from_bits(bits, size, signed)),
                 None => Value::Int(Int::from_bits(bits, 128, false)),

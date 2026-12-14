@@ -152,6 +152,8 @@ impl IntegerExt for Integer {
 
 pub fn float_to_abi(f: FloatTy) -> Float {
     match f {
+        FloatTy::F16 => Float::F16,
+        FloatTy::Bf16 => Float::BF16,
         FloatTy::F32 => Float::F32,
         FloatTy::F64 => Float::F64,
     }

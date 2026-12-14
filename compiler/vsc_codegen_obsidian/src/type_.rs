@@ -60,7 +60,12 @@ impl<'tcx> CodegenCx<'tcx> {
 
     #[inline]
     pub fn type_f16(&self) -> ObsType {
-        ObsType::Prim(ir::Type::I16)
+        ObsType::Prim(ir::Type::F16)
+    }
+
+    #[inline]
+    pub fn type_bf16(&self) -> ObsType {
+        ObsType::Prim(ir::Type::Bf16)
     }
 
     #[inline]
@@ -256,6 +261,8 @@ impl<'tcx> CodegenCx<'tcx> {
     pub fn const_real(&self, ty: ObsType, val: f64) -> ObsVal {
         match ty.as_ir_type() {
             ir::Type::F32 => ObsVal::const_bits(ir::Type::F32, (val as f32).to_bits() as u64),
+            ir::Type::F16 => ObsVal::const_bits(ir::Type::F16, vsc_middle::ty::FloatTy::F16.bits_from_f64(val) as u64),
+            ir::Type::Bf16 => ObsVal::const_bits(ir::Type::Bf16, vsc_middle::ty::FloatTy::Bf16.bits_from_f64(val) as u64),
             _ => ObsVal::const_bits(ir::Type::F64, val.to_bits()),
         }
     }

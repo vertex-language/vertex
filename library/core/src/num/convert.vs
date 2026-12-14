@@ -1430,3 +1430,66 @@ implement From<float32> for float64 {
         value as float64
     }
 }
+
+// The half formats widen losslessly to both larger floats, and hold every
+// `bool`, `int8` and `uint8` exactly (Rust's `f16` conversions).
+
+implement From<float16> for float32 {
+    func from(value: float16) -> float32 {
+        value as float32
+    }
+}
+
+implement From<float16> for float64 {
+    func from(value: float16) -> float64 {
+        value as float64
+    }
+}
+
+implement From<bool> for float16 {
+    func from(b: bool) -> float16 {
+        if b { 1.0 } else { 0.0 }
+    }
+}
+
+implement From<int8> for float16 {
+    func from(value: int8) -> float16 {
+        value as float16
+    }
+}
+
+implement From<uint8> for float16 {
+    func from(value: uint8) -> float16 {
+        value as float16
+    }
+}
+
+implement From<bfloat16> for float32 {
+    func from(value: bfloat16) -> float32 {
+        value as float32
+    }
+}
+
+implement From<bfloat16> for float64 {
+    func from(value: bfloat16) -> float64 {
+        value as float64
+    }
+}
+
+implement From<bool> for bfloat16 {
+    func from(b: bool) -> bfloat16 {
+        if b { 1.0 } else { 0.0 }
+    }
+}
+
+implement From<int8> for bfloat16 {
+    func from(value: int8) -> bfloat16 {
+        value as bfloat16
+    }
+}
+
+implement From<uint8> for bfloat16 {
+    func from(value: uint8) -> bfloat16 {
+        value as bfloat16
+    }
+}

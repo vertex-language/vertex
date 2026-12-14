@@ -124,7 +124,8 @@ fn scalar_bits_to_obs_imm<'tcx>(
             }
         }
         Primitive::Float(f) => match f {
-            vsc_abi::Float::F16 => cx.const_real(cx.type_f16(), (bits as u16) as f64),
+            vsc_abi::Float::F16 => ObsVal::const_bits(ir::Type::F16, bits as u64 & 0xFFFF),
+            vsc_abi::Float::BF16 => ObsVal::const_bits(ir::Type::Bf16, bits as u64 & 0xFFFF),
             vsc_abi::Float::F32 => {
                 cx.const_real(cx.type_f32(), f32::from_bits(bits as u32) as f64)
             }
@@ -374,6 +375,10 @@ fn interp_scalar_to_obs<'tcx>(
         )),
         Value::F32(f) => Some(cx.const_real(cx.type_f32(), *f as f64)),
         Value::F64(f) => Some(cx.const_real(cx.type_f64(), *f)),
+        Value::Half(t, b) => Some(ObsVal::const_bits(
+            if *t == vsc_middle::ty::FloatTy::Bf16 { ir::Type::Bf16 } else { ir::Type::F16 },
+            *b as u64,
+        )),
         Value::FnDef(def, args) => {
             if matches!(scalar.primitive(), Primitive::Pointer(_)) {
                 let inst = Instance::try_resolve(cx.tcx, *def, args)
@@ -476,6 +481,11 @@ fn write_interp_value<'tcx>(
             endian,
             &mut alloc.bytes[offset as usize..offset as usize + 8],
             f.to_bits() as u128,
+        ),
+        Value::Half(_, b) => write_uint_bytes(
+            endian,
+            &mut alloc.bytes[offset as usize..offset as usize + 2],
+            *b as u128,
         ),
         Value::FnDef(def, args) => {
             if size > 0 {

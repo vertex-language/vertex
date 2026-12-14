@@ -472,6 +472,7 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                     Value::Int(i) => Some((i.bits, i.size)),
                     Value::F32(f) => Some((f.to_bits() as u128, 32)),
                     Value::F64(f) => Some((f.to_bits() as u128, 64)),
+                    Value::Half(_, b) => Some((b as u128, 16)),
                     Value::Char(c) => Some((c as u128, 32)),
                     Value::Bool(b) => Some((b as u128, 8)),
                     _ => None,
@@ -480,6 +481,7 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                 let dst_size = match *dst.kind() {
                     ty::TyKind::Float(ty::FloatTy::F32) | ty::TyKind::Char => Some(32),
                     ty::TyKind::Float(ty::FloatTy::F64) => Some(64),
+                    ty::TyKind::Float(_) => Some(16),
                     ty::TyKind::Bool => Some(8),
                     _ => self.int_size(dst).map(|(size, _)| size),
                 };

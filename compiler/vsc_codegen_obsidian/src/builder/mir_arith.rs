@@ -101,6 +101,26 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                     });
                     ObsVal::ssa(v, ty)
                 }
+                BinOp::Rem if matches!(ty, ir::Type::F16 | ir::Type::Bf16) => {
+                    // No C `fmod` takes a half: `fmodf` on the widened values
+                    // is exact, and its result fits back in the half format.
+                    let (lw, rw) = self.with_func(|func| {
+                        let lv = materialize_scalar(func, l.as_scalar());
+                        let rv = materialize_scalar(func, r.as_scalar());
+                        (func.float_promote_to(ir::Type::F32, lv), func.float_promote_to(ir::Type::F32, rv))
+                    });
+                    let (fmod_ty, fmod_fn) = self.cx.c_fmod(true);
+                    let wide = self.call_raw(
+                        fmod_ty,
+                        fmod_fn,
+                        &mut [ObsVal::ssa(lw, ir::Type::F32), ObsVal::ssa(rw, ir::Type::F32)],
+                    );
+                    let v = self.with_func(|func| {
+                        let w = materialize_scalar(func, wide.as_scalar());
+                        func.float_demote_to(ty, w)
+                    });
+                    ObsVal::ssa(v, ty)
+                }
                 BinOp::Rem => {
                     let (fmod_ty, fmod_fn) = self.cx.c_fmod(ty == ir::Type::F32);
                     self.call_raw(fmod_ty, fmod_fn, &mut [l, r])

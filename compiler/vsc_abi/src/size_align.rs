@@ -286,6 +286,8 @@ impl Integer {
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Float {
     F16,
+    /// bfloat16: 16 bits, with `f32`'s exponent range.
+    BF16,
     F32,
     F64,
     X87F80,
@@ -296,7 +298,7 @@ impl Float {
     #[inline]
     pub const fn size(self) -> Size {
         match self {
-            Float::F16 => Size::from_bytes(2),
+            Float::F16 | Float::BF16 => Size::from_bytes(2),
             Float::F32 => Size::from_bytes(4),
             Float::F64 => Size::from_bytes(8),
             Float::X87F80 => Size::from_bytes(16),
@@ -307,7 +309,7 @@ impl Float {
     #[inline]
     pub fn align(self, dl: &TargetDataLayout) -> Align {
         match self {
-            Float::F16 => dl.f16_align,
+            Float::F16 | Float::BF16 => dl.f16_align,
             Float::F32 => dl.f32_align,
             Float::F64 => dl.f64_align,
             Float::X87F80 => dl.x87_f80_align,
@@ -318,7 +320,7 @@ impl Float {
     #[inline]
     pub const fn bit_width(self) -> u16 {
         match self {
-            Float::F16 => 16,
+            Float::F16 | Float::BF16 => 16,
             Float::F32 => 32,
             Float::F64 => 64,
             Float::X87F80 => 80,

@@ -250,7 +250,7 @@ fieldless! {
     Namespace { TypeNS, ValueNS }
     IntTy { Isize, I8, I16, I32, I64, I128 }
     UintTy { Usize, U8, U16, U32, U64, U128 }
-    FloatTy { F32, F64 }
+    FloatTy { F32, F64, F16, Bf16 }
 }
 
 enums! {

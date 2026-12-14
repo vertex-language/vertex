@@ -9,13 +9,15 @@
 /// ```
 ///
 /// Every active lane of the subgroup must make the same call. Values are
-/// `int32`, `uint32` or `float32` (the `Lane` types), which every GPU has.
+/// `int32`, `uint32`, `float32`, `float16` or `bfloat16` (the `Lane`
+/// types), which every GPU target has.
 package subgroup
 
 import { Copy } from "core/marker"
 
 /// What every lane can pass to a subgroup operation. Implemented for
-/// `int32`, `uint32` and `float32` only; `Sealed` keeps it that way.
+/// `int32`, `uint32`, `float32`, `float16` and `bfloat16` only; `Sealed`
+/// keeps it that way.
 public trait Lane: Copy + Sealed {}
 
 /// Implemented in this package only, so `Lane` can't be implemented
@@ -25,9 +27,13 @@ internal trait Sealed {}
 implement Sealed for int32 {}
 implement Sealed for uint32 {}
 implement Sealed for float32 {}
+implement Sealed for float16 {}
+implement Sealed for bfloat16 {}
 implement Lane for int32 {}
 implement Lane for uint32 {}
 implement Lane for float32 {}
+implement Lane for float16 {}
+implement Lane for bfloat16 {}
 
 @intrinsic("gpu_reduce_add")
 func reduceAdd<T: Lane>(x: T) -> T { x }

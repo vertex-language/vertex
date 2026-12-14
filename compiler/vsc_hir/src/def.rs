@@ -201,8 +201,113 @@ pub enum UintTy {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum FloatTy {
+    /// `float16`, IEEE 754 binary16.
+    F16,
+    /// `bfloat16`, the top half of a `float32`.
+    Bf16,
     F32,
     F64,
+}
+
+impl FloatTy {
+    pub fn bit_width(self) -> u32 {
+        match self {
+            FloatTy::F16 | FloatTy::Bf16 => 16,
+            FloatTy::F32 => 32,
+            FloatTy::F64 => 64,
+        }
+    }
+
+    /// `v` rounded to this format (nearest, ties to even), as its bit
+    /// pattern. Rounds once, straight from `f64`.
+    pub fn bits_from_f64(self, v: f64) -> u128 {
+        match self {
+            FloatTy::F16 => round_f64_to(v, 5, 10) as u128,
+            FloatTy::Bf16 => round_f64_to(v, 8, 7) as u128,
+            FloatTy::F32 => (v as f32).to_bits() as u128,
+            FloatTy::F64 => v.to_bits() as u128,
+        }
+    }
+
+    /// The value a bit pattern of this format holds (exact).
+    pub fn f64_from_bits(self, bits: u128) -> f64 {
+        match self {
+            FloatTy::F16 => decode_to_f64(bits as u64, 5, 10),
+            FloatTy::Bf16 => decode_to_f64(bits as u64, 8, 7),
+            FloatTy::F32 => f32::from_bits(bits as u32) as f64,
+            FloatTy::F64 => f64::from_bits(bits as u64),
+        }
+    }
+
+    /// `v` rounded to this format, as an `f64`.
+    pub fn round(self, v: f64) -> f64 {
+        self.f64_from_bits(self.bits_from_f64(v))
+    }
+}
+
+/// `v` as an IEEE-754 format with `exp_bits` of exponent and `man_bits` of
+/// mantissa (up to 32 bits wide), rounded to nearest, ties to even. A NaN
+/// keeps its sign and the top of its payload, and is made quiet, as the
+/// hardware's narrowing does; values past the largest finite one become
+/// infinities.
+fn round_f64_to(v: f64, exp_bits: u32, man_bits: u32) -> u64 {
+    let b = v.to_bits();
+    let sign = (b >> 63) << (exp_bits + man_bits);
+    let exp_all = (1u64 << exp_bits) - 1;
+    if v.is_nan() {
+        let payload = (b >> (52 - man_bits)) & ((1 << man_bits) - 1);
+        return sign | (exp_all << man_bits) | payload | (1 << (man_bits - 1));
+    }
+    let e = ((b >> 52) & 0x7FF) as i64;
+    if v.is_infinite() || e == 0 {
+        // Infinity, or an `f64` subnormal (far below any half's range): zero.
+        return if v.is_infinite() { sign | (exp_all << man_bits) } else { sign };
+    }
+    let m = (1u128 << 52) | (b & ((1 << 52) - 1)) as u128;
+    let bias = (1i64 << (exp_bits - 1)) - 1;
+    let et = e - 1023 + bias;
+    if et >= exp_all as i64 {
+        return sign | (exp_all << man_bits);
+    }
+    // Normal: drop the low `shift` bits. Subnormal: drop more, with no
+    // implicit one in the result. A carry out of the mantissa bumps the
+    // exponent (up to infinity), which is still the right answer.
+    let (shift, high) = if et > 0 { (52 - man_bits, (et as u64) << man_bits) } else { (52 - man_bits + (1 - et) as u32, 0) };
+    if shift >= 120 {
+        return sign;
+    }
+    let mant = (m >> shift) as u64;
+    let rem = m & ((1u128 << shift) - 1);
+    let half = 1u128 << (shift - 1);
+    let mant = if et > 0 { mant & ((1 << man_bits) - 1) } else { mant };
+    let mut r = high | mant;
+    if rem > half || (rem == half && r & 1 == 1) {
+        r += 1;
+    }
+    sign | r
+}
+
+/// The value of an IEEE-754 bit pattern with `exp_bits` of exponent and
+/// `man_bits` of mantissa (exact in `f64` for formats up to 32 bits). A
+/// NaN's payload moves to the top of the `f64`'s, as widening does.
+fn decode_to_f64(bits: u64, exp_bits: u32, man_bits: u32) -> f64 {
+    let sign = if bits >> (exp_bits + man_bits) & 1 == 1 { -1.0 } else { 1.0 };
+    let exp_all = (1u64 << exp_bits) - 1;
+    let e = (bits >> man_bits) & exp_all;
+    let m = bits & ((1 << man_bits) - 1);
+    let bias = (1i32 << (exp_bits - 1)) - 1;
+    let frac = m as f64 / (1u64 << man_bits) as f64;
+    sign * if e == exp_all {
+        if m == 0 {
+            f64::INFINITY
+        } else {
+            return f64::from_bits(((bits >> (exp_bits + man_bits)) & 1) << 63 | 0x7FF << 52 | m << (52 - man_bits));
+        }
+    } else if e == 0 {
+        frac * 2f64.powi(1 - bias)
+    } else {
+        (1.0 + frac) * 2f64.powi(e as i32 - bias)
+    }
 }
 
 /// The built-in types, by their Vertex names (exception 2).
@@ -219,7 +324,7 @@ pub enum PrimTy {
 }
 
 impl PrimTy {
-    pub const ALL: [PrimTy; 17] = [
+    pub const ALL: [PrimTy; 19] = [
         PrimTy::Int(IntTy::Isize),
         PrimTy::Int(IntTy::I8),
         PrimTy::Int(IntTy::I16),
@@ -232,6 +337,8 @@ impl PrimTy {
         PrimTy::Uint(UintTy::U32),
         PrimTy::Uint(UintTy::U64),
         PrimTy::Uint(UintTy::U128),
+        PrimTy::Float(FloatTy::F16),
+        PrimTy::Float(FloatTy::Bf16),
         PrimTy::Float(FloatTy::F32),
         PrimTy::Float(FloatTy::F64),
         PrimTy::Bool,
@@ -253,6 +360,8 @@ impl PrimTy {
             PrimTy::Uint(UintTy::U32) => sym::uint32,
             PrimTy::Uint(UintTy::U64) => sym::uint64,
             PrimTy::Uint(UintTy::U128) => sym::uint128,
+            PrimTy::Float(FloatTy::F16) => sym::float16,
+            PrimTy::Float(FloatTy::Bf16) => sym::bfloat16,
             PrimTy::Float(FloatTy::F32) => sym::float32,
             PrimTy::Float(FloatTy::F64) => sym::float64,
             PrimTy::Bool => sym::bool,
@@ -280,6 +389,8 @@ impl PrimTy {
             PrimTy::Uint(UintTy::U32) => "u32",
             PrimTy::Uint(UintTy::U64) => "u64",
             PrimTy::Uint(UintTy::U128) => "u128",
+            PrimTy::Float(FloatTy::F16) => "f16",
+            PrimTy::Float(FloatTy::Bf16) => "bf16",
             PrimTy::Float(FloatTy::F32) => "f32",
             PrimTy::Float(FloatTy::F64) => "f64",
             PrimTy::Bool => "bool",
@@ -398,5 +509,39 @@ pub enum LifetimeRes {
 impl fmt::Display for PrimTy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name().as_str())
+    }
+}
+
+#[cfg(test)]
+mod float_tests {
+    use super::FloatTy;
+
+    /// Every `float16` and `bfloat16` bit pattern decodes and re-encodes to
+    /// itself (a signaling NaN comes back quiet), and halfway cases round
+    /// to even.
+    #[test]
+    fn half_formats_round_trip() {
+        for t in [FloatTy::F16, FloatTy::Bf16] {
+            for bits in 0..=u16::MAX as u128 {
+                let v = t.f64_from_bits(bits);
+                if v.is_nan() {
+                    let quiet = 1 << (if t == FloatTy::F16 { 9 } else { 6 });
+                    assert_eq!(t.bits_from_f64(v), bits | quiet, "{t:?} NaN {bits:#06x}");
+                } else {
+                    assert_eq!(t.bits_from_f64(v), bits, "{t:?} {bits:#06x} = {v}");
+                }
+            }
+        }
+        // 1 + 2^-11 is halfway between 1 and the next float16: ties to even (1).
+        assert_eq!(FloatTy::F16.bits_from_f64(1.0 + 2f64.powi(-11)), 0x3C00);
+        // 1 + 3 * 2^-11 is halfway between two: ties to the even one above.
+        assert_eq!(FloatTy::F16.bits_from_f64(1.0 + 3.0 * 2f64.powi(-11)), 0x3C02);
+        assert_eq!(FloatTy::F16.bits_from_f64(65504.0), 0x7BFF);
+        assert_eq!(FloatTy::F16.bits_from_f64(65520.0), 0x7C00);
+        assert_eq!(FloatTy::F16.bits_from_f64(-2f64.powi(-24)), 0x8001);
+        assert_eq!(FloatTy::F16.bits_from_f64(2f64.powi(-25)), 0x0000);
+        assert_eq!(FloatTy::Bf16.bits_from_f64(1.0), 0x3F80);
+        assert_eq!(FloatTy::Bf16.bits_from_f64(3.0e38), 0x7F62);
+        assert_eq!(FloatTy::F16.round(0.1), 0.0999755859375);
     }
 }

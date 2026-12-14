@@ -9,7 +9,7 @@
 
 use std::rc::Rc;
 
-use vsc_middle::ty::{GenericArgsRef, Ty};
+use vsc_middle::ty::{FloatTy, GenericArgsRef, Ty};
 use vsc_span::def_id::DefId;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -79,6 +79,9 @@ pub enum Value<'tcx> {
     Int(Int),
     F32(f32),
     F64(f64),
+    /// A `float16` or `bfloat16`, as its bit pattern. Arithmetic works on
+    /// the exact value in `f64` and rounds the result once.
+    Half(FloatTy, u16),
     Tuple(Vec<Value<'tcx>>),
     Array(Vec<Value<'tcx>>),
     /// A struct, union or enum value: the variant and its fields.
@@ -112,6 +115,21 @@ pub enum Value<'tcx> {
 impl<'tcx> Value<'tcx> {
     pub fn unit() -> Self {
         Value::Tuple(Vec::new())
+    }
+
+    /// `v` rounded to the half format `t` (nearest, ties to even).
+    pub fn half(t: FloatTy, v: f64) -> Self {
+        Value::Half(t, t.bits_from_f64(v) as u16)
+    }
+
+    /// A float's exact value, in `f64`.
+    pub fn as_f64(&self) -> Option<f64> {
+        match *self {
+            Value::F64(f) => Some(f),
+            Value::F32(f) => Some(f as f64),
+            Value::Half(t, b) => Some(t.f64_from_bits(b as u128)),
+            _ => None,
+        }
     }
 }
 

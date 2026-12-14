@@ -6,7 +6,7 @@ use vsc_ast::token::LitKind;
 use vsc_errors::ErrCode;
 use vsc_middle::mir::*;
 use vsc_middle::thir::{self, ExprId, ExprKind, LogicalOp};
-use vsc_middle::ty::{self, ClosureKind, FloatTy, Mutability, Ty, TyKind};
+use vsc_middle::ty::{self, ClosureKind, Mutability, Ty, TyKind};
 use vsc_span::Span;
 
 use super::Builder;
@@ -664,8 +664,8 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 let t: String = text.chars().filter(|&c| c != '_').collect();
                 let f: f64 = t.parse().unwrap_or(0.0);
                 let f = if neg { -f } else { f };
-                match ty.kind() {
-                    TyKind::Float(FloatTy::F32) => ConstValue::Scalar((f as f32).to_bits() as u128),
+                match *ty.kind() {
+                    TyKind::Float(t) => ConstValue::Scalar(t.bits_from_f64(f)),
                     _ => ConstValue::Scalar(f.to_bits() as u128),
                 }
             }

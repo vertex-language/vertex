@@ -180,6 +180,8 @@ fn rust_type_hint(name: Symbol) -> Option<(&'static str, &'static str)> {
         "u64" => ("Vertex writes `u64` as `uint64`", "uint64"),
         "u128" => ("Vertex writes `u128` as `uint128`", "uint128"),
         "usize" => ("Vertex writes `usize` as `uint`", "uint"),
+        "f16" => ("Vertex writes `f16` as `float16`", "float16"),
+        "bf16" => ("Vertex writes `bf16` as `bfloat16`", "bfloat16"),
         "f32" => ("Vertex writes `f32` as `float32`", "float32"),
         "f64" => ("Vertex writes `f64` as `float64`", "float64"),
         "str" => ("Vertex writes `str` as `string`", "string"),

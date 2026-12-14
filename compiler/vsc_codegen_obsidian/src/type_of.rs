@@ -18,6 +18,7 @@ pub fn primitive_obs_type<'tcx>(cx: &CodegenCx<'tcx>, prim: Primitive) -> ObsTyp
         Primitive::Int(int, _) => cx.type_ix(int.size().bits()),
         Primitive::Float(f) => match f {
             Float::F16 => cx.type_f16(),
+            Float::BF16 => cx.type_bf16(),
             Float::F32 => cx.type_f32(),
             Float::F64 => cx.type_f64(),
             Float::X87F80 => cx.type_x87_f80(),

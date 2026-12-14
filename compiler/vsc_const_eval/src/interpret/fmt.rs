@@ -146,6 +146,10 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                 Some(p) => format!("{:.*}", p, f),
                 None => format!("{f}"),
             }, spec)),
+            (Value::Half(t, b), _) => Ok(pad_number(&match spec.precision {
+                Some(p) => format!("{:.*}", p, v.as_f64().unwrap()),
+                None => format!("{}", half_shortest(*t, *b)),
+            }, spec)),
             (Value::Bool(b), _) => Ok(pad(&b.to_string(), spec, false)),
             (Value::Char(c), _) => Ok(pad(&c.to_string(), spec, false)),
             (Value::Str(s), _) => Ok(pad(&truncate(s, spec.precision), spec, false)),
@@ -181,6 +185,10 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                 Some(p) => format!("{:.*?}", p, f),
                 None => format!("{f:?}"),
             }, spec),
+            Value::Half(t, b) => pad_number(&match spec.precision {
+                Some(p) => format!("{:.*?}", p, v.as_f64().unwrap()),
+                None => format!("{:?}", half_shortest(*t, *b)),
+            }, spec),
             Value::Bool(b) => pad(&b.to_string(), spec, false),
             Value::Char(c) => pad(&format!("{c:?}"), spec, false),
             Value::Str(s) => pad(&format!("{s:?}"), spec, false),
@@ -208,6 +216,10 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
             }
             Value::F64(f) => Ok(pad_number(&exp_float(*f, t, spec.precision), spec)),
             Value::F32(f) => Ok(pad_number(&exp_float(*f as f64, t, spec.precision), spec)),
+            Value::Half(ft, b) => {
+                let x = if spec.precision.is_some() { v.as_f64().unwrap() } else { half_shortest(*ft, *b) };
+                Ok(pad_number(&exp_float(x, t, spec.precision), spec))
+            }
             _ => self.unsupported(format!("formatting `{}` that way", self.tcx.ty_to_string(ty))),
         }
     }
@@ -349,6 +361,20 @@ fn truncate(s: &str, precision: Option<usize>) -> String {
         Some(p) => s.chars().take(p).collect(),
         None => s.to_string(),
     }
+}
+
+/// The shortest decimal that reads back as this half-float bit pattern, as
+/// an `f64` (whose own shortest form is those digits), the way Rust prints
+/// an `f16`: `0.1f16` shows as `0.1`, not `0.0999755859375`.
+fn half_shortest(t: vsc_middle::ty::FloatTy, bits: u16) -> f64 {
+    let v = t.f64_from_bits(bits as u128);
+    if !v.is_finite() {
+        return v;
+    }
+    (0..17)
+        .map(|p| format!("{v:.p$e}").parse::<f64>().unwrap())
+        .find(|d| t.bits_from_f64(*d) == bits as u128)
+        .unwrap_or(v)
 }
 
 fn exp_float(f: f64, t: FmtTrait, precision: Option<usize>) -> String {

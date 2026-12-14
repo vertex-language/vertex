@@ -188,6 +188,8 @@ symbols! {
         uint32,
         uint64,
         uint128,
+        float16,
+        bfloat16,
         float32,
         float64,
         string,

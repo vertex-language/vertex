@@ -44,6 +44,19 @@ impl Drop for GpuBuild {
 /// Builds `src` (one file, with `core`) for `triple`, as `vertex build` does
 /// for a device target.
 fn build_for_gpu(name: &str, src: &str, triple: &str) -> GpuBuild {
+    build(name, src, triple).unwrap_or_else(|errors| panic!("{triple} build failed:\n{errors}"))
+}
+
+/// The compiler's errors for `src` built for `triple`; panics if it builds.
+fn gpu_errors(name: &str, src: &str, triple: &str) -> String {
+    match build(name, src, triple) {
+        Ok(_) => panic!("{name} built for {triple}, but errors were expected"),
+        Err(errors) => errors,
+    }
+}
+
+/// The build, or the diagnostics that stopped it.
+fn build(name: &str, src: &str, triple: &str) -> Result<GpuBuild, String> {
     let ext = if triple.starts_with("air64") { "metallib" } else { "ptx" };
     let dir = std::env::temp_dir().join(format!("vsc_gpu_{name}_{ext}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -63,7 +76,6 @@ fn build_for_gpu(name: &str, src: &str, triple: &str) -> GpuBuild {
             }
         }
     }
-    let _dump = DumpOnDrop(buf.clone());
     let psess = ParseSess::with_buffer(buf.clone());
     let mut opts = Options::default();
     opts.crate_name = Some(name.to_string());
@@ -112,7 +124,13 @@ fn build_for_gpu(name: &str, src: &str, triple: &str) -> GpuBuild {
     vsc_borrowck::check_crate(tcx);
     assert!(tcx.dcx().has_errors().is_none(), "borrowck errors:\n{}", buf.contents());
     let backend = ObsidianCodegenBackend::new();
-    let ongoing = backend.codegen_crate(tcx);
+    // The device check stops the build (a fatal error) before codegen.
+    let ongoing = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| backend.codegen_crate(tcx)));
+    let Ok(ongoing) = ongoing else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(buf.contents());
+    };
+    let _dump = DumpOnDrop(buf.clone());
     let crate_info = CrateInfo::new(tcx);
     let out_files = OutputFilenames {
         out_directory: dir.clone(),
@@ -129,7 +147,7 @@ fn build_for_gpu(name: &str, src: &str, triple: &str) -> GpuBuild {
     let ir = std::fs::read_to_string(&ir_path).expect("obsidian IR written");
     let asm = std::fs::read_to_string(&asm_path).expect("AIR or PTX text written");
     assert!(lib.exists(), "{} not written", lib.display());
-    GpuBuild { dir, lib, ir, asm }
+    Ok(GpuBuild { dir, lib, ir, asm })
 }
 
 /// Runs `kernel` from a `.metallib` with obsidian's Metal runner. `None` when
@@ -284,6 +302,83 @@ fn kernel_func_builds_for_metal_and_nvidia() {
     assert!(sm80.asm.contains(".target sm_80"), "{}", sm80.asm);
 }
 
+/// The integers in the runner's `argN:` line.
+fn ints(stdout: &str, index: usize) -> Vec<i64> {
+    let prefix = format!("arg{index}: ");
+    let line = stdout.lines().find_map(|l| l.strip_prefix(prefix.as_str())).unwrap_or_else(|| panic!("no {prefix} in:\n{stdout}"));
+    line.split(',').map(|s| s.parse().unwrap()).collect()
+}
+
+const HALVES: &str = r#"package halfdemo
+
+import "gpu"
+import "gpu/subgroup"
+
+// h[i] = x[i] * 1.5 + 0.25 in float16; per-subgroup sums of x in float16,
+// and of x % 4 in bfloat16. Launched with exactly x.len() threads.
+kernel func halves(x: &[float32], h: &mut [float32], sums: &mut [float32], bsums: &mut [float32]) {
+    let i = gpu.index()
+    let a = x[i] as float16
+    h[i] = (a * 1.5f16 + 0.25f16) as float32
+    let s = subgroup.sum(a)
+    let b = subgroup.sum(((i as uint32) % 4) as bfloat16)
+    if subgroup.isFirst() {
+        sums[i / gpu.subgroupSize()] = s as float32
+        bsums[i / gpu.subgroupSize()] = b as float32
+    }
+}
+
+// ints[i] = x[i] * -2.5 as int32, from float32 and from float16.
+kernel func toInts(x: &[float32], ints: &mut [int32], fromHalf: &mut [int32]) {
+    let i = gpu.index()
+    if i < x.len() {
+        ints[i] = (x[i] * -2.5) as int32
+        fromHalf[i] = ((x[i] as float16) * -2.5f16) as int32
+    }
+}
+"#;
+
+/// `float16` and `bfloat16` math, subgroup sums of both, and float → int
+/// casts, which saturate as Rust's `as` does and don't go through `float64`
+/// (Metal has none).
+#[test]
+fn half_floats_and_casts_run_on_the_gpu() {
+    let air = build_for_gpu("halfdemo", HALVES, "air64-apple-macos14");
+    let xs: Vec<String> = (0..64).map(|v| v.to_string()).collect();
+    let xs = format!("buf:f32:{}", xs.join(","));
+    if let Some(out) = run_on_metal(
+        &air,
+        "halves",
+        64,
+        64,
+        &[&xs, "val:i64:64", "zero:f32:64", "val:i64:64", "zero:f32:2", "val:i64:2", "zero:f32:2", "val:i64:2"],
+    ) {
+        let h: Vec<f32> = (0..64).map(|i| i as f32 * 1.5 + 0.25).collect();
+        assert_eq!(floats(&out, 2), h);
+        // 32 lanes: 0+…+31 and 32+…+63, then 8 × (0+1+2+3) each.
+        assert_eq!(floats(&out, 4), [496.0, 1520.0]);
+        assert_eq!(floats(&out, 6), [48.0, 48.0]);
+    }
+    let ys = "buf:f32:1.9,-1.9,1e10,-1e10,3e38,-0.4,1000.7,-70000";
+    if let Some(out) =
+        run_on_metal(&air, "toInts", 8, 8, &[ys, "val:i64:8", "zero:i32:8", "val:i64:8", "zero:i32:8", "val:i64:8"])
+    {
+        let (min, max) = (i32::MIN as i64, i32::MAX as i64);
+        assert_eq!(ints(&out, 2), [-4, 4, min, max, min, 1, -2501, 175000]);
+        // Through float16: 1000.7 is 1000.5, × -2.5 rounds to -2502; past
+        // 65504 is infinity, which saturates.
+        assert_eq!(ints(&out, 4), [-4, 4, min, max, min, 1, -2502, max]);
+    }
+    assert!(!air.ir.contains("f64"), "nothing here should use f64 on Metal:\n{}", air.ir);
+
+    let ptx = build_for_gpu("halfdemo", HALVES, "nvptx64-nvidia-cuda");
+    assert!(ptx.asm.contains(".f16"), "float16 should be native in PTX:\n{}", ptx.asm);
+    assert!(!ptx.asm.contains(".f64"), "the casts shouldn't need f64:\n{}", ptx.asm);
+    // sm_75 has no bfloat16 conversions (they're integer code there); sm_80 does.
+    let sm80 = build_for_gpu("halfdemo", HALVES, "nvptx64-nvidia-cuda-sm80");
+    assert!(sm80.asm.contains("cvt.rn.bf16.f32"), "sm_80 should convert to bfloat16 natively:\n{}", sm80.asm);
+}
+
 /// `kernel` is a keyword only right before `func`.
 #[test]
 fn kernel_is_a_keyword_only_before_func() {
@@ -302,4 +397,101 @@ kernel func k(out: &mut [uint32]) {
 "#;
     let build = build_for_gpu("names", src, "nvptx64-nvidia-cuda");
     assert!(build.asm.contains(".visible .entry k("), "{}", build.asm);
+}
+
+/// What a kernel reaches must run on its GPU (`proposed_vertex_gpu.md` §4.2),
+/// and the error says how the kernel got there.
+#[test]
+fn device_check_names_the_path_from_the_kernel() {
+    // float64 on Metal, two calls down.
+    let src = r#"package f64demo
+
+import "gpu"
+
+func half(x: float64) -> float64 { x / 2.0 }
+
+func scaled(v: float32) -> float32 { half(v as float64) as float32 }
+
+kernel func k(out: &mut [float32]) {
+    let i = gpu.index()
+    if i < out.len() {
+        out[i] = scaled(out[i])
+    }
+}
+"#;
+    let errors = gpu_errors("f64demo", src, "air64-apple-macos14");
+    assert!(errors.contains("`half`, reached from kernel `k`, uses `float64`, which Metal (air64) doesn't have"), "{errors}");
+    assert!(errors.contains("the path: `k` → `scaled` → `half`"), "{errors}");
+    // NVIDIA has float64.
+    let ptx = build_for_gpu("f64demo", src, "nvptx64-nvidia-cuda");
+    assert!(ptx.asm.contains(".f64"), "{}", ptx.asm);
+
+    // Recursion on Metal.
+    let src = r#"package recdemo
+
+import "gpu"
+
+func fact(n: uint32) -> uint32 {
+    if n == 0 { 1 } else { n * fact(n - 1) }
+}
+
+kernel func k(out: &mut [uint32]) {
+    let i = gpu.index()
+    if i < out.len() {
+        out[i] = fact(i as uint32)
+    }
+}
+"#;
+    let errors = gpu_errors("recdemo", src, "air64-apple-macos14");
+    assert!(errors.contains("`fact`, reached from kernel `k`, calls `fact` again while it's running (recursion)"), "{errors}");
+    assert!(errors.contains("help: write it as a loop"), "{errors}");
+    build_for_gpu("recdemo", src, "nvptx64-nvidia-cuda");
+
+    // A `dyn` method on Metal.
+    let src = r#"package dyndemo
+
+import "gpu"
+
+trait Op {
+    func run(&self, x: uint32) -> uint32
+}
+
+struct Twice {}
+
+implement Op for Twice {
+    func run(&self, x: uint32) -> uint32 { x * 2 }
+}
+
+func apply(op: &dyn Op, x: uint32) -> uint32 { op.run(x) }
+
+kernel func k(out: &mut [uint32]) {
+    let i = gpu.index()
+    if i < out.len() {
+        out[i] = apply(&Twice {}, i as uint32)
+    }
+}
+"#;
+    let errors = gpu_errors("dyndemo", src, "air64-apple-macos14");
+    assert!(errors.contains("`apply`, reached from kernel `k`, calls a `dyn` method, an indirect call"), "{errors}");
+
+    // A C function, on every GPU.
+    let src = r#"package cdemo
+
+import "gpu"
+
+unsafe extern "C" {
+    func abs(x: int32) -> int32
+}
+
+kernel func k(out: &mut [int32]) {
+    let i = gpu.index()
+    if i < out.len() {
+        out[i] = unsafe { abs(out[i]) }
+    }
+}
+"#;
+    for triple in ["air64-apple-macos14", "nvptx64-nvidia-cuda"] {
+        let errors = gpu_errors("cdemo", src, triple);
+        assert!(errors.contains("`abs`, reached from kernel `k`, calls the C function `abs`, which can't run on a GPU"), "{triple}: {errors}");
+    }
 }

@@ -1,0 +1,338 @@
+//! The device check (`proposed_vertex_gpu.md` §4.2): what a `kernel func`
+//! reaches must run on the GPU it's built for.
+//!
+//! Walks the monomorphized call graph from each kernel, as the collector
+//! does, keeping who called what, so an error names the path from the kernel:
+//! "kernel `k` → `helper` → `f`: …". Two kinds of rule:
+//!
+//! - Every GPU target: no C (`extern`) functions, no thread-locals.
+//! - Per target, from obsidian's capability table (§6.4): `air64` has no
+//!   recursion, no indirect calls (`func` values, `dyn`), no inline `asm` and
+//!   no `float64`. `nvptx64` has all four.
+//!
+//! The heap needs no rule: a GPU target builds against `core` only, so
+//! `Vec`, `Box` and `string` don't resolve in the first place.
+
+use std::collections::VecDeque;
+
+use vsc_data_structures::{FxHashMap, FxHashSet};
+use vsc_hir::def::DefKind;
+use vsc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
+use vsc_middle::mir::*;
+use vsc_middle::ty::{FloatTy, Instance, InstanceKind, Ty, TyCtxt, TyKind};
+use vsc_mir_dataflow::place_ty;
+use vsc_span::Span;
+
+/// What a GPU target can do beyond the portable core.
+struct Caps {
+    /// For messages: "Metal (air64)".
+    name: &'static str,
+    float64: bool,
+    recursion: bool,
+    indirect_calls: bool,
+    inline_asm: bool,
+}
+
+fn caps(arch: &str) -> Option<Caps> {
+    match arch {
+        "air64" => Some(Caps {
+            name: "Metal (air64)",
+            float64: false,
+            recursion: false,
+            indirect_calls: false,
+            inline_asm: false,
+        }),
+        "nvptx64" => Some(Caps {
+            name: "NVIDIA (nvptx64)",
+            float64: true,
+            recursion: true,
+            indirect_calls: true,
+            inline_asm: true,
+        }),
+        _ => None,
+    }
+}
+
+/// One function reached from a kernel: who reached it, and where.
+#[derive(Clone, Copy)]
+struct Edge<'tcx> {
+    caller: Instance<'tcx>,
+    span: Span,
+}
+
+struct Walk<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    caps: Caps,
+    kernel: Instance<'tcx>,
+    /// The first caller of each function reached, for the path in messages.
+    parent: FxHashMap<Instance<'tcx>, Edge<'tcx>>,
+    /// Callees of each function with a body, for the recursion check.
+    edges: FxHashMap<Instance<'tcx>, Vec<(Instance<'tcx>, Span)>>,
+    /// (function, rule) pairs already reported.
+    reported: FxHashSet<(Instance<'tcx>, &'static str)>,
+}
+
+/// Checks every `kernel func` in the crate, when building for a GPU.
+pub fn check_kernels(tcx: TyCtxt<'_>) {
+    let Some(_) = caps(tcx.target.arch) else { return };
+    for (local, info) in tcx.defs.iter_enumerated() {
+        let def_id = local.to_def_id();
+        if !matches!(info.kind, DefKind::Fn) || tcx.is_dependency_def(local) {
+            continue;
+        }
+        if !tcx.codegen_fn_attrs(def_id).flags.contains(CodegenFnAttrFlags::GPU_KERNEL) {
+            continue;
+        }
+        // A generic kernel is checked once it has an instance: phase 1
+        // instantiates kernels from host launch sites.
+        if InstanceKind::Item(def_id).requires_monomorphization(tcx) {
+            continue;
+        }
+        let kernel = Instance::mono(tcx, def_id);
+        let mut walk = Walk {
+            tcx,
+            caps: caps(tcx.target.arch).unwrap(),
+            kernel,
+            parent: FxHashMap::default(),
+            edges: FxHashMap::default(),
+            reported: FxHashSet::default(),
+        };
+        walk.run();
+    }
+}
+
+impl<'tcx> Walk<'tcx> {
+    fn run(&mut self) {
+        let mut seen = FxHashSet::default();
+        let mut queue = VecDeque::new();
+        seen.insert(self.kernel);
+        queue.push_back(self.kernel);
+        while let Some(inst) = queue.pop_front() {
+            for (callee, span) in self.visit(inst) {
+                self.edges.entry(inst).or_default().push((callee, span));
+                if seen.insert(callee) {
+                    self.parent.insert(callee, Edge { caller: inst, span });
+                    queue.push_back(callee);
+                }
+            }
+        }
+        if !self.caps.recursion {
+            self.check_recursion();
+        }
+    }
+
+    /// Checks one function's body and returns what it calls.
+    fn visit(&mut self, inst: Instance<'tcx>) -> Vec<(Instance<'tcx>, Span)> {
+        let tcx = self.tcx;
+        let def_id = match inst.def {
+            InstanceKind::Item(d) | InstanceKind::ReifyShim(d) | InstanceKind::FnPtrShim(d, _) => d,
+            _ => return Vec::new(),
+        };
+        let attrs = tcx.codegen_fn_attrs(def_id);
+        if attrs.flags.contains(CodegenFnAttrFlags::FOREIGN_ITEM) {
+            let name = tcx.item_name(def_id);
+            self.report(inst, "extern", self.call_span(inst), &format!("calls the C function `{name}`, which can't run on a GPU"), None);
+            return Vec::new();
+        }
+        let has_body = tcx.has_body(def_id)
+            || def_id.as_local().is_some_and(|l| matches!(tcx.defs[l].kind, DefKind::Closure | DefKind::Coroutine));
+        if !has_body {
+            return Vec::new();
+        }
+        let body = tcx.optimized_mir(def_id);
+
+        if !self.caps.float64
+            && let Some(decl) = body.local_decls.iter().find(|d| contains_f64(tcx, inst.instantiate_ty(tcx, d.ty), 0))
+        {
+            let msg = format!("uses `float64`, which {} doesn't have", self.caps.name);
+            self.report(inst, "float64", decl.span, &msg, Some("use `float32`, or build this kernel for a GPU with `float64` (nvptx64)"));
+        }
+
+        let mut callees = Vec::new();
+        for data in &body.basic_blocks {
+            for stmt in &data.statements {
+                if let StatementKind::Assign(pair) = &stmt.kind {
+                    self.visit_rvalue(inst, &pair.1, stmt.span, &mut callees);
+                }
+            }
+            let term = data.terminator();
+            match &term.kind {
+                TerminatorKind::Call { func, args, .. } => {
+                    let raw = match func {
+                        Operand::Copy(p) | Operand::Move(p) => place_ty(tcx, body, p),
+                        Operand::Constant(c) => c.ty,
+                    };
+                    match *inst.instantiate_ty(tcx, raw).kind() {
+                        TyKind::FnDef(callee, callee_args) => match Instance::try_resolve(tcx, callee, callee_args) {
+                            Some(Instance { def: InstanceKind::Virtual(..), .. }) => {
+                                self.indirect(inst, term.span, "calls a `dyn` method");
+                            }
+                            Some(i) if matches!(i.def, InstanceKind::Intrinsic(_)) => {}
+                            Some(i) => callees.push((i, term.span)),
+                            None => {}
+                        },
+                        TyKind::Closure(c, c_args) => callees.push((Instance::new_raw(c, c_args), term.span)),
+                        _ => self.indirect(inst, term.span, "calls a `func` value"),
+                    }
+                    for a in args {
+                        self.visit_operand(inst, a, term.span, &mut callees);
+                    }
+                }
+                TerminatorKind::InlineAsm { .. } if !self.caps.inline_asm => {
+                    let msg = format!("uses inline `asm`, which {} doesn't support", self.caps.name);
+                    self.report(inst, "asm", term.span, &msg, Some("put the assembly under `@cfg(gpu = \"nvidia\")`, with a portable path beside it"));
+                }
+                TerminatorKind::Drop { place, .. } => {
+                    let ty = inst.instantiate_ty(tcx, place_ty(tcx, body, place));
+                    if tcx.needs_drop_raw(ty) {
+                        callees.push((Instance::resolve_drop_in_place(tcx, ty), term.span));
+                    }
+                }
+                _ => {}
+            }
+        }
+        callees
+    }
+
+    fn visit_rvalue(&mut self, inst: Instance<'tcx>, rv: &Rvalue<'tcx>, span: Span, callees: &mut Vec<(Instance<'tcx>, Span)>) {
+        match rv {
+            Rvalue::Use(op) | Rvalue::Repeat(op, _) | Rvalue::UnaryOp(_, op) | Rvalue::ClassNew(op) | Rvalue::Cast(_, op, _) => {
+                self.visit_operand(inst, op, span, callees)
+            }
+            Rvalue::BinaryOp(_, ops) | Rvalue::CheckedBinaryOp(_, ops) => {
+                self.visit_operand(inst, &ops.0, span, callees);
+                self.visit_operand(inst, &ops.1, span, callees);
+            }
+            Rvalue::Aggregate(_, ops) => {
+                for op in ops {
+                    self.visit_operand(inst, op, span, callees);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A function named as a value (`f` passed somewhere) is reached too,
+    /// and a thread-local named at all is an error.
+    fn visit_operand(&mut self, inst: Instance<'tcx>, op: &Operand<'tcx>, span: Span, callees: &mut Vec<(Instance<'tcx>, Span)>) {
+        let Operand::Constant(c) = op else { return };
+        if let TyKind::FnDef(def, args) = *inst.instantiate_ty(self.tcx, c.ty).kind()
+            && let Some(i) = Instance::try_resolve(self.tcx, def, args)
+            && !matches!(i.def, InstanceKind::Intrinsic(_) | InstanceKind::Virtual(..))
+        {
+            callees.push((i, span));
+        }
+        if let ConstValue::StaticRef(def) = c.value
+            && self.tcx.codegen_fn_attrs(def).flags.contains(CodegenFnAttrFlags::THREAD_LOCAL)
+        {
+            let name = self.tcx.item_name(def);
+            self.report(inst, "tls", span, &format!("uses the thread-local `{name}`; GPU threads have none"), None);
+        }
+    }
+
+    fn indirect(&mut self, inst: Instance<'tcx>, span: Span, what: &str) {
+        if !self.caps.indirect_calls {
+            let msg = format!("{what}, an indirect call, which {} doesn't support", self.caps.name);
+            self.report(inst, "indirect", span, &msg, Some("call the function directly, or use a generic parameter instead of `dyn`"));
+        }
+    }
+
+    /// A cycle reachable from the kernel. Reports the first function found
+    /// calling back into the current path.
+    fn check_recursion(&mut self) {
+        let mut on_path = FxHashSet::default();
+        let mut done = FxHashSet::default();
+        let mut found = None;
+        self.dfs(self.kernel, &mut on_path, &mut done, &mut found);
+        if let Some((caller, callee, span)) = found {
+            let callee_name = self.tcx.item_name(callee.def_id());
+            let msg = format!("calls `{callee_name}` again while it's running (recursion), which {} doesn't support", self.caps.name);
+            self.report(caller, "recursion", span, &msg, Some("write it as a loop"));
+        }
+    }
+
+    fn dfs(
+        &self,
+        inst: Instance<'tcx>,
+        on_path: &mut FxHashSet<Instance<'tcx>>,
+        done: &mut FxHashSet<Instance<'tcx>>,
+        found: &mut Option<(Instance<'tcx>, Instance<'tcx>, Span)>,
+    ) {
+        if found.is_some() || done.contains(&inst) {
+            return;
+        }
+        on_path.insert(inst);
+        if let Some(callees) = self.edges.get(&inst) {
+            for &(callee, span) in callees {
+                if on_path.contains(&callee) {
+                    *found = Some((inst, callee, span));
+                    return;
+                }
+                self.dfs(callee, on_path, done, found);
+                if found.is_some() {
+                    return;
+                }
+            }
+        }
+        on_path.remove(&inst);
+        done.insert(inst);
+    }
+
+    /// Where `inst` was called from, or the kernel's own span.
+    fn call_span(&self, inst: Instance<'tcx>) -> Span {
+        self.parent.get(&inst).map(|e| e.span).unwrap_or_else(|| self.tcx.def_span(self.kernel.def_id()))
+    }
+
+    /// `k` → `a` → `b`, from the kernel to `inst`.
+    fn path(&self, inst: Instance<'tcx>) -> String {
+        let mut names = vec![inst];
+        let mut cur = inst;
+        while let Some(e) = self.parent.get(&cur) {
+            names.push(e.caller);
+            cur = e.caller;
+            if names.len() > 32 {
+                break;
+            }
+        }
+        names.reverse();
+        names.iter().map(|i| format!("`{}`", self.tcx.item_name(i.def_id()))).collect::<Vec<_>>().join(" → ")
+    }
+
+    fn report(&mut self, inst: Instance<'tcx>, rule: &'static str, span: Span, what: &str, help: Option<&str>) {
+        if !self.reported.insert((inst, rule)) {
+            return;
+        }
+        let tcx = self.tcx;
+        let kernel = tcx.item_name(self.kernel.def_id());
+        let msg = if inst == self.kernel {
+            format!("kernel `{kernel}` {what}")
+        } else {
+            format!("`{}`, reached from kernel `{kernel}`, {what}", tcx.item_name(inst.def_id()))
+        };
+        let mut diag = tcx.dcx().struct_span_err(span, msg);
+        if inst != self.kernel {
+            diag.note(format!("the path: {}", self.path(inst)));
+        }
+        if let Some(h) = help {
+            diag.help(h.to_string());
+        }
+        diag.emit();
+    }
+}
+
+/// Whether a value of `ty` holds a `float64`, directly or in a field.
+fn contains_f64<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, depth: u32) -> bool {
+    if depth > 6 {
+        return false;
+    }
+    match *ty.kind() {
+        TyKind::Float(FloatTy::F64) => true,
+        TyKind::Array(e, _) | TyKind::Slice(e) => contains_f64(tcx, e, depth + 1),
+        TyKind::Tuple(es) => es.iter().any(|&e| contains_f64(tcx, e, depth + 1)),
+        TyKind::Adt(adt, args) => adt
+            .variants()
+            .iter()
+            .any(|v| v.fields.iter().any(|f| contains_f64(tcx, f.ty(tcx, args), depth + 1))),
+        _ => false,
+    }
+}

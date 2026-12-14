@@ -183,8 +183,8 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 PatConst::Str(sym) => self.compare(block, place, pat.ty, ConstValue::Str(sym), BinOp::Eq, fail, span),
                 PatConst::Float(sym) => {
                     let f: f64 = sym.as_str().parse().unwrap_or(0.0);
-                    let bits = match pat.ty.kind() {
-                        TyKind::Float(ty::FloatTy::F32) => (f as f32).to_bits() as u128,
+                    let bits = match *pat.ty.kind() {
+                        TyKind::Float(t) => t.bits_from_f64(f),
                         _ => f.to_bits() as u128,
                     };
                     self.compare(block, place, pat.ty, ConstValue::Scalar(bits), BinOp::Eq, fail, span)

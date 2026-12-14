@@ -83,6 +83,13 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
             (Value::F32(a), Value::F32(b)) => {
                 float_op(op, *a as f64, *b as f64).map(|v| Value::F32(v as f32)).or_else(|| cmp_f(op, a.partial_cmp(b))).ok_or(()).or_else(|_| self.unsupported("this float operation"))
             }
+            (Value::Half(t, _), Value::Half(u, _)) if t == u => {
+                let t = *t;
+                let (a, b) = (l.as_f64().unwrap(), r.as_f64().unwrap());
+                // Exact operands, one rounding: correct for `+ - * / %`, as
+                // `f64` has more than twice a half format's precision.
+                float_op(op, a, b).map(|v| Value::half(t, v)).or_else(|| cmp_f(op, a.partial_cmp(&b))).ok_or(()).or_else(|_| self.unsupported("this float operation"))
+            }
             (Value::Bool(a), Value::Bool(b)) => match op {
                 BitAnd => Ok(Value::Bool(a & b)),
                 BitOr => Ok(Value::Bool(a | b)),
@@ -112,6 +119,7 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
             }
             (UnOp::Neg, Value::F64(f)) => Ok(Value::F64(-f)),
             (UnOp::Neg, Value::F32(f)) => Ok(Value::F32(-f)),
+            (UnOp::Neg, Value::Half(t, b)) => Ok(Value::Half(t, b ^ 0x8000)),
             _ => self.ub("a unary operator on the wrong kind of value"),
         }
     }
@@ -136,17 +144,18 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
             CastKind::IntToFloat => {
                 let Value::Int(i) = v else { return self.ub("a float cast of a non-integer") };
                 let x = if i.signed { i.to_i128() as f64 } else { i.bits as f64 };
-                Ok(match to.kind() {
+                Ok(match *to.kind() {
                     TyKind::Float(ty::FloatTy::F32) => Value::F32(x as f32),
+                    TyKind::Float(t @ (ty::FloatTy::F16 | ty::FloatTy::Bf16)) => {
+                        let (neg, mag) = if i.signed && i.to_i128() < 0 { (true, i.to_i128().unsigned_abs()) } else { (false, if i.signed { i.to_i128() as u128 } else { i.bits }) };
+                        let v = int_to_f64_sticky(mag);
+                        Value::half(t, if neg { -v } else { v })
+                    }
                     _ => Value::F64(x),
                 })
             }
             CastKind::FloatToInt => {
-                let f = match v {
-                    Value::F64(f) => f,
-                    Value::F32(f) => f as f64,
-                    _ => return self.ub("an integer cast of a non-float"),
-                };
+                let Some(f) = v.as_f64() else { return self.ub("an integer cast of a non-float") };
                 let Some((size, signed)) = self.int_size(to) else { return self.unsupported("this float cast") };
                 // Saturating, NaN to 0, as Rust's `as`.
                 let v = if f.is_nan() {
@@ -161,13 +170,11 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                 Ok(Value::Int(Int::new(v, size, signed)))
             }
             CastKind::FloatToFloat => {
-                let f = match v {
-                    Value::F64(f) => f,
-                    Value::F32(f) => f as f64,
-                    _ => return self.ub("a float cast of a non-float"),
-                };
-                Ok(match to.kind() {
+                let Some(f) = v.as_f64() else { return self.ub("a float cast of a non-float") };
+                // `f` is exact, so each target rounds once.
+                Ok(match *to.kind() {
                     TyKind::Float(ty::FloatTy::F32) => Value::F32(f as f32),
+                    TyKind::Float(t @ (ty::FloatTy::F16 | ty::FloatTy::Bf16)) => Value::half(t, f),
                     _ => Value::F64(f),
                 })
             }
@@ -213,6 +220,20 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
             }
         }
     }
+}
+
+/// An integer's magnitude as an `f64` that rounds to any half format the
+/// way the integer itself would: the bits past `f64`'s 53 collapse into a
+/// sticky bit, far below where a half format rounds.
+fn int_to_f64_sticky(mag: u128) -> f64 {
+    let len = 128 - mag.leading_zeros();
+    if len <= 53 {
+        return mag as f64;
+    }
+    let k = len - 53;
+    let lost = mag & ((1u128 << k) - 1);
+    let m = (mag >> k) | (lost != 0) as u128;
+    m as f64 * 2f64.powi(k as i32)
 }
 
 fn float_op(op: BinOp, a: f64, b: f64) -> Option<f64> {
