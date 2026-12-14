@@ -1,0 +1,4 @@
+ops=[1, 4, 2, 1, 13, 100, 15, 1, 1, 0, 3, 4, 3, 2]
+mixed=7 nonzero=true
+groups=16 first=192 last=192
+ok

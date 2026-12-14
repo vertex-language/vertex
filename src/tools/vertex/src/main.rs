@@ -21,12 +21,13 @@ Usage: vertex <COMMAND> [OPTIONS]
 Commands:
     new NAME [--lib]                Create a new module in folder NAME
     init [--lib] [--name NAME]      Initialize a module in the current folder
-    build [--release]               Compile the current module (library and programs)
+    build [--release] [--gpu-check] Compile the current module (library and programs)
                                     and its dependencies
-    run [DIR | FILE.vs] [--release] [-- ARGS]
+    run [DIR | FILE.vs] [--release] [--gpu-check] [-- ARGS]
                                     Build and run a program of the module (the one
                                     in DIR or the current folder), or one .vs file
-    test [FILTER...] [--release]    Build and run tests
+    test [FILTER...] [--release] [--gpu-check]
+                                    Build and run tests
     add NAME (--path DIR | --git URL [--rev R | --tag T | --branch B] [--dir SUBDIR]) [--cfg COND]
                                     Add a dependency to vs.mod
     remove NAME                     Remove a dependency from vs.mod
@@ -110,21 +111,24 @@ fn dispatch(args: &[String]) -> Result<ExitCode, String> {
         }
         "build" | "b" => {
             let mut release = false;
+            let mut gpu_check = false;
             for a in rest {
                 match a.as_str() {
                     "--release" | "-r" => release = true,
+                    "--gpu-check" => gpu_check = true,
                     "-h" | "--help" => {
-                        println!("Usage: vertex build [--release]");
+                        println!("Usage: vertex build [--release] [--gpu-check]");
                         return Ok(ExitCode::SUCCESS);
                     }
                     s => return Err(format!("unknown argument `{s}` for `vertex build`")),
                 }
             }
-            build::cmd_build(release)?;
+            build::cmd_build(release, gpu_check)?;
             Ok(ExitCode::SUCCESS)
         }
         "run" | "r" => {
             let mut release = false;
+            let mut gpu_check = false;
             let mut file: Option<String> = None;
             let mut program_dir: Option<String> = None;
             let mut prog_args: Vec<String> = Vec::new();
@@ -140,8 +144,9 @@ fn dispatch(args: &[String]) -> Result<ExitCode, String> {
                 }
                 match a.as_str() {
                     "--release" | "-r" if file.is_none() => release = true,
+                    "--gpu-check" if prog_args.is_empty() => gpu_check = true,
                     "-h" | "--help" if file.is_none() => {
-                        println!("Usage: vertex run [DIR | FILE.vs] [--release] [-- ARGS]");
+                        println!("Usage: vertex run [DIR | FILE.vs] [--release] [--gpu-check] [-- ARGS]");
                         return Ok(ExitCode::SUCCESS);
                     }
                     s if file.is_none() && program_dir.is_none() && prog_args.is_empty() && s.ends_with(".vs") => {
@@ -156,17 +161,19 @@ fn dispatch(args: &[String]) -> Result<ExitCode, String> {
                     _ => prog_args.push(a.clone()),
                 }
             }
-            build::cmd_run(file.as_deref(), program_dir.as_deref(), release, &prog_args)
+            build::cmd_run(file.as_deref(), program_dir.as_deref(), release, gpu_check, &prog_args)
         }
         "test" | "t" => {
             let mut release = false;
+            let mut gpu_check = false;
             let mut filters = Vec::new();
             for a in rest {
                 match a.as_str() {
                     "--release" | "-r" => release = true,
+                    "--gpu-check" => gpu_check = true,
                     "--bench" => filters.push("--bench".to_string()),
                     "-h" | "--help" => {
-                        println!("Usage: vertex test [FILTER...] [--bench] [--release]");
+                        println!("Usage: vertex test [FILTER...] [--bench] [--release] [--gpu-check]");
                         return Ok(ExitCode::SUCCESS);
                     }
                     "--" => {}
@@ -174,7 +181,7 @@ fn dispatch(args: &[String]) -> Result<ExitCode, String> {
                     s => filters.push(s.to_string()),
                 }
             }
-            build::cmd_test(&filters, release)
+            build::cmd_test(&filters, release, gpu_check)
         }
         "add" => {
             let mut name: Option<String> = None;

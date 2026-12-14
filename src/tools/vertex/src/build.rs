@@ -141,7 +141,16 @@ fn scaffold_project(dir: &Path, name: &str, lib: bool) -> Result<(), String> {
     Ok(())
 }
 
-pub fn cmd_build(release: bool) -> Result<(), String> {
+fn profile_subdir(release: bool, gpu_check: bool) -> &'static str {
+    match (release, gpu_check) {
+        (true, true) => "release-gpu-check",
+        (false, true) => "debug-gpu-check",
+        (true, false) => "release",
+        (false, false) => "debug",
+    }
+}
+
+pub fn cmd_build(release: bool, gpu_check: bool) -> Result<(), String> {
     let cwd = std::env::current_dir().map_err(|e| format!("could not read current directory: {e}"))?;
     let (dir, m) = Manifest::find_from(&cwd)?;
     if let Some(ws) = &m.workspace
@@ -150,12 +159,12 @@ pub fn cmd_build(release: bool) -> Result<(), String> {
         for member in &ws.members {
             let mdir = dir.join(member);
             let mm = Manifest::load(&mdir.join("vs.mod"))?;
-            build_module(&mdir, &mm, &dir.join("target"), &dir.join("vs.sum"), release, Build::All)?;
+            build_module(&mdir, &mm, &dir.join("target"), &dir.join("vs.sum"), release, gpu_check, Build::All)?;
         }
         return Ok(());
     }
     let (target_root, lock_path) = target_and_lock_roots(&dir);
-    build_module(&dir, &m, &target_root, &lock_path, release, Build::All)?;
+    build_module(&dir, &m, &target_root, &lock_path, release, gpu_check, Build::All)?;
     Ok(())
 }
 
@@ -202,12 +211,13 @@ fn build_module(
     target_root: &Path,
     lock_path: &Path,
     release: bool,
+    gpu_check: bool,
     which: Build<'_>,
 ) -> Result<Vec<(Program, PathBuf)>, String> {
     let module = m.module.as_ref().ok_or("`vs.mod` has no `module` line")?;
     let graph = resolve::resolve(dir, m, lock_path, UpdateMode::Locked, false)?;
     let targets = targets_of(dir, module)?;
-    let profile_dir = target_root.join(if release { "release" } else { "debug" });
+    let profile_dir = target_root.join(profile_subdir(release, gpu_check));
     fs::create_dir_all(&profile_dir)
         .map_err(|e| format!("could not create `{}`: {e}", profile_dir.display()))?;
     build_dependencies(&graph, &profile_dir, release)?;
@@ -235,6 +245,7 @@ fn build_module(
             output: &out,
             release,
             test: false,
+            gpu_check,
             graph: &graph,
             deps_from: Some(&profile_dir),
             extra_extern: None,
@@ -265,6 +276,7 @@ fn build_module(
             output: &out,
             release,
             test: false,
+            gpu_check,
             graph: &graph,
             deps_from: Some(&profile_dir),
             extra_extern: lib_meta.as_deref().map(|meta| (module.name.as_str(), meta)),
@@ -282,7 +294,7 @@ fn own_metadata(profile_dir: &Path, name: &str) -> PathBuf {
 }
 
 /// `vertex run file.vs`, `vertex run [DIR]`: builds and runs one program.
-pub fn cmd_run(file: Option<&str>, program_dir: Option<&str>, release: bool, prog_args: &[String]) -> Result<ExitCode, String> {
+pub fn cmd_run(file: Option<&str>, program_dir: Option<&str>, release: bool, gpu_check: bool, prog_args: &[String]) -> Result<ExitCode, String> {
     if let Some(path_str) = file {
         let path = PathBuf::from(path_str);
         if !path.is_file() {
@@ -307,6 +319,7 @@ pub fn cmd_run(file: Option<&str>, program_dir: Option<&str>, release: bool, pro
             output: &out,
             release,
             test: false,
+            gpu_check,
             graph: &empty,
             deps_from: None,
             extra_extern: None,
@@ -316,7 +329,7 @@ pub fn cmd_run(file: Option<&str>, program_dir: Option<&str>, release: bool, pro
             let _ = fs::remove_dir_all(&tmp_dir);
             return Err(e);
         }
-        let code = run_binary(&out, prog_args);
+        let code = run_binary(&out, prog_args, gpu_check);
         let _ = fs::remove_dir_all(&tmp_dir);
         return code;
     }
@@ -331,8 +344,8 @@ pub fn cmd_run(file: Option<&str>, program_dir: Option<&str>, release: bool, pro
     let targets = targets_of(&dir, module)?;
     let program = pick_program(&dir, &targets, &at, program_dir.is_some())?;
     let (target_root, lock_path) = target_and_lock_roots(&dir);
-    let built = build_module(&dir, &m, &target_root, &lock_path, release, Build::Program(&program))?;
-    run_binary(&built[0].1, prog_args)
+    let built = build_module(&dir, &m, &target_root, &lock_path, release, gpu_check, Build::Program(&program))?;
+    run_binary(&built[0].1, prog_args, gpu_check)
 }
 
 /// The program `vertex run` means: the one whose folder `at` is in, else
@@ -367,7 +380,7 @@ fn pick_program(dir: &Path, targets: &Targets, at: &Path, named: bool) -> Result
     }
 }
 
-pub fn cmd_test(filters: &[String], release: bool) -> Result<ExitCode, String> {
+pub fn cmd_test(filters: &[String], release: bool, gpu_check: bool) -> Result<ExitCode, String> {
     let cwd = std::env::current_dir().map_err(|e| format!("could not read current directory: {e}"))?;
     let (dir, m) = Manifest::find_from(&cwd)?;
     if let Some(ws) = &m.workspace
@@ -376,7 +389,7 @@ pub fn cmd_test(filters: &[String], release: bool) -> Result<ExitCode, String> {
         for member in &ws.members {
             let mdir = dir.join(member);
             let mm = Manifest::load(&mdir.join("vs.mod"))?;
-            let code = test_module(&mdir, &mm, &dir.join("target"), &dir.join("vs.sum"), filters, release)?;
+            let code = test_module(&mdir, &mm, &dir.join("target"), &dir.join("vs.sum"), filters, release, gpu_check)?;
             if code != ExitCode::SUCCESS {
                 return Ok(code);
             }
@@ -384,7 +397,7 @@ pub fn cmd_test(filters: &[String], release: bool) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     let (target_root, lock_path) = target_and_lock_roots(&dir);
-    test_module(&dir, &m, &target_root, &lock_path, filters, release)
+    test_module(&dir, &m, &target_root, &lock_path, filters, release, gpu_check)
 }
 
 fn test_module(
@@ -394,11 +407,12 @@ fn test_module(
     lock_path: &Path,
     filters: &[String],
     release: bool,
+    gpu_check: bool,
 ) -> Result<ExitCode, String> {
     let module = m.module.as_ref().ok_or("`vs.mod` has no `module` line")?;
     let graph = resolve::resolve(dir, m, lock_path, UpdateMode::Locked, false)?;
     let targets = targets_of(dir, module)?;
-    let profile_dir = target_root.join(if release { "release" } else { "debug" }).join("deps");
+    let profile_dir = target_root.join(profile_subdir(release, gpu_check)).join("deps");
     fs::create_dir_all(&profile_dir)
         .map_err(|e| format!("could not create `{}`: {e}", profile_dir.display()))?;
     let base_dir = profile_dir.parent().unwrap_or(&profile_dir).to_path_buf();
@@ -423,12 +437,13 @@ fn test_module(
         output: &unit_bin,
         release,
         test: true,
+        gpu_check,
         graph: &graph,
         deps_from: Some(&base_dir),
         extra_extern: None,
         emit: None,
     })?;
-    let code = run_binary(&unit_bin, filters)?;
+    let code = run_binary(&unit_bin, filters, gpu_check)?;
     if code != ExitCode::SUCCESS {
         return Ok(code);
     }
@@ -445,12 +460,13 @@ fn test_module(
             output: &test_bin,
             release,
             test: true,
+            gpu_check,
             graph: &graph,
             deps_from: Some(&base_dir),
             extra_extern: Some((&module.name, lib_root)),
             emit: None,
         })?;
-        let code = run_binary(&test_bin, filters)?;
+        let code = run_binary(&test_bin, filters, gpu_check)?;
         if code != ExitCode::SUCCESS {
             return Ok(code);
         }
@@ -631,6 +647,7 @@ struct VscInvocation<'a> {
     output: &'a Path,
     release: bool,
     test: bool,
+    gpu_check: bool,
     graph: &'a ResolvedGraph,
     /// The profile folder holding the dependencies' metadata.
     deps_from: Option<&'a Path>,
@@ -649,6 +666,9 @@ fn run_vsc(inv: &VscInvocation<'_>) -> Result<(), String> {
     }
     if inv.test {
         cmd.arg("--test");
+    }
+    if inv.gpu_check {
+        cmd.arg("-Z").arg("gpu-check");
     }
     if let Some(emit) = inv.emit {
         cmd.arg(format!("--emit={emit}"));
@@ -678,9 +698,13 @@ fn run_vsc(inv: &VscInvocation<'_>) -> Result<(), String> {
     Ok(())
 }
 
-fn run_binary(bin: &Path, args: &[String]) -> Result<ExitCode, String> {
-    let status = Command::new(bin)
-        .args(args)
+fn run_binary(bin: &Path, args: &[String], gpu_check: bool) -> Result<ExitCode, String> {
+    let mut cmd = Command::new(bin);
+    cmd.args(args);
+    if gpu_check {
+        cmd.env("VERTEX_GPU", "cpu").env("VERTEX_GPU_CHECK", "1");
+    }
+    let status = cmd
         .status()
         .map_err(|e| format!("failed to run `{}`: {e}", bin.display()))?;
     match status.code() {

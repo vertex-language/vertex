@@ -547,6 +547,11 @@ fn optimized_build_with_several_codegen_units() {
 /// build, fails, or prints other than its `.stdout` file.
 #[cfg(any(unix, windows))]
 fn program_failures(root: &Path, dirs: &[&str], args: &[&str]) -> Vec<String> {
+    program_failures_with_env(root, dirs, args, &[])
+}
+
+#[cfg(any(unix, windows))]
+fn program_failures_with_env(root: &Path, dirs: &[&str], args: &[&str], envs: &[(&str, &str)]) -> Vec<String> {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests");
     let mut programs: Vec<PathBuf> = dirs
         .iter()
@@ -574,7 +579,11 @@ fn program_failures(root: &Path, dirs: &[&str], args: &[&str]) -> Vec<String> {
                     if !build.status.success() {
                         return Some(format!("{name}: build failed\n{}", String::from_utf8_lossy(&build.stderr)));
                     }
-                    let run = Command::new(work.join(exe("main"))).output().unwrap();
+                    let mut run_cmd = Command::new(work.join(exe("main")));
+                    for &(k, v) in envs {
+                        run_cmd.env(k, v);
+                    }
+                    let run = run_cmd.output().unwrap();
                     let expected = fs::read_to_string(program.with_extension("stdout")).unwrap_or_default();
                     let stdout = String::from_utf8_lossy(&run.stdout);
                     if run.status.success() && stdout == expected {
@@ -616,26 +625,178 @@ fn std_programs_on_windows() {
 }
 
 /// The `tests/gpu` programs print what they should on this machine's GPU:
-/// Metal on macOS, an NVIDIA GPU through the CUDA driver on Linux. Without
-/// one they're skipped, unless `VERTEX_REQUIRE_GPU` is set (as on the T4
-/// box), where that's a failure.
+/// Metal on macOS, an NVIDIA GPU through the CUDA driver on Linux, or the
+/// CPU fallback automatically when no hardware GPU is present. When
+/// `VERTEX_REQUIRE_GPU` is set (as on the T4 box), forces the hardware
+/// backend so a missing driver fails rather than silently falling back.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn gpu_programs() {
     let root = temp_dir("gpu_programs");
     let required = std::env::var_os("VERTEX_REQUIRE_GPU").is_some();
-    let failures: Vec<String> = program_failures(&root, &["gpu"], &[])
-        .into_iter()
-        .filter(|f| {
-            let skip = !required && f.contains("Error: NoDevice");
-            if skip {
-                eprintln!("skipped (no GPU): {}", f.lines().next().unwrap_or(""));
-            }
-            !skip
-        })
-        .collect();
+    let envs: Vec<(&str, &str)> = if required {
+        let hw = if cfg!(target_os = "macos") { "metal" } else { "cuda" };
+        vec![("VERTEX_GPU", hw)]
+    } else {
+        vec![]
+    };
+    let failures = program_failures_with_env(&root, &["gpu"], &[], &envs);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     let _ = fs::remove_dir_all(&root);
+}
+
+/// Every `tests/gpu` program prints the exact same output on the CPU fallback
+/// (`VERTEX_GPU=cpu`), with no GPU hardware required (`proposed_vertex_gpu.md` §6.5).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn gpu_programs_on_cpu_fallback() {
+    let root = temp_dir("gpu_programs_cpu");
+    let failures = program_failures_with_env(&root, &["gpu"], &[], &[("VERTEX_GPU", "cpu")]);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// `--gpu-check` (`-Z gpu-check`) passes on every race-free `tests/gpu`
+/// program, catches both device-buffer and `group var` data races in
+/// `vertex run --gpu-check`, and runs GPU `@test`s in `vertex test` and
+/// `vertex test --gpu-check` on the CPU fallback (`proposed_vertex_gpu.md` §6.5).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn gpu_check_cli_and_tests() {
+    // 1. All `tests/gpu` programs pass with zero false positives under `-Z gpu-check`.
+    let root = temp_dir("gpu_check_all");
+    let failures = program_failures_with_env(
+        &root,
+        &["gpu"],
+        &["-Z", "gpu-check"],
+        &[("VERTEX_GPU", "cpu"), ("VERTEX_GPU_CHECK", "1")],
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let _ = fs::remove_dir_all(&root);
+
+    // 2. `vertex run --gpu-check` catches device-buffer and `group var` races
+    //    while passing on a properly synchronized kernel.
+    let race_dir = temp_dir("gpu_check_races");
+    fs::create_dir_all(&race_dir).unwrap();
+    let race_file = race_dir.join("races.vs");
+    fs::write(
+        &race_file,
+        r#"package main
+
+import "gpu"
+
+kernel func deviceWriteRace(xs: &mut [uint32]) {
+    xs[0] = gpu.index() as uint32
+}
+
+@groupSize(64)
+kernel func groupRace(xs: &mut [uint32]) {
+    group var tile: [uint32; 64]
+    let l = gpu.localIndex()
+    tile[l] = l as uint32
+    xs[gpu.index()] = tile[63 - l]
+}
+
+@groupSize(64)
+kernel func groupOk(xs: &mut [uint32]) {
+    group var tile: [uint32; 64]
+    let l = gpu.localIndex()
+    tile[l] = l as uint32
+    gpu.barrier()
+    xs[gpu.index()] = tile[63 - l]
+}
+
+func show(tag: &string, r: gpu.Result<()>) {
+    match r {
+        Ok(()) => println("{}: ok", tag)
+        Err(gpu.Error.Panic { kernel, message, .. }) => println("{}: {} => {}", tag, kernel, message)
+        Err(e) => println("{}: {:?}", tag, e)
+    }
+}
+
+func main() {
+    var xs: Vec<uint32> = vec[0; 64]
+    show("device", deviceWriteRace.launchBlocking(64, (&mut xs,)))
+    show("group", groupRace.launchBlocking(64, (&mut xs,)))
+    show("ok", groupOk.launchBlocking(64, (&mut xs,)))
+}
+"#,
+    )
+    .unwrap();
+    let out = Command::new(vertex_bin())
+        .args(["run", "--gpu-check", "races.vs"])
+        .current_dir(&race_dir)
+        .env("VSC", vsc_bin())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "vertex run --gpu-check failed:\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("device: deviceWriteRace => data race detected"), "{stdout}");
+    assert!(stdout.contains("group: groupRace => data race detected"), "{stdout}");
+    assert!(stdout.contains("ok: ok"), "{stdout}");
+    let _ = fs::remove_dir_all(&race_dir);
+
+    // 3. `vertex test` with `VERTEX_GPU=cpu` and `vertex test --gpu-check` pass
+    //    on a module whose `@test` functions launch GPU kernels.
+    let mod_dir = temp_dir("gpu_unit_tests");
+    fs::create_dir_all(&mod_dir).unwrap();
+    fs::write(mod_dir.join("vs.mod"), "module gputest\nversion 0.1.0\n").unwrap();
+    fs::write(
+        mod_dir.join("gputest.vs"),
+        r#"package gputest
+
+import "gpu"
+import "gpu/subgroup"
+
+@groupSize(64)
+kernel func addOne(xs: &mut [float32]) {
+    group var tile: [float32; 64]
+    let l = gpu.localIndex()
+    let i = gpu.index()
+    tile[l] = if i < xs.len() { xs[i] + 1.0 } else { 0.0 }
+    gpu.barrier()
+    if i < xs.len() {
+        xs[i] = tile[l]
+    }
+}
+
+@test
+func runsOnCpuFallback() {
+    var xs: Vec<float32> = vec[1.0, 2.0, 3.0, 4.0]
+    addOne.launchBlocking(xs.len(), (&mut xs,)).unwrap()
+    assertEq(xs[0], 2.0)
+    assertEq(xs[3], 5.0)
+}
+"#,
+    )
+    .unwrap();
+    let t_cpu = Command::new(vertex_bin())
+        .arg("test")
+        .current_dir(&mod_dir)
+        .env("VSC", vsc_bin())
+        .env("VERTEX_GPU", "cpu")
+        .output()
+        .unwrap();
+    assert!(
+        t_cpu.status.success(),
+        "vertex test (VERTEX_GPU=cpu) failed:\n{}\n{}",
+        String::from_utf8_lossy(&t_cpu.stdout),
+        String::from_utf8_lossy(&t_cpu.stderr),
+    );
+    let t_chk = Command::new(vertex_bin())
+        .args(["test", "--gpu-check"])
+        .current_dir(&mod_dir)
+        .env("VSC", vsc_bin())
+        .output()
+        .unwrap();
+    assert!(
+        t_chk.status.success(),
+        "vertex test --gpu-check failed:\n{}\n{}",
+        String::from_utf8_lossy(&t_chk.stdout),
+        String::from_utf8_lossy(&t_chk.stderr),
+    );
+    let _ = fs::remove_dir_all(&mod_dir);
 }
 
 /// A program's kernels are device code: host code launches them and can't
