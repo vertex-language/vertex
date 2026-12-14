@@ -2279,8 +2279,20 @@ func main() -> gpu.Result<()> {
   - Linux: an NVIDIA GPU, through the driver's `libcuda.so.1`. The kernels
     are built as PTX for `sm_75`, which the driver compiles for whatever GPU
     it finds (Turing and newer), so no CUDA toolkit is needed.
-  - Elsewhere, or with no GPU, `launchBlocking` returns
-    `Err(gpu.Error.NoDevice)`.
+  - Anywhere, or when no hardware GPU is present: the built-in CPU fallback
+    (`gpu.Backend.Cpu`). Kernels are also compiled for the host CPU beside
+    the program and run workgroups in parallel on a thread pool, splitting
+    kernels at `gpu.barrier()` and `gpu/subgroup` operations into
+    cooperative work-item loops with 32-lane subgroups.
+  - `VERTEX_GPU=cpu|metal|cuda` forces a backend (when unset, the runtime
+    picks the hardware GPU if present and falls back to CPU automatically).
+    `gpu.devices()` includes the CPU fallback device so host code can target
+    it explicitly with `kernel.on(&cpuDevice)`.
+- Checking kernels on CPU: `vertex run --gpu-check`, `vertex test --gpu-check`,
+  and `vsc -Z gpu-check` instrument device-buffer and `group var` memory
+  accesses with per-byte shadow memory and re-verify barrier/subgroup
+  uniformity at run time on the CPU fallback, returning `Err(gpu.Error.Panic)`
+  on data races or non-uniform barriers.
 - The GPU libraries are loaded when the first kernel is launched, never
   linked, so the program starts on machines without them.
 - A program's kernels must pass the checks below for the host's GPU even
