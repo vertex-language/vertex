@@ -530,10 +530,14 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
                     return Some(Selection::Ambiguous);
                 }
                 if !is_int(rhs) {
-                    return Some(Selection::NoSolution);
+                    // Not the built-in shift; a library's impl may still
+                    // apply (`implement Shl<Amount> for uint32`).
+                    return None;
                 }
             } else if infcx.commit_if_ok(|| infcx.unify(rhs, self_ty)).is_err() {
-                return Some(Selection::NoSolution);
+                // Not the built-in operator: a library's impl may still
+                // apply (`implement Mul<&Tensor<float32>> for float32`).
+                return None;
             }
         }
         Some(Selection::Selected(Candidate::Builtin, Vec::new()))
