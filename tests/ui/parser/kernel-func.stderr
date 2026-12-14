@@ -1,0 +1,18 @@
+error: a `kernel func` can't have a receiver
+  --> $DIR/kernel-func.vs:17:1
+   |
+17 | kernel func (g: &Grid) fill(out: &mut [uint]) {} //~ ERROR a `kernel func` can't have a receiver
+   | ^^^^^^
+   |
+   = help: a kernel is launched from the host, not called on a value: take the value as a parameter
+
+error: a `kernel func` must be a top-level function
+  --> $DIR/kernel-func.vs:20:5
+   |
+20 |     kernel func fill(&self, out: &mut [uint]) {} //~ ERROR a `kernel func` must be a top-level function
+   |     ^^^^^^
+   |
+   = help: move it out of the block, and take what it needs as parameters
+
+error: aborting due to 2 previous errors
+

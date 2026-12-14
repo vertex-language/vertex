@@ -113,6 +113,14 @@ pub fn codegen_and_write_module(
             if let Err(err) = fs::write(&asm_path, text) {
                 sess.dcx().fatal(format!("failed to write AIR text `{}`: {err}", asm_path.display()));
             }
+        } else if obs_mod.target.arch == obsidian::ir::Arch::NvPtx64 {
+            let text = compile_ptx(sess, obs_mod);
+            if let Some(parent) = asm_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Err(err) = fs::write(&asm_path, text) {
+                sess.dcx().fatal(format!("failed to write PTX `{}`: {err}", asm_path.display()));
+            }
         } else {
             write_obs_ir(sess, obs_mod, &asm_path);
         }
@@ -132,7 +140,7 @@ pub fn codegen_and_write_module(
     let emit_obj = if let Some(artifacts) = in_memory
         && emit_obj
         && !keep_file
-        && obs_mod.target.arch != obsidian::ir::Arch::Air64
+        && !obs_mod.target.arch.is_gpu()
     {
         artifacts.lock().unwrap().push(obsidian::compile_module_to_artifact(obs_mod));
         false
@@ -174,6 +182,8 @@ fn write_native_object(sess: &Session, module: &obsidian::ir::Module, path: &Pat
     let bytes = if module.target.arch == obsidian::ir::Arch::Air64 {
         obsidian::codegen_air::compile_metallib(module, &Default::default())
             .unwrap_or_else(|e| sess.dcx().fatal(format!("AIR metallib compilation failed: {e}")))
+    } else if module.target.arch == obsidian::ir::Arch::NvPtx64 {
+        compile_ptx(sess, module).into_bytes()
     } else {
         obsidian::compile_module_to_object(module)
     };
@@ -183,4 +193,10 @@ fn write_native_object(sess: &Session, module: &obsidian::ir::Module, path: &Pat
             path.display()
         ));
     }
+}
+
+/// PTX text for an `nvptx64` module, with IEEE math (no `--use_fast_math`).
+fn compile_ptx(sess: &Session, module: &obsidian::ir::Module) -> String {
+    obsidian::codegen_nvptx::compile_ptx(module, &Default::default())
+        .unwrap_or_else(|e| sess.dcx().fatal(format!("PTX compilation failed: {e}")))
 }

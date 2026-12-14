@@ -36,11 +36,12 @@ Vertex. It covers `.vs` source files. The formal grammar is
 20. [Visibility and naming](#visibility-and-naming)
 21. [Threads and async](#threads-and-async)
 22. [Networking](#networking)
-23. [`unsafe` and C](#unsafe-and-c)
-24. [Using Vertex from Rust](#using-vertex-from-rust)
-25. [Built-ins](#built-ins)
-26. [A complete program](#a-complete-program)
-27. [Quick reference](#quick-reference)
+23. [GPU kernels](#gpu-kernels)
+24. [`unsafe` and C](#unsafe-and-c)
+25. [Using Vertex from Rust](#using-vertex-from-rust)
+26. [Built-ins](#built-ins)
+27. [A complete program](#a-complete-program)
+28. [Quick reference](#quick-reference)
 
 ---
 
@@ -2158,6 +2159,63 @@ generically across TCP, Unix sockets and TLS. `listener.incoming()` yields an
 async stream implementing `core.async_iter.AsyncIterator` (with `.next().await`).
 `Readiness` in `task` is the reactor's public face (tokio's `AsyncFd`) for other
 non-blocking descriptors.
+
+---
+
+## GPU kernels
+
+A `kernel func` runs on a GPU, once per thread of a launch. `import "gpu"`
+says which thread this is; `import "gpu/subgroup"` exchanges values between
+the lanes of a subgroup (CUDA's warp, Metal's SIMD-group).
+
+```vertex
+package kernels
+
+import "gpu"
+import "gpu/subgroup"
+
+kernel func saxpy(a: float32, x: &[float32], y: &mut [float32]) {
+    let i = gpu.index()
+    if i < y.len() {
+        y[i] = a * x[i] + y[i]
+    }
+}
+
+kernel func subgroupSums(x: &[float32], sums: &mut [float32]) {
+    let i = gpu.index()
+    let s = subgroup.sum(x[i])
+    if subgroup.isFirst() {
+        sums[i / gpu.subgroupSize()] = s
+    }
+}
+```
+
+Build it for a GPU with `--target`:
+
+```
+vsc --target air64-apple-macos14 --crate-type cdylib -O kernels.vs    # kernels.metallib, for Metal
+vsc --target nvptx64-nvidia-cuda --crate-type cdylib -O kernels.vs    # kernels.ptx, for NVIDIA (sm_75; -sm80 etc. for newer)
+```
+
+Notes:
+
+- `kernel func f` is `@kernel func f`. It must be a top-level function with
+  no receiver, and `kernel` is a keyword only right before `func`.
+- A slice parameter is a GPU buffer and its length, so `y.len()` and bounds
+  checks work. A scalar parameter is passed by value.
+- `gpu` has `index()` (the thread's index along `x`), `globalId()`,
+  `localId()`, `groupId()`, `groupSize()`, `gridGroups()` and `gridSize()`
+  (each a `gpu.Dim3`), `localIndex()`, `laneId()`, `subgroupId()`,
+  `subgroupSize()`, `subgroups()` and `barrier()`.
+- `subgroup` has `sum`, `min`, `max`, `inclusiveSum`, `exclusiveSum`,
+  `shuffle`, `shuffleXor`, `shuffleUp`, `shuffleDown`, `broadcast`,
+  `broadcastFirst`, `ballot`, `any`, `all`, `isFirst` and `barrier`, on
+  `int32`, `uint32` and `float32`. Every active lane must make the same call.
+- A GPU target builds against `core` only, as if the package said `@noStd`:
+  no heap, no I/O. `@cfg(gpu = "apple")` and `@cfg(gpu = "nvidia")` choose
+  vendor code.
+- Launching kernels from a host program (`saxpy.launch(...)`) is planned; see
+  the GPU proposal in the `todo` repository.
 
 ---
 

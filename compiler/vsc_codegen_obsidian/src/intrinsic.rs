@@ -144,6 +144,69 @@ fn codegen_named_intrinsic<'a, 'tcx>(
             });
             true
         }
+        // Subgroup operations. `core`'s `gpu/subgroup` only instantiates
+        // these for `int32`, `uint32` and `float32` (its sealed `Lane` trait),
+        // the types every GPU backend has.
+        "gpu_reduce_add" | "gpu_reduce_min" | "gpu_reduce_max" | "gpu_scan_incl_add"
+        | "gpu_scan_excl_add" | "gpu_broadcast_first" => {
+            use obsidian::ir::GpuOp as G;
+            let Some(arg) = args.first() else { return false };
+            let OperandValue::Immediate(v) = arg.val else { return false };
+            let elem = arg.layout.ty;
+            let signed = matches!(elem.kind(), TyKind::Int(_));
+            let float = matches!(elem.kind(), TyKind::Float(_));
+            let op = match (name, float, signed) {
+                ("gpu_reduce_add", ..) => G::ReduceAdd,
+                ("gpu_reduce_min", true, _) => G::ReduceMin,
+                ("gpu_reduce_min", false, true) => G::ReduceMinS,
+                ("gpu_reduce_min", false, false) => G::ReduceMinU,
+                ("gpu_reduce_max", true, _) => G::ReduceMax,
+                ("gpu_reduce_max", false, true) => G::ReduceMaxS,
+                ("gpu_reduce_max", false, false) => G::ReduceMaxU,
+                ("gpu_scan_incl_add", ..) => G::ScanInclAdd,
+                ("gpu_scan_excl_add", ..) => G::ScanExclAdd,
+                _ => G::BroadcastFirst,
+            };
+            let res = bx.gpu_subgroup(op, v, None);
+            bx.store_operand(OperandValue::Immediate(res), dest);
+            true
+        }
+        "gpu_shuffle" | "gpu_shuffle_xor" | "gpu_shuffle_up" | "gpu_shuffle_down" | "gpu_broadcast" => {
+            use obsidian::ir::GpuOp as G;
+            let [a, lane] = args else { return false };
+            let (OperandValue::Immediate(v), OperandValue::Immediate(l)) = (a.val, lane.val) else {
+                return false;
+            };
+            let op = match name {
+                "gpu_shuffle" => G::Shuffle,
+                "gpu_shuffle_xor" => G::ShuffleXor,
+                "gpu_shuffle_up" => G::ShuffleUp,
+                "gpu_shuffle_down" => G::ShuffleDown,
+                _ => G::Broadcast,
+            };
+            let res = bx.gpu_subgroup(op, v, Some(l));
+            bx.store_operand(OperandValue::Immediate(res), dest);
+            true
+        }
+        "gpu_ballot" | "gpu_any" | "gpu_all" => {
+            use obsidian::ir::GpuOp as G;
+            let Some(OperandValue::Immediate(c)) = args.first().map(|a| a.val) else {
+                return false;
+            };
+            let op = match name {
+                "gpu_ballot" => G::Ballot,
+                "gpu_any" => G::Any,
+                _ => G::All,
+            };
+            let res = bx.gpu_vote(op, c);
+            bx.store_operand(OperandValue::Immediate(res), dest);
+            true
+        }
+        "gpu_is_first" => {
+            let res = bx.gpu_is_first();
+            bx.store_operand(OperandValue::Immediate(res), dest);
+            true
+        }
         "gpu_subgroup_barrier" => {
             bx.with_func(|func| {
                 func.gpu_subgroup_barrier(

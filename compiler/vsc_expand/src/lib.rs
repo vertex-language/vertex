@@ -81,7 +81,10 @@ pub fn expand_crate_with_metadata(
         }
     }
     let no_core = root_name == "core" || has_package_attr(&krate.root, "noCore");
-    let no_alloc = no_core || root_name == "alloc" || has_package_attr(&krate.root, "noStd");
+    // A GPU has no heap or OS, so a package built for one gets only `core`,
+    // as if it said `@noStd`.
+    let gpu = ecfg.cfg.contains(Symbol::intern("target_family"), Some(Symbol::intern("gpu")));
+    let no_alloc = no_core || root_name == "alloc" || gpu || has_package_attr(&krate.root, "noStd");
     let no_std = no_alloc || root_name == "std";
     for &(name, path) in std_libs {
         let wanted = match name {

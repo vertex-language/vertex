@@ -1,8 +1,8 @@
 //! Items.
 
-use vsc_ast::token::{Delimiter, TokenKind};
+use vsc_ast::token::{AttrStyle, Delimiter, TokenKind};
 use vsc_ast::{
-    AngleBracketedArg, AssocItem, AssocItemKind, AttrVec, BindingMode, ByRef, Const, ConstItem, DUMMY_NODE_ID, EnumDef,
+    AngleBracketedArg, AssocItem, AssocItemKind, AttrArgs, AttrKind, Attribute, NormalAttr, Path, AttrVec, BindingMode, ByRef, Const, ConstItem, DUMMY_NODE_ID, EnumDef,
     Extern, FieldDef, Fn, FnDecl, FnHeader, FnRetTy, FnSig, ForeignItem, ForeignItemKind, ForeignMod, GenericArg,
     GenericArgs, Generics, Impl, ImplOrigin, Item, ItemKind, MutTy, Mutability, P, Param, Pat, PatKind, Safety,
     StaticItem, Trait, TraitRef, Ty, TyAlias, TyKind, Variant, VariantData, Visibility, VisibilityKind,
@@ -64,9 +64,12 @@ impl<'a> Parser<'a> {
     }
 
     /// `const? async? (unsafe|safe)? (extern "abi"?)? func Name` or
-    /// `… func (receiver) Name`.
+    /// `… func (receiver) Name`, or `kernel func Name`.
     pub fn check_fn_front_matter(&self) -> bool {
         let mut i = 0;
+        if self.check_kernel_func() {
+            i += 1;
+        }
         if self.look_ahead(i).is_keyword(kw::Const) {
             i += 1;
         }
@@ -217,6 +220,27 @@ impl<'a> Parser<'a> {
     ) -> PResult<'a, (ItemKind, AttrVec, Visibility)> {
         let inherited = Visibility::inherited(lo.shrink_to_lo());
         if self.check_fn_front_matter() {
+            let mut attrs = attrs;
+            if self.check_kernel_func() {
+                // `kernel func f` is `@kernel func f`.
+                let span = self.token.span;
+                self.bump();
+                attrs.push(Attribute {
+                    kind: AttrKind::Normal(P::new(NormalAttr {
+                        unsafety: Safety::Default,
+                        path: Path::from_ident(Ident::new(sym::kernel, span)),
+                        args: AttrArgs::Empty,
+                    })),
+                    style: AttrStyle::Outer,
+                    span,
+                });
+                if self.look_ahead(1).kind == TokenKind::OpenParen {
+                    self.dcx()
+                        .struct_span_err(span, "a `kernel func` can't have a receiver")
+                        .with_help("a kernel is launched from the host, not called on a value: take the value as a parameter")
+                        .emit();
+                }
+            }
             return match self.parse_fn(true)? {
                 (f, None) => Ok((ItemKind::Fn(P::new(f)), attrs, vis)),
                 (f, Some(receiver)) => {
@@ -273,6 +297,12 @@ impl<'a> Parser<'a> {
     // Functions
     // -----------------------------------------------------------------------
 
+    /// `kernel` right before `func`. Only there is it a keyword, so `kernel`
+    /// stays an ordinary name everywhere else.
+    pub fn check_kernel_func(&self) -> bool {
+        self.token.is_keyword(sym::kernel) && self.look_ahead(1).is_keyword(kw::Func)
+    }
+
     fn parse_fn_header(&mut self) -> FnHeader {
         let mut header = FnHeader::default();
         if self.eat_keyword(kw::Const) {
@@ -299,6 +329,15 @@ impl<'a> Parser<'a> {
     /// `func Name<G>(params) -> T where … { body }`, maybe with a flat receiver.
     /// Returns the function and its receiver, if it had one.
     pub fn parse_fn(&mut self, allow_receiver: bool) -> PResult<'a, (Fn, Option<Param>)> {
+        if self.check_kernel_func() {
+            // Item level takes `kernel` before calling here, so this is a
+            // method in a trait or `implement` block.
+            self.dcx()
+                .struct_span_err(self.token.span, "a `kernel func` must be a top-level function")
+                .with_help("move it out of the block, and take what it needs as parameters")
+                .emit();
+            self.bump();
+        }
         let lo = self.token.span;
         let header = self.parse_fn_header();
         if self.check_keyword(kw::Fn) {

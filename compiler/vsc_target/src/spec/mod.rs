@@ -25,6 +25,7 @@ pub enum Arch {
     Wasm32,
     Wasm64,
     Air64,
+    NvPtx64,
     Other(String),
 }
 
@@ -43,6 +44,7 @@ impl Arch {
             Arch::Wasm32 => "wasm32",
             Arch::Wasm64 => "wasm64",
             Arch::Air64 => "air64",
+            Arch::NvPtx64 => "nvptx64",
             Arch::Other(s) => s,
         }
     }
@@ -111,6 +113,8 @@ pub enum BinaryFormat {
     Coff,
     Wasm,
     MetalLib,
+    /// PTX text, which the NVIDIA driver compiles when it loads it.
+    Ptx,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -377,6 +381,7 @@ impl Target {
             "x86_64-pc-windows-msvc" => Ok(x86_64_pc_windows_msvc()),
             "aarch64-pc-windows-msvc" => Ok(aarch64_pc_windows_msvc()),
             t if t.starts_with("air64") => air64_apple(t),
+            t if t.starts_with("nvptx64") => nvptx64_nvidia_cuda(t),
             other => Err(format!("unsupported target triple `{other}`")),
         }
     }
@@ -669,4 +674,62 @@ fn air64_apple(triple: &str) -> Result<Target, String> {
         arch: Arch::Air64,
         options: opts,
     })
+}
+
+/// `nvptx64-nvidia-cuda`, optionally with `-smNN` and `-ptxX.Y`
+/// (`nvptx64-nvidia-cuda-sm80`): obsidian's spelling, which it parses.
+fn nvptx64_nvidia_cuda(triple: &str) -> Result<Target, String> {
+    if obsidian_nvptx_rest_ok(triple).is_none() {
+        return Err(format!("unsupported nvptx64 target triple `{triple}`"));
+    }
+    let opts = TargetOptions {
+        os: Os::Other("cuda".to_string()),
+        env: Env::Unspecified,
+        vendor: "nvidia".to_string(),
+        families: vec!["gpu"],
+        binary_format: BinaryFormat::Ptx,
+        dynamic_linking: false,
+        executables: false,
+        dll_prefix: "",
+        dll_suffix: ".ptx",
+        exe_suffix: ".ptx",
+        staticlib_prefix: "",
+        staticlib_suffix: ".ptx",
+        has_thread_local: false,
+        max_atomic_width: Some(64),
+        panic_strategy: PanicStrategy::ImmediateAbort,
+        ..TargetOptions::default()
+    };
+    Ok(Target {
+        triple: triple.to_string(),
+        target_triple: triple.to_string(),
+        pointer_width: 64,
+        data_layout: "e-p:64:64:64-i8:8:8-i16:16:16-i32:32:32-i64:64:64-i128:128:128-f32:32:32-f64:64:64-n16:32:64"
+            .to_string(),
+        arch: Arch::NvPtx64,
+        options: opts,
+    })
+}
+
+/// Checks the parts after `nvptx64` the way obsidian's `parse_nvptx_triple`
+/// does, so a bad triple fails here and not in codegen.
+fn obsidian_nvptx_rest_ok(triple: &str) -> Option<()> {
+    let rest = triple.strip_prefix("nvptx64")?;
+    let rest = rest.strip_prefix("-nvidia-cuda").unwrap_or(rest);
+    for part in rest.split('-').filter(|p| !p.is_empty()) {
+        let ok = if let Some(v) = part.strip_prefix("ptx") {
+            let mut it = v.split('.');
+            it.next().is_some_and(|m| m.parse::<u8>().is_ok())
+                && it.next().is_none_or(|m| m.parse::<u8>().is_ok())
+                && it.next().is_none()
+        } else if let Some(n) = part.strip_prefix("sm_").or_else(|| part.strip_prefix("sm")) {
+            n.trim_end_matches(|c: char| c.is_ascii_alphabetic()).parse::<u16>().is_ok_and(|v| v >= 75)
+        } else {
+            false
+        };
+        if !ok {
+            return None;
+        }
+    }
+    Some(())
 }

@@ -42,6 +42,19 @@ impl TargetInfo {
 
     /// Supported targets by Rust triple.
     pub fn from_triple(triple: &str) -> Option<TargetInfo> {
+        if triple.starts_with("nvptx64") {
+            vsc_target::spec::Target::from_triple(triple).ok()?;
+            return Some(TargetInfo {
+                triple: triple.to_string(),
+                arch: "nvptx64",
+                os: "cuda",
+                family: "gpu",
+                env: "",
+                vendor: "nvidia",
+                pointer_width: 64,
+                endian: "little",
+            });
+        }
         if triple.starts_with("air64") {
             let os = if triple.contains("ios") {
                 "ios"
@@ -163,6 +176,11 @@ pub fn default_configuration_with_panic(
     cfg.insert("target_os", Some(target.os));
     cfg.insert("target_family", Some(target.family));
     cfg.insert(target.family, None);
+    if target.family == "gpu" {
+        // `@cfg(gpu = "apple")`, `@cfg(gpu = "nvidia")`: the GPU's maker,
+        // for vendor code beside a portable path (proposed_vertex_gpu.md §4.7).
+        cfg.insert("gpu", Some(target.vendor));
+    }
     cfg.insert("target_env", Some(target.env));
     cfg.insert("target_vendor", Some(target.vendor));
     cfg.insert("target_pointer_width", Some(&target.pointer_width.to_string()));

@@ -1,5 +1,6 @@
 //! Integration tests verifying `vsc_codegen_obsidian` lowers MIR into `.obs` IR, emits native object files, and links executables.
 
+mod gpu;
 mod runtime_and_async;
 
 use std::cell::OnceCell;

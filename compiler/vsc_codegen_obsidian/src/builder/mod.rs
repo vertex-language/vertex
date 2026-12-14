@@ -442,6 +442,37 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
     }
 
     /// Counts set bits (`popcnt`) in `val` (supports 8/16/32/64/128-bit integers).
+    /// A subgroup operation on one value (`gpu.reduce.add`, `gpu.broadcast_first`…),
+    /// or with a lane operand (`gpu.shuffle.xor`…) when `lane` is given.
+    pub fn gpu_subgroup(&self, op: ir::GpuOp, val: ObsVal, lane: Option<ObsVal>) -> ObsVal {
+        let ty = val.as_scalar().ty();
+        let v = self.with_func(|func| {
+            let a = materialize_scalar(func, val.as_scalar());
+            match lane {
+                Some(l) => {
+                    let l = materialize_scalar(func, l.as_scalar());
+                    func.gpu_lane(op, ty, a, l)
+                }
+                None => func.gpu_unary(op, ty, a),
+            }
+        });
+        ObsVal::ssa(v, ty)
+    }
+
+    /// `gpu.ballot` (`i64` mask), `gpu.any` or `gpu.all` (`i1`) of a `bool`.
+    pub fn gpu_vote(&self, op: ir::GpuOp, cond: ObsVal) -> ObsVal {
+        let v = self.with_func(|func| {
+            let c = materialize_scalar(func, cond.as_scalar());
+            func.gpu_vote(op, c)
+        });
+        ObsVal::ssa(v, if op == ir::GpuOp::Ballot { ir::Type::I64 } else { ir::Type::I1 })
+    }
+
+    /// `gpu.is_first`: true in the lowest active lane.
+    pub fn gpu_is_first(&self) -> ObsVal {
+        ObsVal::ssa(self.with_func(|func| func.gpu_is_first()), ir::Type::I1)
+    }
+
     pub fn popcnt(&self, val: ObsVal) -> ObsVal {
         if let ObsVal::Pair(lo, hi) = val {
             let c0 = self.popcnt(ObsVal::Scalar(lo));

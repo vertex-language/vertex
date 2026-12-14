@@ -48,12 +48,14 @@ pub fn link_binary(
                     parent.display()
                 ));
             }
-            if sess.target.binary_format == BinaryFormat::MetalLib {
+            // A GPU module is one file already (a .metallib, or PTX text):
+            // there is nothing to link.
+            if matches!(sess.target.binary_format, BinaryFormat::MetalLib | BinaryFormat::Ptx) {
                 if let Some(first) = objects.first() {
                     if *first != out_path {
                         if let Err(e) = fs::copy(first, &out_path) {
                             sess.dcx().fatal(format!(
-                                "failed to write metallib `{}`: {e}",
+                                "failed to write GPU module `{}`: {e}",
                                 out_path.display()
                             ));
                         }

@@ -293,6 +293,7 @@ Rust: [keywords.md](https://doc.rust-lang.org/reference/keywords.html)
 ```
 @root WEAK_KEYWORDS ->
       `from`
+    | `kernel`
     | `raw`
     | `safe`
     | `union`
@@ -311,7 +312,7 @@ Rust: [keywords.md](https://doc.rust-lang.org/reference/keywords.html)
 
 **Changes from Rust:**
 
-- Changed `WEAK_KEYWORDS` (exceptions 1, 12, 13): Adds `from` (for `import … from "…"`). `'static` is replaced by `static` (already a strict keyword), and `macro_rules` goes with user macros.
+- Changed `WEAK_KEYWORDS` (exceptions 1, 12, 13): Adds `from` (for `import … from "…"`) and `kernel` (for `kernel func`, a keyword only right before `func`). `'static` is replaced by `static` (already a strict keyword), and `macro_rules` goes with user macros.
 - Added `BUILTIN_NAMES` (exceptions 2, 11, 12): Built-in names. They are reserved and can't be redeclared, unlike Go's built-ins.
 - `write` and `concat` are built-ins without being reserved, since `write` is a common method name and slices have a `concat` method: `write(f, "…", args)` is the built-in only when its second argument is a string literal, and `concat(…)` only when every argument is a literal.
 
@@ -915,7 +916,9 @@ Function ->
 
 Receiver -> `(` OuterAttribute* `var`? IDENTIFIER `:` Type `)`
 
-FunctionQualifiers -> `const`? `async`? ItemSafety?[^extern-safe] (`extern` Abi?)?
+FunctionQualifiers ->
+      `kernel`[^kernel]
+    | `const`? `async`? ItemSafety?[^extern-safe] (`extern` Abi?)?
 
 ItemSafety -> `safe`[^extern-safe] | `unsafe`
 
@@ -939,12 +942,13 @@ FunctionReturnType -> `->` Type
 ```
 
 - `[^extern-safe]`: The `safe` function qualifier is only allowed semantically within `extern` blocks.
+- `[^kernel]`: `kernel func f` is `@kernel func f`, a GPU kernel. It is allowed only on a top-level function without a `Receiver`.
 
 **Changes from Rust:**
 
 - Changed `Function` (exceptions 4, 8, 10): `fn` → `func`. Adds the flat `Receiver`. A missing body ends the declaration instead of `;`.
 - Added `Receiver` (exception 8): Go's method receiver, with Rust's `&`, `&mut` or by-value types: `func (t: &Task) isOpen()`. `var` makes it a mutable binding, as on any parameter: `func (var t: Task) bumped()`.
-- Changed `FunctionQualifiers`: Vertex has one edition (Rust 2024), so the edition notes go.
+- Changed `FunctionQualifiers`: Vertex has one edition (Rust 2024), so the edition notes go. Adds `kernel`.
 - Changed `ShorthandSelf` (exceptions 5, 13): `mut self` → `var self`; `&'a self` → `&a self`.
 - Changed `TypedSelf` (exception 5): `mut self: T` → `var self: T`.
 - Changed `FunctionParam`: Parameters with only a type (2015 edition) go.

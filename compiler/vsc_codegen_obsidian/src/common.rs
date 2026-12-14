@@ -15,6 +15,10 @@ pub fn obsidian_target_for_spec(spec: &vsc_target::spec::Target) -> ir::Target {
         }
         return ir::Target::air64_macos(14, 0);
     }
+    if spec.arch == vsc_target::spec::Arch::NvPtx64 {
+        // vsc_target checked the triple, in the same grammar.
+        return ir::parse_nvptx_triple(&spec.triple).unwrap_or_else(|| ir::parse_nvptx_triple("nvptx64").unwrap());
+    }
     let is_arm64 = spec.arch == vsc_target::spec::Arch::AArch64
         || spec.target_triple.starts_with("aarch64")
         || spec.target_triple.starts_with("arm64");
