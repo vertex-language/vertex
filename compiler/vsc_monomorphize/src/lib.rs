@@ -3,6 +3,7 @@
 pub mod collector;
 pub mod device_check;
 pub mod partitioning;
+pub mod uniformity;
 
 #[cfg(test)]
 mod tests;

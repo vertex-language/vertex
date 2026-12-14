@@ -646,7 +646,7 @@ fn gpu_programs() {
 #[test]
 fn kernels_in_host_programs_are_checked() {
     let root = temp_dir("kernels_in_host");
-    let kernel = "package main\n\nimport \"gpu\"\n\nkernel func saxpy(a: float32, x: &[float32], y: &mut [float32]) {\n    let i = gpu.index()\n    if i < y.len() {\n        y[i] = a * x[i] + y[i]\n    }\n}\n\n";
+    let kernel = "package main\n\nimport \"gpu\"\nimport \"gpu/subgroup\"\n\nkernel func saxpy(a: float32, x: &[float32], y: &mut [float32]) {\n    let i = gpu.index()\n    if i < y.len() {\n        y[i] = a * x[i] + y[i]\n    }\n}\n\n";
     let cases = [
         (
             "called",
@@ -672,6 +672,41 @@ fn kernels_in_host_programs_are_checked() {
             "arguments",
             "func main() {\n    let x: Vec<float32> = vec[1.0; 4]\n    let _ = saxpy.launchBlocking(4, (2.0, &x))\n}\n",
             vec!["expected `(float32, &[float32], &mut [float32])`"],
+        ),
+        (
+            "barrier-in-thread-if",
+            "kernel func bad(xs: &mut [float32]) {\n    if gpu.index() < xs.len() {\n        gpu.barrier()\n    }\n}\n\nfunc main() {}\n",
+            vec!["kernel `bad`: `gpu.barrier()` cannot be called in non-uniform control flow"],
+        ),
+        (
+            "barrier-after-early-return",
+            "kernel func earlyRet(xs: &mut [float32]) {\n    if gpu.index() >= xs.len() {\n        return\n    }\n    gpu.barrier()\n}\n\nfunc main() {}\n",
+            vec!["kernel `earlyRet`: `gpu.barrier()` cannot be called in non-uniform control flow"],
+        ),
+        (
+            "barrier-on-memory",
+            "kernel func memBranch(xs: &[float32]) {\n    if xs[0] > 0.0 {\n        gpu.barrier()\n    }\n}\n\nfunc main() {}\n",
+            vec!["kernel `memBranch`: `gpu.barrier()` cannot be called in non-uniform control flow"],
+        ),
+        (
+            "barrier-in-subgroup-if",
+            "kernel func subBranch(xs: &mut [float32]) {\n    if gpu.subgroupId() == 0 {\n        gpu.barrier()\n    }\n}\n\nfunc main() {}\n",
+            vec!["kernel `subBranch`: `gpu.barrier()` cannot be called in non-uniform control flow"],
+        ),
+        (
+            "subgroup-in-lane-if",
+            "kernel func subBad(xs: &mut [float32]) {\n    if gpu.localIndex() == 0 {\n        let s = subgroup.sum(1.0)\n        xs[0] = s\n    }\n}\n\nfunc main() {}\n",
+            vec!["kernel `subBad`: `subgroup.sum` cannot be called in non-uniform control flow"],
+        ),
+        (
+            "barrier-via-helper",
+            "func doSync() { gpu.barrier() }\nkernel func viaHelper(xs: &mut [float32]) {\n    if gpu.index() == 0 {\n        doSync()\n    }\n}\n\nfunc main() {}\n",
+            vec!["kernel `viaHelper`: `gpu.barrier()` cannot be called in non-uniform control flow"],
+        ),
+        (
+            "barrier-via-tainted-local",
+            "kernel func tainted(xs: &mut [float32]) {\n    var flag = false\n    if gpu.index() == 0 {\n        flag = true\n    }\n    if flag {\n        gpu.barrier()\n    }\n}\n\nfunc main() {}\n",
+            vec!["kernel `tainted`: `gpu.barrier()` cannot be called in non-uniform control flow"],
         ),
     ];
     for (name, main, wanted) in cases {

@@ -140,6 +140,7 @@ pub fn check_kernel_instances<'tcx>(tcx: TyCtxt<'tcx>, arch: &str, kernels: &[In
             reported: FxHashSet::default(),
         };
         walk.run();
+        crate::uniformity::check_kernel(tcx, kernel);
     }
 }
 
