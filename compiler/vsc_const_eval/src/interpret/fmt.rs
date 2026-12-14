@@ -268,6 +268,11 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                 let inner_ty = args.first().map_or(tcx.types.error, |a| a.expect_ty());
                 self.debug_value(out, &inner_v, inner_ty, pretty, indent)
             }
+            // A SIMD vector (`core/simd`) is written as its lanes.
+            (Value::Adt { fields, .. }, TyKind::Adt(adt, args)) if adt.repr(tcx).simd() && fields.len() == 1 => {
+                let lanes_ty = tcx.erase_regions(tcx.instantiate(tcx.type_of(adt.non_enum_variant().fields[0].did), args));
+                self.debug_value(out, &fields[0], lanes_ty, pretty, indent)
+            }
             (Value::Adt { variant, fields }, TyKind::Adt(adt, args)) => {
                 if tcx.is_lang_item(adt.did(), LangItem::String) {
                     return self.unsupported("this string value");

@@ -539,7 +539,7 @@ fn emit_const_bits(func: &mut ir::Function, ty: ir::Type, bits: u64) -> ir::Valu
     }
 }
 
-fn materialize_scalar(func: &mut ir::Function, s: ObsScalar) -> ir::Value {
+pub(crate) fn materialize_scalar(func: &mut ir::Function, s: ObsScalar) -> ir::Value {
     match s {
         ObsScalar::Ssa(val, _) => val,
         ObsScalar::ConstBits(ty, bits) => emit_const_bits(func, ty, bits),

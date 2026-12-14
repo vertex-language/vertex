@@ -423,8 +423,15 @@ fn starts_type(t: &vsc_ast::token::Token, next: Option<&vsc_ast::token::Token>) 
                 sym::uint32, sym::uint64, sym::uint128, sym::float16, sym::bfloat16, sym::float32, sym::float64, sym::bool, sym::char, sym::string,
                 sym::never,
             ];
+            // A SIMD vector shape from the prelude: `float32x4`, `uint8x16`.
+            let simd_shape = s.rsplit_once('x').is_some_and(|(base, lanes)| {
+                !lanes.is_empty()
+                    && lanes.bytes().all(|b| b.is_ascii_digit())
+                    && builtin_ty.iter().any(|t| t.as_str() == base)
+            });
             s.starts_with(|c: char| c.is_ascii_uppercase())
                 || builtin_ty.contains(name)
+                || simd_shape
                 || name.is_builtin_name()
                 // A type in a package: `collections.HashMap<K, V>`.
                 || next.is_some_and(|n| n.kind == TokenKind::Dot && n.span.lo() == t.span.hi())

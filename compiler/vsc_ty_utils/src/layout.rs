@@ -456,9 +456,46 @@ pub(crate) fn layout_of<'tcx>(
                     true,
                 )
                 .map_err(|e| map_error(ty, e))?;
+            if repr.simd() && !is_enum {
+                return alloc(simd_layout(tcx, ty, &variants, data)?);
+            }
             alloc(data)
         }
     }
+}
+
+/// The most lanes a `@repr(simd)` struct may have.
+const MAX_SIMD_LANES: u64 = 64;
+
+/// A `@repr(simd)` struct (`core`'s `Simd<T, N>`): one `[T; N]` field of
+/// integers or floats, laid out as a vector. Its size is `N` rounded up to a
+/// power of two lanes, and it's aligned to that size, so a `float32x3`
+/// takes 16 bytes aligned to 16, as in Metal and WGSL. The fields stay an
+/// array at offset 0, so a lane is an ordinary array element.
+fn simd_layout<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    ty: Ty<'tcx>,
+    variants: &IndexVec<VariantIdx, IndexVec<FieldIdx, vsc_abi::Layout<'tcx>>>,
+    mut data: vsc_abi::LayoutData<FieldIdx, VariantIdx>,
+) -> Result<vsc_abi::LayoutData<FieldIdx, VariantIdx>, LayoutError<'tcx>> {
+    let TyKind::Adt(adt_def, args) = *ty.kind() else { return Err(LayoutError::InvalidSimd(ty)) };
+    let fields = &adt_def.non_enum_variant().fields;
+    let [field] = fields.as_slice() else { return Err(LayoutError::InvalidSimd(ty)) };
+    let TyKind::Array(elem, _) = *field.ty(tcx, args).kind() else { return Err(LayoutError::InvalidSimd(ty)) };
+    if !matches!(elem.kind(), TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_)) {
+        return Err(LayoutError::InvalidSimd(ty));
+    }
+    let array = variants[VariantIdx::new(0)][FieldIdx::new(0)];
+    let vsc_abi::FieldsShape::Array { stride, count } = array.fields else { return Err(LayoutError::InvalidSimd(ty)) };
+    if count == 0 || count > MAX_SIMD_LANES {
+        return Err(LayoutError::InvalidSimd(ty));
+    }
+    let size = vsc_abi::Size::from_bytes(stride.bytes() * count.next_power_of_two());
+    let align = Align::from_bytes(size.bytes()).map_err(|_| LayoutError::InvalidSimd(ty))?;
+    data.size = size;
+    data.align = align;
+    data.unadjusted_abi_align = align;
+    Ok(data)
 }
 
 /// A projection normalized for codegen, with opaque types revealed, or

@@ -71,6 +71,8 @@ fn codegen_named_intrinsic<'a, 'tcx>(
     dest: PlaceRef<'tcx, ObsVal>,
 ) -> bool {
     match name {
+        // `core/simd`'s lane operations; unhandled ones run the Vertex body.
+        n if n.starts_with("simd_") => bx.codegen_simd_intrinsic(n, args, dest),
         // GPU builtins (`gpu.*` queries and barriers).
         "gpu_thread_id_x"
         | "gpu_thread_id_y"

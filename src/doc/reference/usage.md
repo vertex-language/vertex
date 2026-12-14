@@ -272,6 +272,38 @@ the fewest digits that read back as the same value, so `0.1f16` shows `0.1`.
 `abs`, `copysign`, `MAX`, `EPSILON`, …). For math (`sqrt`, `sin`, …),
 convert to `float32` and back.
 
+### SIMD vectors
+
+`Simd<T, N>` (Rust's `core::simd`) holds `N` lanes of one number type and
+operates on them together. The prelude names the common shapes after Rust's
+(`f32x4`) with Vertex's element names: `float32x4`, `uint8x16`, `int32x3`,
+`float16x8`, `bfloat16x8`, `float64x2` and so on, for 2 to 64 lanes.
+
+```vertex
+let a = float32x4.fromArray([1.0, 2.0, 3.0, 4.0])
+let c = a * float32x4.splat(0.5) + a     // lane by lane: [1.5, 3.0, 4.5, 6.0]
+let total = c.reduceSum()                // 15.0
+let y = c[1]                             // 3.0
+let m = c.min(a).reduceMax()             // 4.0
+```
+
+- `+ - * / %`, unary `-`, and for integers `& | ^ !`, work lane by lane, as
+  do `+=` and the other compound assignments. Integer lanes wrap on
+  overflow, like Rust's vectors; dividing by a zero lane panics.
+- `min`, `max` and `clamp` lane by lane; `reduceSum`, `reduceProduct`,
+  `reduceMin` and `reduceMax` across the lanes. Float `min`/`max` skip a
+  NaN lane in favor of the other value.
+- `splat`, `fromArray`, `toArray`, `asArray`, `v[i]`, `LEN`, `==`, `{:?}`
+  (prints the lanes) and `Default`.
+- A vector takes its lane count rounded up to a power of two and is aligned
+  to its size, so `float32x3` is 16 bytes, as in Metal and WGSL. For a
+  packed form, use `[float32; 3]`.
+- The same code runs on CPUs, GPUs and in `const` evaluation. Where a
+  target has the 16-byte shape natively (`float32x4`, `int32x4`, `int16x8`,
+  `float64x2`), `+ - *` compile to one vector instruction; other shapes and
+  operations are done lane by lane.
+- Masks and lane-wise comparisons are not in yet.
+
 ---
 
 ## Functions
@@ -2225,6 +2257,8 @@ Notes:
   `broadcastFirst`, `ballot`, `any`, `all`, `isFirst` and `barrier`, on
   `int32`, `uint32`, `float32`, `float16` and `bfloat16`. Every active lane
   must make the same call.
+- A SIMD vector (`float32x4`, `float16x8`, …) works in a kernel as on a CPU,
+  and a `&mut [float32x4]` is a buffer of 16-byte vectors.
 - Everything a kernel calls is checked for its GPU before code is made, and
   an error names the path from the kernel. Metal has no `float64`,
   recursion, `dyn` methods, `func` values or inline `asm`; no GPU can call C

@@ -14,6 +14,7 @@ pub mod consts;
 pub mod context;
 pub mod declare;
 pub mod intrinsic;
+pub mod simd;
 pub mod mono_item;
 pub mod type_;
 pub mod type_of;

@@ -495,6 +495,12 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                     _ => return self.unsupported("`transmute` other than between scalars of one size"),
                 }
             }
+            // `core/simd`'s lane operations, as codegen does them; `None`
+            // runs the Vertex body (integer `/` and `%`).
+            n if n.starts_with("simd_") => match self.simd_intrinsic(n, ty_arg(0), vals)? {
+                Some(v) => v,
+                None => return Ok(None),
+            },
             other => {
                 let _ = ty_arg;
                 return self.unsupported(format!("the intrinsic `{other}`"));
@@ -750,5 +756,83 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
 
     fn read_str_slice(&self, v: &Value<'tcx>) -> InterpResult<Vec<String>> {
         self.read_slice(v)?.iter().map(|s| self.read_str(s)).collect()
+    }
+}
+
+/// A `Simd<T, N>` value's lanes.
+fn simd_lanes<'v, 'tcx>(v: &'v Value<'tcx>) -> Option<&'v [Value<'tcx>]> {
+    match v {
+        Value::Adt { fields, .. } => match fields.first() {
+            Some(Value::Array(lanes)) => Some(lanes),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+impl<'a, 'tcx> Interpreter<'a, 'tcx> {
+    /// `b` if it beats `a` (`b < a`, or `b > a` for `max`) or `a` is NaN,
+    /// else `a`: IEEE `minNum`/`maxNum`, as codegen picks.
+    fn simd_pick(&self, a: &Value<'tcx>, b: &Value<'tcx>, max: bool) -> InterpResult<Value<'tcx>> {
+        use vsc_middle::mir::BinOp;
+        let beats = self.binary_op(if max { BinOp::Gt } else { BinOp::Lt }, b.clone(), a.clone())?;
+        let nan = self.binary_op(BinOp::Ne, a.clone(), a.clone())?;
+        Ok(if matches!(beats, Value::Bool(true)) || matches!(nan, Value::Bool(true)) { b.clone() } else { a.clone() })
+    }
+
+    /// `core/simd`'s `simd_*` intrinsics on `Simd<elem, N>` values; `None`
+    /// leaves the call to the Vertex body.
+    fn simd_intrinsic(&mut self, name: &str, elem: Option<Ty<'tcx>>, vals: &[Value<'tcx>]) -> InterpResult<Option<Value<'tcx>>> {
+        use vsc_middle::mir::{BinOp, UnOp};
+        let Some(elem) = elem else { return Ok(None) };
+        let is_float = matches!(elem.kind(), ty::TyKind::Float(_));
+        let Some(a) = vals.first().and_then(simd_lanes) else { return self.ub("a SIMD operation on a non-vector") };
+        let vector = |lanes: Vec<Value<'tcx>>| Value::Adt { variant: 0, fields: vec![Value::Array(lanes)] };
+        let binop = match name {
+            "simd_add" => Some(BinOp::Add),
+            "simd_sub" => Some(BinOp::Sub),
+            "simd_mul" => Some(BinOp::Mul),
+            "simd_div" if is_float => Some(BinOp::Div),
+            "simd_rem" if is_float => Some(BinOp::Rem),
+            "simd_and" => Some(BinOp::BitAnd),
+            "simd_or" => Some(BinOp::BitOr),
+            "simd_xor" => Some(BinOp::BitXor),
+            _ => None,
+        };
+        let second = || vals.get(1).and_then(simd_lanes);
+        Ok(Some(match name {
+            _ if binop.is_some() => {
+                let Some(b) = second() else { return self.ub("a SIMD operation on a non-vector") };
+                let lanes = a.iter().zip(b).map(|(x, y)| self.binary_op(binop.unwrap(), x.clone(), y.clone()));
+                vector(lanes.collect::<InterpResult<Vec<_>>>()?)
+            }
+            // Integer lanes wrap: `-int32.MIN` is `int32.MIN`, as `0 - x`
+            // gives (`x - x` is the zero of `x`'s type).
+            "simd_neg" if !is_float => {
+                let neg = |x: &Value<'tcx>| self.binary_op(BinOp::Sub, self.binary_op(BinOp::Sub, x.clone(), x.clone())?, x.clone());
+                vector(a.iter().map(neg).collect::<InterpResult<Vec<_>>>()?)
+            }
+            "simd_neg" | "simd_not" => {
+                let op = if name == "simd_neg" { UnOp::Neg } else { UnOp::Not };
+                vector(a.iter().map(|x| self.unary_op(op, x.clone())).collect::<InterpResult<Vec<_>>>()?)
+            }
+            "simd_min" | "simd_max" => {
+                let Some(b) = second() else { return self.ub("a SIMD operation on a non-vector") };
+                let lanes = a.iter().zip(b).map(|(x, y)| self.simd_pick(x, y, name == "simd_max"));
+                vector(lanes.collect::<InterpResult<Vec<_>>>()?)
+            }
+            "simd_reduce_add" | "simd_reduce_mul" | "simd_reduce_min" | "simd_reduce_max" => {
+                let mut acc = a[0].clone();
+                for x in &a[1..] {
+                    acc = match name {
+                        "simd_reduce_add" => self.binary_op(BinOp::Add, acc, x.clone())?,
+                        "simd_reduce_mul" => self.binary_op(BinOp::Mul, acc, x.clone())?,
+                        n => self.simd_pick(&acc, x, n == "simd_reduce_max")?,
+                    };
+                }
+                acc
+            }
+            _ => return Ok(None),
+        }))
     }
 }

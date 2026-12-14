@@ -379,6 +379,67 @@ fn half_floats_and_casts_run_on_the_gpu() {
     assert!(sm80.asm.contains("cvt.rn.bf16.f32"), "sm_80 should convert to bfloat16 natively:\n{}", sm80.asm);
 }
 
+const SIMDS: &str = r#"package vecdemo
+
+import "gpu"
+
+// v[i] = v[i] * s + (1, 2, 3, 4); sums[i] = the lanes' sum.
+kernel func axpy4(v: &mut [float32x4], s: float32, sums: &mut [float32]) {
+    let i = gpu.index()
+    if i < v.len() {
+        let r = v[i] * float32x4.splat(s) + float32x4.fromArray([1.0, 2.0, 3.0, 4.0])
+        v[i] = r
+        sums[i] = r.reduceSum()
+    }
+}
+
+// Half lanes, integer lanes, and a 3-lane vector (16 bytes apart in memory).
+kernel func mixed(h: &mut [float16x8], u: &mut [uint32x4], t: &mut [float32x3], m: &mut [float32]) {
+    let i = gpu.index()
+    if i < h.len() {
+        h[i] = h[i] * float16x8.splat(2.0f16) - float16x8.splat(0.5f16)
+        u[i] = (u[i] ^ uint32x4.splat(1)).max(uint32x4.splat(3))
+        t[i] = -t[i] * t[i]
+        m[i] = t[i].reduceMin()
+    }
+}
+"#;
+
+/// `core/simd` vectors in kernels: the operators, reductions and layout
+/// (`float32x3` is 16 bytes) on Metal, and `float32x4` arithmetic as vector
+/// operations in PTX.
+#[test]
+fn simd_vectors_run_on_the_gpu() {
+    let air = build_for_gpu("vecdemo", SIMDS, "air64-apple-macos14");
+    if let Some(out) =
+        run_on_metal(&air, "axpy4", 2, 2, &["buf:f32:1,1,1,1,10,20,30,40", "val:i64:2", "val:f32:2.0", "zero:f32:2", "val:i64:2"])
+    {
+        assert_eq!(floats(&out, 0), [3.0, 4.0, 5.0, 6.0, 21.0, 42.0, 63.0, 84.0]);
+        assert_eq!(floats(&out, 3), [18.0, 210.0]);
+    }
+    let args = [
+        "buf:f16:1,2,3,4,5,6,7,8,0.25,0.5,1,2,4,8,16,32",
+        "val:i64:2",
+        "buf:i32:0,1,2,3,4,5,6,7",
+        "val:i64:2",
+        "buf:f32:1,2,3,0,-4,5,0.5,0",
+        "val:i64:2",
+        "zero:f32:2",
+        "val:i64:2",
+    ];
+    if let Some(out) = run_on_metal(&air, "mixed", 2, 2, &args) {
+        let h = [1.5, 3.5, 5.5, 7.5, 9.5, 11.5, 13.5, 15.5, 0.0, 0.5, 1.5, 3.5, 7.5, 15.5, 31.5, 63.5];
+        assert_eq!(floats(&out, 0), h);
+        assert_eq!(ints(&out, 2), [3, 3, 3, 3, 5, 4, 7, 6]);
+        let t = floats(&out, 4);
+        assert_eq!([&t[0..3], &t[4..7]].concat(), [-1.0, -4.0, -9.0, -16.0, -25.0, -0.25]);
+        assert_eq!(floats(&out, 6), [-9.0, -25.0]);
+    }
+    let ptx = build_for_gpu("vecdemo", SIMDS, "nvptx64-nvidia-cuda");
+    assert!(ptx.ir.contains("v128.mul") && ptx.ir.contains("v128.add"), "float32x4 should use v128 operations:\n{}", ptx.ir);
+    assert!(ptx.asm.contains("ld.global.v4.b32"), "a float32x4 should load as one vector:\n{}", ptx.asm);
+}
+
 /// `kernel` is a keyword only right before `func`.
 #[test]
 fn kernel_is_a_keyword_only_before_func() {
