@@ -80,6 +80,7 @@ public trait Kernel {
             name: kernelName<Self>(),
             params: kernelParams<Self>(),
             metal: metalModule(),
+            cuda: cudaModule(),
         }
         unsafe { launchHook(&info, threads, &args as *const Self.Args as *const uint8) }
     }
@@ -91,12 +92,15 @@ public struct KernelInfo {
     public name: &static string
     /// For each parameter, three numbers: how it is passed (0: its bytes;
     /// 1: `&[T]`, a buffer and then its length; 2: `&mut [T]`, copied
-    /// back; 3: `&T`; 4: `&mut T`, copied back; 5: nothing, zero-sized),
-    /// its offset in the argument tuple, and its size (an element's, for a
-    /// slice).
+    /// back; 3: `&T`; 4: `&mut T`, copied back; 5: nothing, zero-sized;
+    /// 6: a struct passed by reference, as a read-only buffer), its offset
+    /// in the argument tuple, and its size (an element's, for a slice).
     public params: &static [uint]
     /// The program's `.metallib`, holding every kernel; empty if none.
     public metal: &static [uint8]
+    /// The program's PTX, NUL-terminated, holding every kernel; empty if
+    /// none.
+    public cuda: &static [uint8]
 }
 
 @intrinsic("gpu_kernel_name")
@@ -112,6 +116,9 @@ func kernelParams<K>() -> &static [uint] { &NO_PARAMS }
 
 @intrinsic("gpu_kernel_module_metal")
 func metalModule() -> &static [uint8] { &NO_MODULE }
+
+@intrinsic("gpu_kernel_module_cuda")
+func cudaModule() -> &static [uint8] { &NO_MODULE }
 
 unsafe extern "Vertex" {
     /// std's runtime: launches `kernel` with the arguments at `args`, laid

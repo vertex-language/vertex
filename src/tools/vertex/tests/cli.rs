@@ -615,10 +615,34 @@ fn std_programs_on_windows() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// The `tests/gpu` programs print what they should on this machine's GPU:
+/// Metal on macOS, an NVIDIA GPU through the CUDA driver on Linux. Without
+/// one they're skipped, unless `VERTEX_REQUIRE_GPU` is set (as on the T4
+/// box), where that's a failure.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn gpu_programs() {
+    let root = temp_dir("gpu_programs");
+    let required = std::env::var_os("VERTEX_REQUIRE_GPU").is_some();
+    let failures: Vec<String> = program_failures(&root, &["gpu"], &[])
+        .into_iter()
+        .filter(|f| {
+            let skip = !required && f.contains("Error: NoDevice");
+            if skip {
+                eprintln!("skipped (no GPU): {}", f.lines().next().unwrap_or(""));
+            }
+            !skip
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// A program's kernels are device code: host code launches them and can't
-/// call them, and they must pass the device check for Metal even when the
-/// program is built for the Mac (`proposed_vertex_gpu.md` §4.1, §4.2).
-#[cfg(target_os = "macos")]
+/// call them, and they must pass the device check for the host's GPU (on a
+/// Mac, Metal, which has no `float64`) even when the program never
+/// launches them (`proposed_vertex_gpu.md` §4.1, §4.2).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn kernels_in_host_programs_are_checked() {
     let root = temp_dir("kernels_in_host");
@@ -641,6 +665,9 @@ fn kernels_in_host_programs_are_checked() {
         ),
     ];
     for (name, main, wanted) in cases {
+        if name == "float64" && !cfg!(target_os = "macos") {
+            continue;
+        }
         let work = root.join(name);
         fs::create_dir_all(&work).unwrap();
         fs::write(work.join("main.vs"), format!("{kernel}{main}")).unwrap();

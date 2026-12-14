@@ -2246,12 +2246,20 @@ func main() -> gpu.Result<()> {
 - Threads come in groups of up to 256, and the last group can run past the
   end of the data, which is why kernels test `i < len`.
 - A kernel can't be called like a function from host code, only launched.
-- It runs on Metal on macOS and iOS (Apple silicon and Intel Macs).
-  Elsewhere `launchBlocking` returns `Err(gpu.Error.NoDevice)` for now:
-  NVIDIA support is next. Metal and the Objective-C runtime are loaded when
-  the first kernel is launched, never linked.
-- A program's kernels must pass the checks below for Metal even when it
-  never launches them.
+- Where it runs:
+  - macOS and iOS: Metal (Apple silicon and Intel Macs). The kernels are
+    built into a `.metallib`.
+  - Linux: an NVIDIA GPU, through the driver's `libcuda.so.1`. The kernels
+    are built as PTX for `sm_75`, which the driver compiles for whatever GPU
+    it finds (Turing and newer), so no CUDA toolkit is needed.
+  - Elsewhere, or with no GPU, `launchBlocking` returns
+    `Err(gpu.Error.NoDevice)`.
+- The GPU libraries are loaded when the first kernel is launched, never
+  linked, so the program starts on machines without them.
+- A program's kernels must pass the checks below for the host's GPU even
+  when it never launches them.
+- `-Z dump-device-modules` writes the kernels built beside a program (the
+  obsidian IR, and the `.metallib` or PTX) to the current folder.
 
 ```vertex
 package kernels
@@ -2313,7 +2321,11 @@ Notes:
   vendor code.
 - `gpu.Error` says why a launch failed: `NoDevice`, `Unsupported(why)`,
   `Driver(step)` or `Failed` (the GPU reported an error). A panic, a failed
-  bounds check or a division by zero in a kernel ends that thread.
+  bounds check or a division by zero in a kernel:
+  - on Metal, ends that thread, and the launch returns `Ok`;
+  - on CUDA, stops the launch, which returns `Err(Failed)`. CUDA can't use
+    the GPU again in that process, so later launches return a `Driver`
+    error.
 - Asynchronous launches, buffers that stay on the GPU, 2D and 3D grids and
   generic kernels are planned; see the GPU proposal in the `todo`
   repository.

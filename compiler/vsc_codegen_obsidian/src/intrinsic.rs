@@ -74,7 +74,7 @@ fn codegen_named_intrinsic<'a, 'tcx>(
         // `core/simd`'s lane operations; unhandled ones run the Vertex body.
         n if n.starts_with("simd_") => bx.codegen_simd_intrinsic(n, args, dest),
         // `core/gpu`'s kernel descriptions, for launching from the host.
-        "gpu_kernel_name" | "gpu_kernel_params" | "gpu_kernel_module_metal" => {
+        "gpu_kernel_name" | "gpu_kernel_params" | "gpu_kernel_module_metal" | "gpu_kernel_module_cuda" => {
             bx.codegen_kernel_info_intrinsic(name, fn_args, dest)
         }
         // GPU builtins (`gpu.*` queries and barriers).

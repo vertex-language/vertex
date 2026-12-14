@@ -5,7 +5,11 @@
 //! lowered a second time, from the kernels, into a module for each GPU the
 //! host can reach, and the result is embedded in the executable as
 //! read-only data, where std's `gpu` runtime finds it
-//! (`gpu_kernel_module_metal`).
+//! (`gpu_kernel_module_metal`, `gpu_kernel_module_cuda`):
+//!
+//! - macOS and iOS: a `.metallib`;
+//! - Linux: PTX for `sm_75`, which the NVIDIA driver compiles for the GPU
+//!   it finds (every NVIDIA GPU CUDA 13 supports runs it).
 //!
 //! The device module uses the host's types and layouts. The GPU targets
 //! share them for everything a kernel may use (scalars, `float16`, SIMD
@@ -30,6 +34,8 @@ use crate::mono_item::codegen_mono_item;
 pub struct DeviceModules {
     /// The `.metallib` holding every kernel, on an Apple host.
     pub metallib: Option<Rc<[u8]>>,
+    /// PTX holding every kernel, NUL-terminated, on Linux.
+    pub ptx: Option<Rc<[u8]>>,
 }
 
 thread_local! {
@@ -42,8 +48,8 @@ pub fn modules() -> DeviceModules {
 }
 
 /// Builds the crate's device modules, when it is built for a CPU and has
-/// kernels: a `.metallib` on macOS and iOS. Errors from the device check
-/// stop the build here.
+/// kernels: a `.metallib` on macOS and iOS, PTX on Linux. Errors from the
+/// device check stop the build here.
 pub fn build(tcx: TyCtxt<'_>) {
     let mut out = DeviceModules::default();
     if device_check::is_host_target(tcx) {
@@ -56,10 +62,38 @@ pub fn build(tcx: TyCtxt<'_>) {
             let module = lower(tcx, &kernels, target);
             let bytes = obsidian::codegen_air::compile_metallib(&module, &Default::default())
                 .unwrap_or_else(|e| tcx.dcx().fatal(format!("building the kernels for Metal failed: {e}")));
+            dump(tcx, &module, "metallib", &bytes);
             out.metallib = Some(bytes.into());
+        }
+        if !kernels.is_empty() && os == "linux" {
+            device_check::check_kernels_for(tcx, "nvptx64");
+            tcx.dcx().abort_if_errors();
+            let target = ir::parse_nvptx_triple("nvptx64").expect("the default NVPTX target");
+            let module = lower(tcx, &kernels, target);
+            let text = obsidian::codegen_nvptx::compile_ptx(&module, &Default::default())
+                .unwrap_or_else(|e| tcx.dcx().fatal(format!("building the kernels for CUDA (PTX) failed: {e}")));
+            dump(tcx, &module, "ptx", text.as_bytes());
+            // `cuModuleLoadData` reads PTX as a C string.
+            let mut bytes = text.into_bytes();
+            bytes.push(0);
+            out.ptx = Some(bytes.into());
         }
     }
     DEVICE.with(|d| *d.borrow_mut() = out);
+}
+
+/// `-Z dump-device-modules`: `<crate>.<arch>.obs` and `<crate>.<ext>` in
+/// the current folder.
+fn dump(tcx: TyCtxt<'_>, module: &ir::Module, ext: &str, bytes: &[u8]) {
+    if !tcx.options.unstable_opts.dump_device_modules {
+        return;
+    }
+    let stem = format!("{}.{}", tcx.crate_name, module.target.arch.as_str());
+    let written = std::fs::write(format!("{stem}.obs"), module.to_string())
+        .and_then(|()| std::fs::write(format!("{}.{ext}", tcx.crate_name), bytes));
+    if let Err(e) = written {
+        tcx.dcx().err(format!("couldn't write the device modules: {e}"));
+    }
 }
 
 /// `kernels` and what they reach, lowered into one optimized module for
@@ -116,6 +150,30 @@ enum ParamKind {
     MutRef = 4,
     /// A zero-sized value: no argument at all.
     Nothing = 5,
+    /// A struct the Rust ABI passes by reference: a read-only buffer
+    /// holding its bytes (`setBytes` on Metal, device memory on CUDA).
+    Indirect = 6,
+}
+
+/// The device module `bytes` as the read-only symbol `name`: one copy in
+/// the program, however many `launchBlocking` instances (and codegen
+/// units) name it, as a weak, hidden definition in each unit that the
+/// linker merges. The runtime knows a module by its address.
+fn module_global(cx: &CodegenCx<'_>, name: &str, bytes: &[u8]) -> crate::value::ObsVal {
+    let mut m = cx.module.borrow_mut();
+    let sym = match m.find_symbol(name) {
+        Some(sym) => sym,
+        None => {
+            let stored: &[u8] = if bytes.is_empty() { &[0u8] } else { bytes };
+            let sym = m.declare_static(name, 16);
+            m.define_static(sym, stored, 16, &[], ir::Linkage::Weak, true);
+            if let ir::SymKind::Global(i) = m.symbols[sym.index()].1 {
+                m.globals[i].attrs.visibility = ir::Visibility::Hidden;
+            }
+            sym
+        }
+    };
+    crate::value::ObsVal::sym_addr(sym, true)
 }
 
 impl<'a, 'tcx> crate::builder::Builder<'a, 'tcx> {
@@ -126,7 +184,9 @@ impl<'a, 'tcx> crate::builder::Builder<'a, 'tcx> {
     ///   each parameter, `offset` within the argument tuple and `size` the
     ///   value's (a slice's element's) size in bytes;
     /// - `gpu_kernel_module_metal() -> &[uint8]`: the crate's `.metallib`,
-    ///   empty if it has none.
+    ///   empty if it has none;
+    /// - `gpu_kernel_module_cuda() -> &[uint8]`: its PTX, NUL-terminated,
+    ///   or empty.
     pub fn codegen_kernel_info_intrinsic(
         &mut self,
         name: &str,
@@ -139,9 +199,14 @@ impl<'a, 'tcx> crate::builder::Builder<'a, 'tcx> {
         let cx = self.cx;
         let tcx = cx.tcx;
         let (ptr, len) = match name {
-            "gpu_kernel_module_metal" => {
-                let bytes = modules().metallib.unwrap_or_else(|| Rc::from(&[][..]));
-                (cx.const_data_global(&bytes, 16), bytes.len() as u64)
+            "gpu_kernel_module_metal" | "gpu_kernel_module_cuda" => {
+                let (symbol, bytes) = if name == "gpu_kernel_module_metal" {
+                    ("__vertex_gpu_module_metal", modules().metallib)
+                } else {
+                    ("__vertex_gpu_module_cuda", modules().ptx)
+                };
+                let bytes = bytes.unwrap_or_else(|| Rc::from(&[][..]));
+                (module_global(cx, symbol, &bytes), bytes.len() as u64)
             }
             "gpu_kernel_name" | "gpu_kernel_params" => {
                 let Some(GenericArg::Type(k)) = fn_args.first() else { return false };
@@ -171,6 +236,7 @@ impl<'a, 'tcx> crate::builder::Builder<'a, 'tcx> {
                             (PassMode::Direct(_), TyKind::Ref(_, inner, m)) => {
                                 (if m.is_mut() { ParamKind::MutRef } else { ParamKind::Ref }, cx.layout_of(inner).size.bytes())
                             }
+                            (PassMode::Indirect { .. }, _) => (ParamKind::Indirect, arg.layout.size.bytes()),
                             _ => (ParamKind::Bytes, arg.layout.size.bytes()),
                         };
                         words.extend([kind as u64, offset, size]);

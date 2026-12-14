@@ -4,8 +4,9 @@
 ///
 /// It finds a GPU the first time a kernel is launched, and keeps the device
 /// and what it built (the program's module, each kernel's pipeline) for the
-/// life of the process. On macOS and iOS that's Metal (`metal.vs`); other
-/// systems have no backend yet, and a launch returns `Error.NoDevice`.
+/// life of the process. On macOS and iOS that's Metal (`metal.vs`), on
+/// Linux the NVIDIA driver (`cuda.vs`); other systems have no backend yet,
+/// and a launch returns `Error.NoDevice`.
 ///
 /// The GPU libraries are loaded with `dlopen`, never linked, so a program
 /// starts on a machine without them.
@@ -20,6 +21,7 @@ const MUT_SLICE: uint = 2
 const REF: uint = 3
 const MUT_REF: uint = 4
 const NOTHING: uint = 5
+const INDIRECT: uint = 6
 
 @unsafe(exportName = "__vertex_gpu_launch")
 func launch(kernel: &KernelInfo, threads: uint, args: *const uint8) -> Result<()> {
@@ -31,7 +33,12 @@ func backendLaunch(kernel: &KernelInfo, threads: uint, args: *const uint8) -> Re
     metalLaunch(kernel, threads, args)
 }
 
-@cfg(not(any(target_os = "macos", target_os = "ios")))
+@cfg(target_os = "linux")
+func backendLaunch(kernel: &KernelInfo, threads: uint, args: *const uint8) -> Result<()> {
+    cudaLaunch(kernel, threads, args)
+}
+
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
 func backendLaunch(kernel: &KernelInfo, threads: uint, args: *const uint8) -> Result<()> {
     let _ = (kernel, threads, args)
     Err(Error.NoDevice)
@@ -40,7 +47,8 @@ func backendLaunch(kernel: &KernelInfo, threads: uint, args: *const uint8) -> Re
 /// One parameter of a launch, read from the argument tuple.
 struct Param {
     kind: uint
-    /// The value's bytes (`BYTES`), or what a reference points at.
+    /// The value's bytes (`BYTES`, `INDIRECT`), or what a reference points
+    /// at.
     data: *const uint8
     /// Bytes: the value's size, or the whole slice's.
     size: uint

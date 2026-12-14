@@ -1,8 +1,9 @@
 package main
 
 // One program, host and GPU (`proposed_vertex_gpu.md` §4.1): the kernels are
-// built for Metal beside the host code, embedded in the executable, and
-// launched with `launchBlocking`. Needs a Mac with a Metal GPU.
+// built for the GPU beside the host code (a .metallib on macOS, PTX on
+// Linux), embedded in the executable, and launched with `launchBlocking`.
+// It prints the same on Metal and on CUDA.
 
 import "gpu"
 

@@ -110,6 +110,8 @@ Options:
                             (.vmeta) is available
     -Z dump-resolutions     Print what every path resolved to
     -Z dump-signatures      Print every item's type or signature
+    -Z dump-device-modules  Write the kernels built beside a program (obsidian
+                            IR, and the .metallib or PTX) to the current folder
     -Z dump-types           Print the types inferred in every body
     -Z dump-mir             Print every body's MIR
     -Z validate-mir         Check every body's MIR is well formed
@@ -278,6 +280,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
                     "validate-mir" => sess.unstable_opts.validate_mir = true,
                     "run-mir" => sess.unstable_opts.run_mir = true,
                     "print-type-sizes" => sess.unstable_opts.print_type_sizes = true,
+                    "dump-device-modules" => sess.unstable_opts.dump_device_modules = true,
                     "save-temps" => {
                         sess.unstable_opts.save_temps = true;
                         sess.cg.save_temps = true;

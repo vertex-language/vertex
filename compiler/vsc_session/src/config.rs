@@ -430,6 +430,10 @@ pub struct UnstableOptions {
     pub run_mir: bool,
     pub print_type_sizes: bool,
     pub save_temps: bool,
+    /// `-Z dump-device-modules`: write the device modules built beside a
+    /// host program (obsidian IR, and the `.metallib` or PTX) to the
+    /// current folder.
+    pub dump_device_modules: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]

@@ -256,7 +256,7 @@ implement Metal {
                 if p.kind == NOTHING {
                     continue
                 }
-                if p.kind == BYTES {
+                if p.kind == BYTES || p.kind == INDIRECT {
                     setBytes(enc, selBytes, p.data as *const c_void, p.size, slot)
                     slot += 1
                     continue
