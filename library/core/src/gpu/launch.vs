@@ -1,0 +1,121 @@
+// Launching kernels from the host (`proposed_vertex_gpu.md` §5.1).
+//
+// `saxpy.launchBlocking(n, (2.0, &x, &mut y))` type-checks the arguments
+// against the kernel's parameters, then hands std's runtime a description of
+// the kernel (its name, its parameters' layout, and the device code built
+// beside the program) and a pointer to the arguments. The runtime is std's
+// (`__vertex_gpu_launch`), as the panic handler is: `core` only describes.
+
+package gpu
+
+import { Result as CoreResult } from "core/result"
+import { Display, Debug, Formatter, Result as FmtResult } from "core/fmt"
+
+/// What went wrong with a launch.
+public enum Error {
+    /// No GPU this program can use.
+    NoDevice
+    /// The GPU can't run this kernel, and why.
+    Unsupported(&static string)
+    /// The GPU driver refused: the step that failed.
+    Driver(&static string)
+    /// The kernel stopped early: a panic, an index out of bounds, or a
+    /// division by zero in one of its threads.
+    Failed
+}
+
+/// The result of a GPU operation.
+public type Result<T> = CoreResult<T, Error>
+
+implement Display for Error {
+    func fmt(&self, f: &mut Formatter) -> FmtResult {
+        match self {
+            Error.NoDevice => f.writeStr("no GPU available")
+            Error.Unsupported(why) => {
+                f.writeStr("this GPU can't run the kernel: ")?
+                f.writeStr(why)
+            }
+            Error.Driver(step) => {
+                f.writeStr("the GPU driver failed: ")?
+                f.writeStr(step)
+            }
+            Error.Failed => f.writeStr("the kernel stopped early (a panic, an index out of bounds, or a division by zero)")
+        }
+    }
+}
+
+implement Debug for Error {
+    func fmt(&self, f: &mut Formatter) -> FmtResult {
+        match self {
+            Error.NoDevice => f.writeStr("NoDevice")
+            Error.Unsupported(why) => {
+                f.writeStr("Unsupported(")?
+                Debug.fmt(why, f)?
+                f.writeStr(")")
+            }
+            Error.Driver(step) => {
+                f.writeStr("Driver(")?
+                Debug.fmt(step, f)?
+                f.writeStr(")")
+            }
+            Error.Failed => f.writeStr("Failed")
+        }
+    }
+}
+
+/// A `kernel func`, named as a value: `saxpy.launchBlocking(...)`. The
+/// compiler implements it for each kernel, and for nothing else; `Args` is
+/// the kernel's parameters as a tuple.
+@lang("gpuKernel")
+public trait Kernel {
+    /// The kernel's parameters, as a tuple: `(float32, &[float32], &mut [float32])`.
+    type Args
+
+    /// Runs the kernel on `threads` threads, one-dimensionally, and waits
+    /// for it to finish. Slices are copied to the GPU before the launch,
+    /// and `&mut` ones copied back after it. Kernels test `i < len`,
+    /// because the last group of threads may run past the end.
+    func launchBlocking(self, threads: uint, args: Self.Args) -> Result<()> {
+        let info = KernelInfo {
+            name: kernelName<Self>(),
+            params: kernelParams<Self>(),
+            metal: metalModule(),
+        }
+        unsafe { launchHook(&info, threads, &args as *const Self.Args as *const uint8) }
+    }
+}
+
+/// One kernel, as the runtime sees it. Built by the compiler.
+public struct KernelInfo {
+    /// The kernel's entry point in the device code.
+    public name: &static string
+    /// For each parameter, three numbers: how it is passed (0: its bytes;
+    /// 1: `&[T]`, a buffer and then its length; 2: `&mut [T]`, copied
+    /// back; 3: `&T`; 4: `&mut T`, copied back; 5: nothing, zero-sized),
+    /// its offset in the argument tuple, and its size (an element's, for a
+    /// slice).
+    public params: &static [uint]
+    /// The program's `.metallib`, holding every kernel; empty if none.
+    public metal: &static [uint8]
+}
+
+@intrinsic("gpu_kernel_name")
+func kernelName<K>() -> &static string { "" }
+
+// The bodies run only where the compiler doesn't build kernels (the
+// interpreter): no parameters, and no device code.
+static NO_PARAMS: [uint; 0] = []
+static NO_MODULE: [uint8; 0] = []
+
+@intrinsic("gpu_kernel_params")
+func kernelParams<K>() -> &static [uint] { &NO_PARAMS }
+
+@intrinsic("gpu_kernel_module_metal")
+func metalModule() -> &static [uint8] { &NO_MODULE }
+
+unsafe extern "Vertex" {
+    /// std's runtime: launches `kernel` with the arguments at `args`, laid
+    /// out as `kernel.params` says, and waits.
+    @linkName("__vertex_gpu_launch")
+    func launchHook(kernel: &KernelInfo, threads: uint, args: *const uint8) -> Result<()>
+}

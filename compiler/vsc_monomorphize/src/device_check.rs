@@ -72,9 +72,43 @@ struct Walk<'tcx> {
     reported: FxHashSet<(Instance<'tcx>, &'static str)>,
 }
 
+/// Whether the crate is being built for a CPU (so its kernels go into
+/// device modules built beside it).
+pub fn is_host_target(tcx: TyCtxt<'_>) -> bool {
+    caps(tcx.target.arch).is_none()
+}
+
 /// Checks every `kernel func` in the crate, when building for a GPU.
 pub fn check_kernels(tcx: TyCtxt<'_>) {
     let Some(_) = caps(tcx.target.arch) else { return };
+    check_kernels_for(tcx, tcx.target.arch);
+}
+
+/// The crate's kernels with no generic parameters: what a device module
+/// for the crate holds. (Generic kernels come later, from launch sites.)
+pub fn crate_kernels<'tcx>(tcx: TyCtxt<'tcx>) -> Vec<Instance<'tcx>> {
+    let mut out = Vec::new();
+    for (local, info) in tcx.defs.iter_enumerated() {
+        let def_id = local.to_def_id();
+        if !matches!(info.kind, DefKind::Fn) || tcx.is_dependency_def(local) {
+            continue;
+        }
+        if !tcx.codegen_fn_attrs(def_id).flags.contains(CodegenFnAttrFlags::GPU_KERNEL) {
+            continue;
+        }
+        if InstanceKind::Item(def_id).requires_monomorphization(tcx) {
+            continue;
+        }
+        out.push(Instance::mono(tcx, def_id));
+    }
+    out
+}
+
+/// Checks every `kernel func` in the crate against the GPU `arch`
+/// (`"air64"`, `"nvptx64"`): for a device module built beside a host
+/// program, or for a GPU target.
+pub fn check_kernels_for(tcx: TyCtxt<'_>, arch: &str) {
+    let Some(_) = caps(arch) else { return };
     for (local, info) in tcx.defs.iter_enumerated() {
         let def_id = local.to_def_id();
         if !matches!(info.kind, DefKind::Fn) || tcx.is_dependency_def(local) {
@@ -91,7 +125,7 @@ pub fn check_kernels(tcx: TyCtxt<'_>) {
         let kernel = Instance::mono(tcx, def_id);
         let mut walk = Walk {
             tcx,
-            caps: caps(tcx.target.arch).unwrap(),
+            caps: caps(arch).unwrap(),
             kernel,
             parent: FxHashMap::default(),
             edges: FxHashMap::default(),
@@ -168,6 +202,9 @@ impl<'tcx> Walk<'tcx> {
                                 self.indirect(inst, term.span, "calls a `dyn` method");
                             }
                             Some(i) if matches!(i.def, InstanceKind::Intrinsic(_)) => {}
+                            // A panic on a GPU is a trap: nothing of the
+                            // panic machinery runs there.
+                            Some(i) if tcx.is_panic_entry(i.def_id()) => {}
                             Some(i) => callees.push((i, term.span)),
                             None => {}
                         },

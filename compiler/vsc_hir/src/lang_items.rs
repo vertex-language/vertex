@@ -171,4 +171,8 @@ lang_items! {
     PanicLocation: "panicLocation", "struct";
     PanicBoundsCheck: "panicBoundsCheck", "fn";
     PanicImpl: "panicImpl", "fn";
+
+    // GPU: `core/gpu`'s `Kernel`, built in for each `kernel func` item, with
+    // `Args` its parameters as a tuple.
+    GpuKernel: "gpuKernel", "trait";
 }

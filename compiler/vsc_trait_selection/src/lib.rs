@@ -78,6 +78,11 @@ pub fn elaborate<'tcx>(tcx: TyCtxt<'tcx>, clauses: &mut Vec<Clause<'tcx>>) {
 }
 
 /// Which function trait `def` is, if it's one.
+/// Whether `def` is a `kernel func` (`@kernel`).
+pub fn is_kernel_fn(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    tcx.codegen_fn_attrs(def).flags.contains(vsc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags::GPU_KERNEL)
+}
+
 pub fn fn_trait_kind(tcx: TyCtxt<'_>, def: DefId) -> Option<ClosureKind> {
     let li = tcx.lang_items();
     if li.get(vsc_hir::LangItem::Fn) == Some(def) {
@@ -379,6 +384,15 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
                 }
                 return Selection::Selected(Candidate::Builtin, Vec::new());
             }
+        }
+
+        // Built-in `gpu.Kernel`: a `kernel func`, named as a value.
+        if self.tcx().is_lang_item(tr.def_id, vsc_hir::LangItem::GpuKernel) {
+            return match *self.infcx.shallow_resolve(self_ty).kind() {
+                TyKind::FnDef(def, _) if is_kernel_fn(self.tcx(), def) => Selection::Selected(Candidate::Builtin, Vec::new()),
+                TyKind::Infer(InferTy::TyVar(_)) => Selection::Ambiguous,
+                _ => Selection::NoSolution,
+            };
         }
 
         // Built-in `Sized`: every type but `string`, slices and `dyn Trait`.
@@ -853,7 +867,13 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
                 // `<int32 as Add<int32>>.Output` is `int32`; `<F as
                 // FnOnce<A>>.Output` is the signature's output;
                 // `<Coroutine as Future>.Output` is its return type.
-                let output = if tcx.is_lang_item(trait_def, vsc_hir::LangItem::Future) {
+                let output = if tcx.is_lang_item(trait_def, vsc_hir::LangItem::GpuKernel) {
+                    // `Args`: the kernel's parameters as a tuple.
+                    match self.callable_sig(tr.self_ty()) {
+                        Some((sig, _)) => tcx.mk_tup(sig.inputs()),
+                        None => tcx.types.error,
+                    }
+                } else if tcx.is_lang_item(trait_def, vsc_hir::LangItem::Future) {
                     if let TyKind::Coroutine(_, args) = *self_ty.kind() {
                         args.last().map(|a| a.expect_ty()).unwrap_or(tcx.types.error)
                     } else {

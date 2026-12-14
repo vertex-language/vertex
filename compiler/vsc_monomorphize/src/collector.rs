@@ -12,11 +12,45 @@ use vsc_middle::ty::{AdtKind, Instance, InstanceKind, Ty, TyCtxt, TyKind};
 use vsc_mir_dataflow::place_ty;
 use vsc_session::config::CrateType;
 
+thread_local! {
+    /// Collecting a device module: panics trap there, so the collection
+    /// stops at `core`'s panic entry points (`TyCtxt::is_panic_entry`).
+    static DEVICE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether `def` is a GPU entry point: a `kernel func`, or a vertex or
+/// fragment stage.
+pub fn is_gpu_entry(tcx: TyCtxt<'_>, def_id: vsc_span::def_id::DefId) -> bool {
+    let flags = tcx.codegen_fn_attrs(def_id).flags;
+    flags.contains(CodegenFnAttrFlags::GPU_KERNEL)
+        || flags.contains(CodegenFnAttrFlags::GPU_VERTEX)
+        || flags.contains(CodegenFnAttrFlags::GPU_FRAGMENT)
+}
+
+/// Everything a device module needs: `kernels` and what they reach.
+pub fn collect_device_mono_items<'tcx>(tcx: TyCtxt<'tcx>, kernels: &[Instance<'tcx>]) -> FxHashSet<MonoItem<'tcx>> {
+    DEVICE.with(|d| d.set(true));
+    let mut visited = FxHashSet::default();
+    let mut worklist = VecDeque::new();
+    for &k in kernels {
+        enqueue(tcx, MonoItem::Fn(k), &mut visited, &mut worklist);
+    }
+    drain(tcx, &mut visited, &mut worklist);
+    DEVICE.with(|d| d.set(false));
+    visited
+}
+
 /// Collects every reachable [`MonoItem`] starting from the crate entry point,
 /// exported / `@used` symbols, and (when building libraries) public items.
+///
+/// Building for a CPU, a `kernel func` isn't a root: it runs on a GPU, and
+/// goes into the device modules instead (`collect_device_mono_items`).
 pub fn collect_crate_mono_items<'tcx>(tcx: TyCtxt<'tcx>) -> FxHashSet<MonoItem<'tcx>> {
     let mut visited = FxHashSet::default();
     let mut worklist = VecDeque::new();
+    let host = crate::device_check::is_host_target(tcx);
+    // Building for a GPU, the whole crate is device code.
+    DEVICE.with(|d| d.set(!host));
 
     if let Some((entry_def, _)) = tcx.entry_fn(()) {
         enqueue(tcx, MonoItem::Fn(Instance::mono(tcx, entry_def)), &mut visited, &mut worklist);
@@ -52,6 +86,9 @@ pub fn collect_crate_mono_items<'tcx>(tcx: TyCtxt<'tcx>) -> FxHashSet<MonoItem<'
             continue;
         }
         let is_exported = attrs.contains_extern_indicator() || attrs.used();
+        if host && matches!(info.kind, DefKind::Fn) && is_gpu_entry(tcx, def_id) {
+            continue;
+        }
         // A library's own functions are roots; its dependencies' are code
         // generated only where the library uses them.
         let is_pub_non_generic =
@@ -79,10 +116,17 @@ pub fn collect_crate_mono_items<'tcx>(tcx: TyCtxt<'tcx>) -> FxHashSet<MonoItem<'
         }
     }
 
+    drain(tcx, &mut visited, &mut worklist);
+    DEVICE.with(|d| d.set(false));
+    visited
+}
+
+/// Collects what each item on the worklist reaches.
+fn drain<'tcx>(tcx: TyCtxt<'tcx>, visited: &mut FxHashSet<MonoItem<'tcx>>, worklist: &mut VecDeque<MonoItem<'tcx>>) {
     while let Some(item) = worklist.pop_front() {
         match item {
             MonoItem::Fn(instance) => {
-                collect_instance(tcx, instance, &mut visited, &mut worklist);
+                collect_instance(tcx, instance, visited, worklist);
             }
             MonoItem::Static(def_id) => {
                 if tcx.has_body(def_id) {
@@ -90,16 +134,14 @@ pub fn collect_crate_mono_items<'tcx>(tcx: TyCtxt<'tcx>) -> FxHashSet<MonoItem<'
                         tcx,
                         Instance::mono(tcx, def_id),
                         tcx.optimized_mir(def_id),
-                        &mut visited,
-                        &mut worklist,
+                        visited,
+                        worklist,
                     );
                 }
             }
             MonoItem::GlobalAsm(..) => {}
         }
     }
-
-    visited
 }
 
 fn should_skip_fn(tcx: TyCtxt<'_>, inst: Instance<'_>) -> bool {
@@ -120,10 +162,19 @@ fn enqueue<'tcx>(
     visited: &mut FxHashSet<MonoItem<'tcx>>,
     worklist: &mut VecDeque<MonoItem<'tcx>>,
 ) {
-    if let MonoItem::Fn(inst) = item
-        && should_skip_fn(tcx, inst)
-    {
-        return;
+    if let MonoItem::Fn(inst) = item {
+        let device = DEVICE.with(|d| d.get());
+        if should_skip_fn(tcx, inst)
+            || (device && tcx.is_panic_entry(inst.def_id()))
+            // A kernel named in host code (`saxpy.launchBlocking(...)`) is
+            // device code: the host module never calls it.
+            || (!device
+                && matches!(inst.def, InstanceKind::Item(_) | InstanceKind::ReifyShim(_))
+                && is_gpu_entry(tcx, inst.def_id())
+                && crate::device_check::is_host_target(tcx))
+        {
+            return;
+        }
     }
     if let MonoItem::Static(def_id) = item
         && tcx.codegen_fn_attrs(def_id).flags.contains(CodegenFnAttrFlags::FOREIGN_ITEM)
@@ -336,6 +387,14 @@ fn collect_body<'tcx>(
                 };
                 let mono_func_ty = instance.instantiate_ty(tcx, raw_func_ty);
                 if let TyKind::FnDef(callee_def, callee_args) = *mono_func_ty.kind() {
+                    // Host code launches a kernel; it can't call one.
+                    if !DEVICE.with(|d| d.get()) && is_gpu_entry(tcx, callee_def) {
+                        let name = tcx.item_name(callee_def);
+                        tcx.dcx()
+                            .struct_span_err(term.span, format!("`{name}` is a `kernel func`, which runs on a GPU: it can't be called from host code"))
+                            .with_help(format!("launch it: `{name}.launchBlocking(threads, (arguments))`"))
+                            .emit();
+                    }
                     if let Some(callee_inst) = Instance::try_resolve(tcx, callee_def, callee_args) {
                         enqueue(tcx, MonoItem::Fn(callee_inst), visited, worklist);
                     }

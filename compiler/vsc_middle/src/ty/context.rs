@@ -663,6 +663,27 @@ impl<'tcx> TyCtxt<'tcx> {
         self.lang_items().get(item) == Some(def)
     }
 
+    /// Whether calling `def` starts a panic: `core`'s panic entry points
+    /// and everything else in `core/panicking`. On a GPU a panic ends the
+    /// thread (a trap), so device code never calls these, and doesn't
+    /// reach the panic handler's formatting and I/O.
+    pub fn is_panic_entry(self, def: DefId) -> bool {
+        let items = [LangItem::Panic, LangItem::PanicFmt, LangItem::AssertFailed, LangItem::PanicBoundsCheck];
+        if items.iter().any(|&i| self.is_lang_item(def, i)) {
+            return true;
+        }
+        let mut cur = self.opt_parent(def);
+        while let Some(p) = cur {
+            if self.def_kind(p) == DefKind::Mod {
+                return self.item_name(p).as_str() == "panicking"
+                    && p.as_local().is_some_and(|l| self.is_dependency_def(l))
+                    && self.opt_parent(p).is_some_and(|core| self.item_name(core) == vsc_span::sym::core);
+            }
+            cur = self.opt_parent(p);
+        }
+        false
+    }
+
     // -----------------------------------------------------------------------
     // Queries
     // -----------------------------------------------------------------------

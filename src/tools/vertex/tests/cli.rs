@@ -615,6 +615,45 @@ fn std_programs_on_windows() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// A program's kernels are device code: host code launches them and can't
+/// call them, and they must pass the device check for Metal even when the
+/// program is built for the Mac (`proposed_vertex_gpu.md` §4.1, §4.2).
+#[cfg(target_os = "macos")]
+#[test]
+fn kernels_in_host_programs_are_checked() {
+    let root = temp_dir("kernels_in_host");
+    let kernel = "package main\n\nimport \"gpu\"\n\nkernel func saxpy(a: float32, x: &[float32], y: &mut [float32]) {\n    let i = gpu.index()\n    if i < y.len() {\n        y[i] = a * x[i] + y[i]\n    }\n}\n\n";
+    let cases = [
+        (
+            "called",
+            "func main() {\n    let x: Vec<float32> = vec[1.0; 4]\n    var y: Vec<float32> = vec[2.0; 4]\n    saxpy(2.0, &x, &mut y)\n}\n",
+            vec!["`saxpy` is a `kernel func`, which runs on a GPU: it can't be called from host code", "launch it: `saxpy.launchBlocking(threads, (arguments))`"],
+        ),
+        (
+            "float64",
+            "kernel func wide(xs: &mut [float32]) {\n    let i = gpu.index()\n    if i < xs.len() {\n        xs[i] = ((xs[i] as float64) * 2.0) as float32\n    }\n}\n\nfunc main() {}\n",
+            vec!["kernel `wide` uses `float64`, which Metal (air64) doesn't have"],
+        ),
+        (
+            "arguments",
+            "func main() {\n    let x: Vec<float32> = vec[1.0; 4]\n    let _ = saxpy.launchBlocking(4, (2.0, &x))\n}\n",
+            vec!["expected `(float32, &[float32], &mut [float32])`"],
+        ),
+    ];
+    for (name, main, wanted) in cases {
+        let work = root.join(name);
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join("main.vs"), format!("{kernel}{main}")).unwrap();
+        let build = Command::new(vsc_bin()).args(["main.vs", "-o", "main"]).current_dir(&work).output().unwrap();
+        let stderr = String::from_utf8_lossy(&build.stderr);
+        assert!(!build.status.success(), "{name}: built, but should have failed");
+        for w in wanted {
+            assert!(stderr.contains(w), "{name}: no `{w}` in\n{stderr}");
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// `-C link-self-contained` (obsidian-ld, in-process; macOS's default) on
 /// macOS: the `tests/std` programs and `tests/link-macos` (frameworks, a data
 /// import, thread-locals, a page of `.bss`) print what they should, and an

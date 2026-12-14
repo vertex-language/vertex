@@ -48,7 +48,14 @@ pub struct CodegenCx<'tcx> {
 impl<'tcx> CodegenCx<'tcx> {
     /// Initializes an `.obs` module configured for `tcx.target_spec`.
     pub fn new(tcx: TyCtxt<'tcx>, cgu_name: &str) -> Self {
-        let target = obsidian_target_for_spec(&tcx.target_spec);
+        Self::new_for_target(tcx, cgu_name, obsidian_target_for_spec(&tcx.target_spec))
+    }
+
+    /// A context making a module for `target` rather than the crate's own:
+    /// a device module built beside a host program (`crate::device`). Types
+    /// keep the host's layouts, which the GPU targets share for everything
+    /// a kernel may use.
+    pub fn new_for_target(tcx: TyCtxt<'tcx>, cgu_name: &str, target: ir::Target) -> Self {
         let module = ir::Module::new(cgu_name, target);
         Self {
             module: RefCell::new(module),
@@ -222,6 +229,15 @@ impl<'tcx> CodegenCx<'tcx> {
     }
 
     /// Emits or reuses an internal constant global holding `bytes`, returning `(ptr, bytes.len())`.
+    /// A read-only global holding `bytes`, aligned to `align`: a pointer
+    /// to it (not shared with equal strings, unlike `const_bytes_global`).
+    pub fn const_data_global(&self, bytes: &[u8], align: u32) -> ObsVal {
+        let stored: &[u8] = if bytes.is_empty() { &[0u8] } else { bytes };
+        let name = self.fresh_const_name("__vsc_data");
+        let sym = self.module.borrow_mut().add_const(&name, stored, align);
+        ObsVal::sym_addr(sym, true)
+    }
+
     pub fn const_bytes_global(&self, bytes: &[u8]) -> (ObsVal, usize) {
         let len = bytes.len();
         if let Ok(s) = std::str::from_utf8(bytes)
@@ -253,6 +269,11 @@ impl<'tcx> CodegenCx<'tcx> {
     /// `const_caller_location`), or `None` without the lang item.
     pub fn const_caller_location(&self, span: vsc_span::Span) -> Option<ObsVal> {
         let loc_ty = self.tcx.caller_location_ty()?;
+        // On a GPU a panic is a trap and nothing reads the location; Metal
+        // can't link a constant holding a pointer, so pass none.
+        if self.target.arch.is_gpu() {
+            return Some(self.const_null(self.type_ptr()));
+        }
         let key = self.span_location(span);
         if let Some(&g) = self.caller_locations.borrow().get(&key) {
             return Some(g);

@@ -2213,6 +2213,46 @@ A `kernel func` runs on a GPU, once per thread of a launch. `import "gpu"`
 says which thread this is; `import "gpu/subgroup"` exchanges values between
 the lanes of a subgroup (CUDA's warp, Metal's SIMD-group).
 
+A program launches its kernels with `launchBlocking`. `vertex run` builds
+the kernels for the GPU beside the program and puts them in the executable,
+so there is nothing else to install or ship:
+
+```vertex
+package main
+
+import "gpu"
+
+kernel func saxpy(a: float32, x: &[float32], y: &mut [float32]) {
+    let i = gpu.index()
+    if i < y.len() {
+        y[i] = a * x[i] + y[i]
+    }
+}
+
+func main() -> gpu.Result<()> {
+    let x: Vec<float32> = vec[1.0; 1_000_000]
+    var y: Vec<float32> = vec[2.0; 1_000_000]
+    saxpy.launchBlocking(y.len(), (2.0, &x, &mut y))?
+    println("{}", y[0])                       // 4
+    Ok(())
+}
+```
+
+- `saxpy.launchBlocking(threads, (arguments))` runs `threads` threads and
+  waits. The arguments are a tuple checked against the kernel's parameters,
+  with the usual coercions (`&x` for a `&Vec<float32>` gives the
+  `&[float32]` the kernel takes). Slices are copied to the GPU, and `&mut`
+  ones copied back afterwards; `&mut y` stays borrowed until then.
+- Threads come in groups of up to 256, and the last group can run past the
+  end of the data, which is why kernels test `i < len`.
+- A kernel can't be called like a function from host code, only launched.
+- It runs on Metal on macOS and iOS (Apple silicon and Intel Macs).
+  Elsewhere `launchBlocking` returns `Err(gpu.Error.NoDevice)` for now:
+  NVIDIA support is next. Metal and the Objective-C runtime are loaded when
+  the first kernel is launched, never linked.
+- A program's kernels must pass the checks below for Metal even when it
+  never launches them.
+
 ```vertex
 package kernels
 
@@ -2235,7 +2275,7 @@ kernel func subgroupSums(x: &[float32], sums: &mut [float32]) {
 }
 ```
 
-Build it for a GPU with `--target`:
+A package of kernels alone (no `main`) builds for one GPU with `--target`:
 
 ```
 vsc --target air64-apple-macos14 --crate-type cdylib -O kernels.vs    # kernels.metallib, for Metal
@@ -2271,8 +2311,12 @@ Notes:
 - A GPU target builds against `core` only, as if the package said `@noStd`:
   no heap, no I/O. `@cfg(gpu = "apple")` and `@cfg(gpu = "nvidia")` choose
   vendor code.
-- Launching kernels from a host program (`saxpy.launch(...)`) is planned; see
-  the GPU proposal in the `todo` repository.
+- `gpu.Error` says why a launch failed: `NoDevice`, `Unsupported(why)`,
+  `Driver(step)` or `Failed` (the GPU reported an error). A panic, a failed
+  bounds check or a division by zero in a kernel ends that thread.
+- Asynchronous launches, buffers that stay on the GPU, 2D and 3D grids and
+  generic kernels are planned; see the GPU proposal in the `todo`
+  repository.
 
 ---
 

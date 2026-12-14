@@ -174,6 +174,14 @@ pub fn codegen_call<'a, 'tcx>(
                 return;
             }
 
+            // On a GPU a panic ends the thread: device code built beside a
+            // host program has std's panic handler in the crate, but never
+            // calls it.
+            if bx.cx.target.arch.is_gpu() && tcx.is_panic_entry(instance.def_id()) {
+                bx.call_panic_abort("panicked on the GPU");
+                return;
+            }
+
             // Without a panic handler (a `@noCore` program's own panic
             // functions, say), a panic prints a fixed message and exits.
             let li = tcx.lang_items();

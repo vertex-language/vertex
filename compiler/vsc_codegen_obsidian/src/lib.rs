@@ -13,6 +13,7 @@ pub mod common;
 pub mod consts;
 pub mod context;
 pub mod declare;
+pub mod device;
 pub mod intrinsic;
 pub mod simd;
 pub mod mono_item;
@@ -62,6 +63,9 @@ impl CodegenBackend for ObsidianCodegenBackend {
     fn codegen_crate<'tcx>(&self, tcx: TyCtxt<'tcx>) -> Box<dyn Any> {
         let time = tcx.options.unstable_opts.time_passes;
         let cgus = time_pass(time, "monomorphize and partition", || tcx.collect_and_partition_mono_items(()));
+        // The kernels, for the GPUs the host can reach, before the host
+        // module that embeds them.
+        time_pass(time, "build device modules", || device::build(tcx));
         let modules: Vec<ModuleCodegen<OwnedObsModule>> = time_pass(time, "lower MIR to Obsidian IR", || {
             cgus.iter().map(|cgu| base::compile_codegen_unit(tcx, cgu)).collect()
         });

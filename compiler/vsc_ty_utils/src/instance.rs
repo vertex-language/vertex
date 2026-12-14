@@ -146,6 +146,10 @@ fn resolve_associated_item<'tcx>(
                     return Some(Instance::new_raw(coro_def, tcx.mk_args(parent_args)));
                 }
             }
+            // `gpu.Kernel`'s methods are its default bodies.
+            if tcx.is_lang_item(trait_id, vsc_hir::LangItem::GpuKernel) {
+                return Some(Instance::new_raw(trait_item_id, args));
+            }
             Some(Instance { def: InstanceKind::Intrinsic(trait_item_id), args })
         }
         _ => Some(Instance::new_raw(trait_item_id, args)),
