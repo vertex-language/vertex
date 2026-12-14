@@ -15,12 +15,21 @@ import { Display, Debug, Formatter, Result as FmtResult } from "core/fmt"
 public enum Error {
     /// No GPU this program can use.
     NoDevice
+    /// The GPU ran out of memory.
+    OutOfMemory
     /// The GPU can't run this kernel, and why.
     Unsupported(&static string)
     /// The GPU driver refused: the step that failed.
     Driver(&static string)
-    /// The kernel stopped early: a panic, an index out of bounds, or a
-    /// division by zero in one of its threads.
+    /// A thread in the kernel panicked (a bounds check, integer division by
+    /// zero, overflow, `unwrap`, or `panic(...)`).
+    Panic {
+        kernel: &static string
+        location: &static string
+        thread: Dim3
+        message: &static string
+    }
+    /// The GPU stopped the kernel with a hardware or driver fault.
     Failed
 }
 
@@ -31,6 +40,7 @@ implement Display for Error {
     func fmt(&self, f: &mut Formatter) -> FmtResult {
         match self {
             Error.NoDevice => f.writeStr("no GPU available")
+            Error.OutOfMemory => f.writeStr("the GPU is out of memory")
             Error.Unsupported(why) => {
                 f.writeStr("this GPU can't run the kernel: ")?
                 f.writeStr(why)
@@ -39,7 +49,14 @@ implement Display for Error {
                 f.writeStr("the GPU driver failed: ")?
                 f.writeStr(step)
             }
-            Error.Failed => f.writeStr("the kernel stopped early (a panic, an index out of bounds, or a division by zero)")
+            Error.Panic { kernel, location, thread, message } => {
+                if location.isEmpty() {
+                    write(f, "kernel `{}` panicked (thread {:?}): {}", kernel, thread, message)
+                } else {
+                    write(f, "kernel `{}` panicked at {} (thread {:?}): {}", kernel, location, thread, message)
+                }
+            }
+            Error.Failed => f.writeStr("the kernel stopped early (a hardware or driver fault)")
         }
     }
 }
@@ -48,6 +65,7 @@ implement Debug for Error {
     func fmt(&self, f: &mut Formatter) -> FmtResult {
         match self {
             Error.NoDevice => f.writeStr("NoDevice")
+            Error.OutOfMemory => f.writeStr("OutOfMemory")
             Error.Unsupported(why) => {
                 f.writeStr("Unsupported(")?
                 Debug.fmt(why, f)?
@@ -57,6 +75,9 @@ implement Debug for Error {
                 f.writeStr("Driver(")?
                 Debug.fmt(step, f)?
                 f.writeStr(")")
+            }
+            Error.Panic { kernel, location, thread, message } => {
+                write(f, "Panic {{ kernel: {:?}, location: {:?}, thread: {:?}, message: {:?} }}", kernel, location, thread, message)
             }
             Error.Failed => f.writeStr("Failed")
         }
@@ -82,6 +103,7 @@ public trait Kernel {
             groupSize: kernelGroupSize<Self>(),
             metal: metalModule(),
             cuda: cudaModule(),
+            panics: kernelPanics(),
         }
         unsafe { launchHook(&info, threads, &args as *const Self.Args as *const uint8) }
     }
@@ -105,6 +127,8 @@ public struct KernelInfo {
     /// The program's PTX, NUL-terminated, holding every kernel; empty if
     /// none.
     public cuda: &static [uint8]
+    /// Packed table of `(location, message)` for 1-based GPU panic site IDs.
+    public panics: &static [uint8]
 }
 
 @intrinsic("gpu_kernel_name")
@@ -126,6 +150,9 @@ func metalModule() -> &static [uint8] { &NO_MODULE }
 
 @intrinsic("gpu_kernel_module_cuda")
 func cudaModule() -> &static [uint8] { &NO_MODULE }
+
+@intrinsic("gpu_kernel_panics")
+func kernelPanics() -> &static [uint8] { &NO_MODULE }
 
 unsafe extern "Vertex" {
     /// std's runtime: launches `kernel` with the arguments at `args`, laid

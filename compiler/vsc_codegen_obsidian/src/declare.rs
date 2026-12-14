@@ -148,6 +148,13 @@ impl<'tcx> CodegenCx<'tcx> {
                 }
             }
         }
+        if self.gpu_error_reporting {
+            params.push(ir::KernelParam::buffer(
+                ir::MemSpace::Device,
+                ir::Type::I32,
+                ir::Access::ReadWrite,
+            ));
+        }
         ir::KernelAttrs {
             stage,
             params,

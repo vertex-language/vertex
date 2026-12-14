@@ -36,6 +36,8 @@ pub struct DeviceModules {
     pub metallib: Option<Rc<[u8]>>,
     /// PTX holding every kernel, NUL-terminated, on Linux.
     pub ptx: Option<Rc<[u8]>>,
+    /// Packed table of `(location, message)` for 1-based GPU panic site IDs.
+    pub panics: Rc<[u8]>,
 }
 
 thread_local! {
@@ -59,17 +61,18 @@ pub fn build<'tcx>(tcx: TyCtxt<'tcx>, cgus: &[vsc_middle::mono::CodegenUnit<'tcx
             device_check::check_kernel_instances(tcx, "air64", &kernels);
             tcx.dcx().abort_if_errors();
             let target = if os == "ios" { ir::Target::air64_ios(16, 0) } else { ir::Target::air64_macos(14, 0) };
-            let module = lower(tcx, &kernels, target);
+            let (module, sites) = lower(tcx, &kernels, target);
             let bytes = obsidian::codegen_air::compile_metallib(&module, &Default::default())
                 .unwrap_or_else(|e| tcx.dcx().fatal(format!("building the kernels for Metal failed: {e}")));
             dump(tcx, &module, "metallib", &bytes);
             out.metallib = Some(bytes.into());
+            out.panics = encode_panic_table(&sites).into();
         }
         if !kernels.is_empty() && os == "linux" {
             device_check::check_kernel_instances(tcx, "nvptx64", &kernels);
             tcx.dcx().abort_if_errors();
             let target = ir::parse_nvptx_triple("nvptx64").expect("the default NVPTX target");
-            let module = lower(tcx, &kernels, target);
+            let (module, sites) = lower(tcx, &kernels, target);
             let text = obsidian::codegen_nvptx::compile_ptx(&module, &Default::default())
                 .unwrap_or_else(|e| tcx.dcx().fatal(format!("building the kernels for CUDA (PTX) failed: {e}")));
             dump(tcx, &module, "ptx", text.as_bytes());
@@ -77,6 +80,7 @@ pub fn build<'tcx>(tcx: TyCtxt<'tcx>, cgus: &[vsc_middle::mono::CodegenUnit<'tcx
             let mut bytes = text.into_bytes();
             bytes.push(0);
             out.ptx = Some(bytes.into());
+            out.panics = encode_panic_table(&sites).into();
         }
     }
     DEVICE.with(|d| *d.borrow_mut() = out);
@@ -126,15 +130,16 @@ fn dump(tcx: TyCtxt<'_>, module: &ir::Module, ext: &str, bytes: &[u8]) {
 }
 
 /// `kernels` and what they reach, lowered into one optimized module for
-/// `target`.
-fn lower<'tcx>(tcx: TyCtxt<'tcx>, kernels: &[vsc_middle::ty::Instance<'tcx>], target: ir::Target) -> ir::Module {
+/// `target`, together with the table of panic sites recorded in it.
+fn lower<'tcx>(tcx: TyCtxt<'tcx>, kernels: &[vsc_middle::ty::Instance<'tcx>], target: ir::Target) -> (ir::Module, Vec<(String, String)>) {
     let items = vsc_monomorphize::collector::collect_device_mono_items(tcx, kernels);
     let mut sorted: Vec<(String, MonoItem<'tcx>)> =
         items.into_iter().map(|item| (item.symbol_name(tcx).name.to_string(), item)).collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
 
     let name = format!("{}.{}", tcx.crate_name, target.arch.as_str());
-    let cx = CodegenCx::new_for_target(tcx, &name, target);
+    let mut cx = CodegenCx::new_for_target(tcx, &name, target);
+    cx.gpu_error_reporting = true;
     let data = |item: &MonoItem<'tcx>| MonoItemData {
         inlined: false,
         // The kernels are the module's entry points; `declare` exports them.
@@ -151,6 +156,7 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, kernels: &[vsc_middle::ty::Instance<'tcx>], ta
     for (_, item) in sorted.iter().filter(|(_, i)| !matches!(i, MonoItem::Static(_))) {
         codegen_mono_item(&cx, *item, &data(item));
     }
+    let panic_sites = cx.gpu_panic_sites.borrow().clone();
     let mut module = cx.into_module().module;
     // As for a GPU target: at least the basic passes, so parameter slots
     // become SSA values and pointer address spaces stay clean.
@@ -159,7 +165,31 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, kernels: &[vsc_middle::ty::Instance<'tcx>], ta
         _ => obsidian::opt::OptLevel::Default,
     };
     obsidian::opt::optimize_module(&mut module, level);
-    module
+    // On Metal (AIR), there is no thread-exit instruction inside a helper
+    // function; inlining helpers into their kernels turns `trap thread_exit`
+    // into a kernel `ret`, ending the thread right away even at `-O0`.
+    if target.arch == ir::Arch::Air64 {
+        for _ in 0..4 {
+            if obsidian::opt::inline::inline_small_functions(&mut module, 256) == 0 {
+                break;
+            }
+        }
+        obsidian::opt::optimize_module(&mut module, level);
+    }
+    (module, panic_sites)
+}
+
+/// Packs `(location, message)` pairs as `[loc_len: u32][loc][msg_len: u32][msg]...`
+/// for the runtime's `decodePanic`.
+fn encode_panic_table(sites: &[(String, String)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (loc, msg) in sites {
+        out.extend_from_slice(&(loc.len() as u32).to_le_bytes());
+        out.extend_from_slice(loc.as_bytes());
+        out.extend_from_slice(&(msg.len() as u32).to_le_bytes());
+        out.extend_from_slice(msg.as_bytes());
+    }
+    out
 }
 
 /// How the runtime passes one kernel parameter (`core/gpu`'s
@@ -265,11 +295,13 @@ impl<'a, 'tcx> crate::builder::Builder<'a, 'tcx> {
             return true;
         }
         let (ptr, len) = match name {
-            "gpu_kernel_module_metal" | "gpu_kernel_module_cuda" => {
+            "gpu_kernel_module_metal" | "gpu_kernel_module_cuda" | "gpu_kernel_panics" => {
                 let (symbol, bytes) = if name == "gpu_kernel_module_metal" {
                     ("__vertex_gpu_module_metal", modules().metallib)
-                } else {
+                } else if name == "gpu_kernel_module_cuda" {
                     ("__vertex_gpu_module_cuda", modules().ptx)
+                } else {
+                    ("__vertex_gpu_panics", Some(modules().panics))
                 };
                 let bytes = bytes.unwrap_or_else(|| Rc::from(&[][..]));
                 (module_global(cx, symbol, &bytes), bytes.len() as u64)

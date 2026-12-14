@@ -43,6 +43,13 @@ pub struct CodegenCx<'tcx> {
     pub panic_fn: Cell<Option<ObsVal>>,
     pub udivrem128_fn: Cell<Option<(ObsType, ObsVal)>>,
     pub next_const_id: Cell<usize>,
+    /// True in device modules built beside a host program (`crate::device`):
+    /// every function takes a trailing device-memory error-record pointer,
+    /// and panics claim that record and end only the panicking thread.
+    pub gpu_error_reporting: bool,
+    /// `(location, message)` for each 1-based panic site emitted in this
+    /// device module.
+    pub gpu_panic_sites: RefCell<Vec<(String, String)>>,
 }
 
 impl<'tcx> CodegenCx<'tcx> {
@@ -79,7 +86,43 @@ impl<'tcx> CodegenCx<'tcx> {
             panic_fn: Cell::new(None),
             udivrem128_fn: Cell::new(None),
             next_const_id: Cell::new(0),
+            gpu_error_reporting: false,
+            gpu_panic_sites: RefCell::new(Vec::new()),
         }
+    }
+
+    /// Records a GPU panic site `(location, message)` and returns its 1-based
+    /// ID for the device error record.
+    pub fn register_gpu_panic_site(&self, span: vsc_span::Span, msg: &str) -> u32 {
+        let (file, line, col) = self.span_location(span);
+        let loc = if line > 0 {
+            format!("{file}:{line}:{col}")
+        } else {
+            String::new()
+        };
+        let mut sites = self.gpu_panic_sites.borrow_mut();
+        if let Some(pos) = sites.iter().position(|(l, m)| l == &loc && m == msg) {
+            return (pos + 1) as u32;
+        }
+        sites.push((loc, msg.to_string()));
+        sites.len() as u32
+    }
+
+    /// Reads the UTF-8 bytes of a constant `&string` operand `(ptr, len)` from
+    /// this module's globals/constants, if it is a known string literal.
+    pub fn const_str_bytes(&self, ptr: ObsVal, len: ObsVal) -> Option<String> {
+        let (sym, _, _) = ptr.as_sym()?;
+        let crate::value::ObsScalar::ConstBits(_, bits) = len.as_scalar() else {
+            return None;
+        };
+        let n = bits as usize;
+        let module = self.module.borrow();
+        let bytes: &[u8] = match module.symbols[sym.index()].1 {
+            ir::SymKind::Const(idx) => &module.consts[idx].bytes,
+            ir::SymKind::Global(idx) => &module.globals[idx].bytes,
+            _ => return None,
+        };
+        std::str::from_utf8(bytes.get(..n)?).ok().map(String::from)
     }
 
     /// Consumes the context, returning [`OwnedObsModule`].

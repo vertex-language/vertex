@@ -436,5 +436,10 @@ fn emit_drop_in_place_call<'a, 'tcx>(bx: &mut Builder<'a, 'tcx>, ptr: ObsVal, ty
     let llfn = bx.cx.get_fn(inst);
     let abi = bx.cx.fn_abi_of_drop_glue(ty);
     let fn_ty = crate::abi::fn_abi_obs_type(bx.cx, abi);
-    bx.call_raw(fn_ty, llfn, &mut [ptr]);
+    if bx.cx.gpu_error_reporting {
+        let err_ptr = bx.gpu_err_ptr();
+        bx.call_raw(fn_ty, llfn, &mut [ptr, err_ptr]);
+    } else {
+        bx.call_raw(fn_ty, llfn, &mut [ptr]);
+    }
 }

@@ -10,12 +10,10 @@ use super::Builder;
 use crate::value::{ObsBlock, ObsVal};
 
 impl<'a, 'tcx> Builder<'a, 'tcx> {
-    /// Calls the runtime panic helper (or emits a GPU trap on GPU targets).
-    pub fn call_panic_abort(&self, msg: &str) {
+    /// Calls the runtime panic helper (or records a GPU panic and ends the thread).
+    pub fn call_panic_abort(&mut self, msg: &str) {
         if self.cx.target.arch.is_gpu() {
-            self.with_func(|func| {
-                func.trap(ir::TrapReason::Abort);
-            });
+            self.codegen_gpu_panic(msg);
             return;
         }
         let panic_fn = self.cx.panic_abort_fn();
@@ -134,6 +132,14 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                     .iter()
                     .map(|a| self.codegen_operand(body, locals, instance, a))
                     .collect();
+                if self.cx.target.arch.is_gpu()
+                    && let vsc_middle::ty::TyKind::FnDef(def_id, _) = *func_op.layout.ty.kind()
+                    && self.cx.tcx.is_panic_entry(def_id)
+                {
+                    let msg = extract_gpu_panic_message(self.cx, body, def_id, args, &arg_ops);
+                    self.codegen_gpu_panic(&msg);
+                    return;
+                }
                 let dst = self.codegen_place(body, locals, instance, destination);
                 crate::callee::codegen_call(self, func_op, &arg_ops, dst);
                 match target {
@@ -167,18 +173,6 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 let fail_bb = Self::append_block(self.cx, self.llfn(), "assert_fail");
                 self.cond_br(ok, block_bbs[target.as_usize()], fail_bb);
                 self.position_at_end(fail_bb);
-                if self.cx.target.arch.is_gpu() {
-                    let reason = match &**msg {
-                        vsc_middle::mir::AssertKind::BoundsCheck { .. } => ir::TrapReason::BoundsCheck,
-                        vsc_middle::mir::AssertKind::Overflow(..) => ir::TrapReason::IntOverflow,
-                        vsc_middle::mir::AssertKind::DivisionByZero(..)
-                        | vsc_middle::mir::AssertKind::RemainderByZero(..) => ir::TrapReason::DivByZero,
-                    };
-                    self.with_func(|func| {
-                        func.trap(reason);
-                    });
-                    return;
-                }
                 let text = match &**msg {
                     vsc_middle::mir::AssertKind::BoundsCheck { .. } => "index out of bounds",
                     // Rust's messages (`AssertKind::description`).
@@ -197,6 +191,22 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                         "attempt to calculate the remainder with a zero divisor"
                     }
                 };
+                if self.cx.target.arch.is_gpu() {
+                    if self.cx.gpu_error_reporting {
+                        self.codegen_gpu_panic(text);
+                    } else {
+                        let reason = match &**msg {
+                            vsc_middle::mir::AssertKind::BoundsCheck { .. } => ir::TrapReason::BoundsCheck,
+                            vsc_middle::mir::AssertKind::Overflow(..) => ir::TrapReason::IntOverflow,
+                            vsc_middle::mir::AssertKind::DivisionByZero(..)
+                            | vsc_middle::mir::AssertKind::RemainderByZero(..) => ir::TrapReason::DivByZero,
+                        };
+                        self.with_func(|func| {
+                            func.trap(reason);
+                        });
+                    }
+                    return;
+                }
                 // Through `core`'s panic functions to the panic handler, as
                 // Rust's `panic_bounds_check` and `panic_const_*` do; without
                 // a handler, the fixed message.
@@ -229,7 +239,12 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                     let drop_fn = self.cx.get_fn(drop_inst);
                     let drop_abi = self.cx.fn_abi_of_drop_glue(p.layout.ty);
                     let drop_ty = crate::abi::fn_abi_obs_type(self.cx, drop_abi);
-                    self.call_raw(drop_ty, drop_fn, &mut [p.val.llval]);
+                    if self.cx.gpu_error_reporting {
+                        let err_ptr = self.gpu_err_ptr();
+                        self.call_raw(drop_ty, drop_fn, &mut [p.val.llval, err_ptr]);
+                    } else {
+                        self.call_raw(drop_ty, drop_fn, &mut [p.val.llval]);
+                    }
                 }
                 self.br(block_bbs[target.as_usize()]);
             }
@@ -244,5 +259,120 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 panic!("untransformed TerminatorKind::Yield reached codegen");
             }
         }
+    }
+}
+
+/// Best-effort extraction of a constant panic message from a GPU call to a
+/// `core/panicking` entry point (`panic(...)`, `assert(...)`, `unwrap()`, etc.).
+fn extract_gpu_panic_message<'tcx>(
+    cx: &crate::context::CodegenCx<'tcx>,
+    body: &Body<'tcx>,
+    def_id: vsc_span::def_id::DefId,
+    mir_args: &[vsc_middle::mir::Operand<'tcx>],
+    arg_ops: &[OperandRef<'tcx, ObsVal>],
+) -> String {
+    use vsc_hir::LangItem;
+    let li = cx.tcx.lang_items();
+    if Some(def_id) == li.get(LangItem::PanicBoundsCheck) {
+        return "index out of bounds".to_string();
+    }
+    if Some(def_id) == li.get(LangItem::AssertFailed) {
+        return "assertion failed".to_string();
+    }
+    if Some(def_id) == li.get(LangItem::Panic) {
+        if let Some(op) = arg_ops.first()
+            && let OperandValue::Pair(ptr, len) = op.val
+            && let Some(s) = cx.const_str_bytes(ptr, len)
+        {
+            return s;
+        }
+        if let Some(op) = mir_args.first()
+            && let Some(s) = extract_str_from_mir_operand(body, op, 0)
+        {
+            return s;
+        }
+    }
+    if Some(def_id) == li.get(LangItem::PanicFmt)
+        && let Some(op) = mir_args.first()
+        && let Some(s) = extract_format_args_text(body, op)
+    {
+        return s;
+    }
+    "panicked on the GPU".to_string()
+}
+
+fn extract_format_args_text<'tcx>(
+    body: &Body<'tcx>,
+    fmt_op: &vsc_middle::mir::Operand<'tcx>,
+) -> Option<String> {
+    use vsc_middle::mir::{Operand, TerminatorKind};
+    let local = match fmt_op {
+        Operand::Copy(p) | Operand::Move(p) if p.projection.is_empty() => p.local,
+        _ => return None,
+    };
+    for bb in &body.basic_blocks {
+        if let TerminatorKind::Call { args, destination, .. } = &bb.terminator().kind
+            && destination.projection.is_empty()
+            && destination.local == local
+            && let Some(pieces) = args.first()
+        {
+            return extract_str_from_mir_operand(body, pieces, 0);
+        }
+    }
+    None
+}
+
+fn extract_str_from_mir_operand<'tcx>(
+    body: &Body<'tcx>,
+    op: &vsc_middle::mir::Operand<'tcx>,
+    depth: usize,
+) -> Option<String> {
+    use vsc_middle::mir::{ConstValue, Operand, Rvalue, StatementKind};
+    if depth > 8 {
+        return None;
+    }
+    match op {
+        Operand::Constant(c) => match c.value {
+            ConstValue::Str(sym) => Some(vsc_middle::thir::unescape_str(sym.as_str())),
+            _ => None,
+        },
+        Operand::Copy(p) | Operand::Move(p) if p.projection.is_empty() => {
+            let target = p.local;
+            for bb in &body.basic_blocks {
+                for stmt in &bb.statements {
+                    let StatementKind::Assign(pair) = &stmt.kind else { continue };
+                    if !pair.0.projection.is_empty() || pair.0.local != target {
+                        continue;
+                    }
+                    match &pair.1 {
+                        Rvalue::Use(inner) | Rvalue::Cast(_, inner, _) => {
+                            if let Some(s) = extract_str_from_mir_operand(body, inner, depth + 1) {
+                                return Some(s);
+                            }
+                        }
+                        Rvalue::Ref(_, place) | Rvalue::RawPtr(_, place) if place.projection.is_empty() => {
+                            let inner = Operand::Copy(place.clone());
+                            if let Some(s) = extract_str_from_mir_operand(body, &inner, depth + 1) {
+                                return Some(s);
+                            }
+                        }
+                        Rvalue::Aggregate(_, ops) => {
+                            let mut parts = Vec::new();
+                            for item in ops {
+                                if let Some(s) = extract_str_from_mir_operand(body, item, depth + 1) {
+                                    parts.push(s);
+                                }
+                            }
+                            if !parts.is_empty() {
+                                return Some(parts.join("{}"));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
     }
 }

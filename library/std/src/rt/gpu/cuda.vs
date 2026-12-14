@@ -224,8 +224,16 @@ implement Cuda {
                     }
                 }
             }
+            let errInit: [uint32; 5] = [0, 0, 0, 0, 0]
+            var errDev: DevPtr = 0
             if failed.isNone() {
-                failed = self.launch(f, most, kernel.groupSize, &ps, &memory, threads).err()
+                match self.upload(&errInit as *const [uint32; 5] as *const uint8, 20) {
+                    Ok(d) => errDev = d
+                    Err(e) => failed = Some(e)
+                }
+            }
+            if failed.isNone() {
+                failed = self.launch(kernel, f, most, kernel.groupSize, &ps, &memory, errDev, threads).err()
             }
             if failed.isNone() {
                 // Copy the `&mut` parameters back.
@@ -235,6 +243,9 @@ implement Cuda {
                         failed = check((self.memcpyDtoH)(p.data as *mut c_void, *d, p.size), "copying from the GPU (cuMemcpyDtoH)").err()
                     }
                 }
+            }
+            if errDev != 0 {
+                let _ = (self.memFree)(errDev)
             }
             for (_, d) in memory.iter() {
                 let _ = (self.memFree)(*d)
@@ -251,7 +262,7 @@ implement Cuda {
 
     /// Launches in blocks of the kernel's `@groupSize`, or up to 256
     /// threads, and waits.
-    unsafe func launch(&self, f: Handle, most: uint, groupSize: uint, ps: &Vec<Param>, memory: &Vec<(uint, DevPtr)>, threads: uint) -> Result<()> {
+    unsafe func launch(&self, kernel: &KernelInfo, f: Handle, most: uint, groupSize: uint, ps: &Vec<Param>, memory: &Vec<(uint, DevPtr)>, errDev: DevPtr, threads: uint) -> Result<()> {
         unsafe {
             if threads == 0 {
                 return Ok(())
@@ -274,6 +285,8 @@ implement Cuda {
                     words.push(d)
                 }
             }
+            // The trailing per-launch error record device pointer.
+            words.push(errDev)
             var values: Vec<*mut c_void> = Vec.new()
             var w: uint = 0
             for p in ps.iter() {
@@ -291,6 +304,7 @@ implement Cuda {
                     w += 1
                 }
             }
+            values.push(words.asMutPtr().add(w) as *mut c_void)
             if groupSize > most {
                 return Err(Error.Unsupported("the kernel's @groupSize is larger than this GPU runs it with"))
             }
@@ -300,10 +314,16 @@ implement Cuda {
                 return Err(Error.Unsupported("more threads than CUDA can launch in one dimension"))
             }
             check((self.launchKernel)(f, blocks as uint32, 1, 1, block as uint32, 1, 1, 0, nullMut<c_void>(), values.asMutPtr(), nullMut<*mut c_void>()), "launching the kernel (cuLaunchKernel)")?
-            // An error here is the kernel's: a trap (a failed bounds check,
-            // a panic) or a bad address.
+            // An error here is a hardware fault (e.g. an illegal address in
+            // unsafe code). A Vertex panic claims the error record and exits
+            // cleanly, so synchronize succeeds and we read the record below.
             if (self.synchronize)() != SUCCESS {
                 return Err(Error.Failed)
+            }
+            var rec: [uint32; 5] = [0, 0, 0, 0, 0]
+            check((self.memcpyDtoH)(&mut rec as *mut [uint32; 5] as *mut c_void, errDev, 20), "reading the kernel's error record (cuMemcpyDtoH)")?
+            if rec[0] != 0 {
+                return Err(decodePanic(kernel, &rec))
             }
             Ok(())
         }

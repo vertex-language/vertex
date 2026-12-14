@@ -92,6 +92,65 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         })
     }
 
+    /// Returns the trailing GPU error-record pointer parameter of the active
+    /// device function (valid only when `cx.gpu_error_reporting` is true).
+    pub fn gpu_err_ptr(&self) -> ObsVal {
+        let idx = self
+            .cx
+            .with_func(self.func_sym, |func| func.blocks[0].params.len() as u32 - 1);
+        self.cx.get_param(self.llfn(), idx)
+    }
+
+    /// Records a GPU panic in the per-launch error record (claiming it with
+    /// one atomic exchange so the first failing thread wins) and ends only
+    /// this thread (`proposed_vertex_gpu.md` §4.6).
+    pub fn codegen_gpu_panic(&mut self, msg: &str) {
+        if !self.cx.gpu_error_reporting {
+            self.with_func(|func| {
+                func.trap(ir::TrapReason::Abort);
+            });
+            return;
+        }
+        let site_id = self.cx.register_gpu_panic_site(self.span.get(), msg);
+        let err_ptr = self.gpu_err_ptr();
+        let old = self.atomic_rmw(
+            ir::AtomicRmwOp::Xchg,
+            ir::MemOrder::Relaxed,
+            err_ptr,
+            self.cx.const_u32(1),
+        );
+        let won = self.icmp(IntPredicate::IntEQ, old, self.cx.const_u32(0));
+        let write_bb = self.append_block_here("gpu_panic_write");
+        let exit_bb = self.append_block_here("gpu_panic_exit");
+        self.cond_br(won, write_bb, exit_bb);
+
+        self.position_at_end(write_bb);
+        let align4 = Align::FOUR;
+        let p_site = self.ptradd(err_ptr, 4);
+        self.store(self.cx.const_u32(site_id), p_site, align4);
+        let tx = ObsVal::ssa(
+            self.with_func(|f| f.gpu_query(ir::GpuOp::ThreadIdX)),
+            ir::Type::I32,
+        );
+        let ty = ObsVal::ssa(
+            self.with_func(|f| f.gpu_query(ir::GpuOp::ThreadIdY)),
+            ir::Type::I32,
+        );
+        let tz = ObsVal::ssa(
+            self.with_func(|f| f.gpu_query(ir::GpuOp::ThreadIdZ)),
+            ir::Type::I32,
+        );
+        self.store(tx, self.ptradd(err_ptr, 8), align4);
+        self.store(ty, self.ptradd(err_ptr, 12), align4);
+        self.store(tz, self.ptradd(err_ptr, 16), align4);
+        self.br(exit_bb);
+
+        self.position_at_end(exit_bb);
+        self.with_func(|func| {
+            func.trap(ir::TrapReason::ThreadExit);
+        });
+    }
+
     /// Returns `true` if the current basic block already ends with a terminator instruction.
     pub fn is_cur_block_terminated(&self) -> bool {
         let bb = self.cur_block.get();

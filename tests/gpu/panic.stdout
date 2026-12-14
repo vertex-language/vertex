@@ -1,0 +1,7 @@
+panic kernel=oob loc=true thread=(2, 0, 0) msg=index out of bounds
+out0=99
+panic kernel=divZero loc=true thread=(3, 0, 0) msg=attempt to divide by zero
+panic kernel=unwrapNone loc=true thread=(4, 0, 0) msg=called `Option.unwrap()` on a `None` value
+panic kernel=explicitPanic loc=true thread=(7, 0, 0) msg=boom!
+panic kernel=assertFail loc=true thread=(5, 0, 0) msg=assertion failed: i != 5
+[11, 12, 13, 14]

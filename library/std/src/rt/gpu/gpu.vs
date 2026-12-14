@@ -12,7 +12,8 @@
 /// starts on a machine without them.
 package gpu
 
-import { KernelInfo, Result, Error } from "core/gpu"
+import { Dim3, KernelInfo, Result, Error } from "core/gpu"
+import { fromUtf8 } from "core/str"
 
 /// How a parameter is passed (`KernelInfo.params`).
 const BYTES: uint = 0
@@ -79,4 +80,50 @@ unsafe func params(kernel: &KernelInfo, args: *const uint8) -> Vec<Param> {
         }
         out
     }
+}
+
+/// Decodes a claimed 20-byte GPU error record (`[claimed, site, x, y, z]`)
+/// into `Error.Panic`, looking up `(location, message)` in `kernel.panics`.
+func decodePanic(kernel: &KernelInfo, rec: &[uint32; 5]) -> Error {
+    let site = rec[1] as uint
+    let thread = Dim3 { x: rec[2] as uint, y: rec[3] as uint, z: rec[4] as uint }
+    var location: &static string = ""
+    var message: &static string = "panicked on the GPU"
+    if site > 0 {
+        let table = kernel.panics
+        var pos: uint = 0
+        var cur: uint = 1
+        while pos + 4 <= table.len() {
+            let locLen = readU32Le(table, pos)
+            pos += 4
+            if pos + locLen > table.len() { break }
+            let locSlice = &table[pos..pos + locLen]
+            pos += locLen
+            if pos + 4 > table.len() { break }
+            let msgLen = readU32Le(table, pos)
+            pos += 4
+            if pos + msgLen > table.len() { break }
+            let msgSlice = &table[pos..pos + msgLen]
+            pos += msgLen
+            if cur == site {
+                location = fromUtf8(locSlice).unwrapOr("")
+                message = fromUtf8(msgSlice).unwrapOr("panicked on the GPU")
+                break
+            }
+            cur += 1
+        }
+    }
+    Error.Panic {
+        kernel: kernel.name,
+        location: location,
+        thread: thread,
+        message: message,
+    }
+}
+
+func readU32Le(bytes: &[uint8], at: uint) -> uint {
+    (bytes[at] as uint)
+        | ((bytes[at + 1] as uint) << 8)
+        | ((bytes[at + 2] as uint) << 16)
+        | ((bytes[at + 3] as uint) << 24)
 }

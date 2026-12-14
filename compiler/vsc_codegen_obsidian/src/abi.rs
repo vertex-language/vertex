@@ -58,6 +58,10 @@ pub fn fn_abi_obs_type<'tcx>(cx: &CodegenCx<'tcx>, fn_abi: &FnAbi<'tcx, Ty<'tcx>
         arg_tys.push(arg_ty);
     }
 
+    if cx.gpu_error_reporting {
+        arg_tys.push(cx.type_ptr());
+    }
+
     cx.type_func(&arg_tys, ret_ty, fn_abi.c_variadic)
 }
 

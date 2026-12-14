@@ -178,7 +178,7 @@ pub fn codegen_call<'a, 'tcx>(
             // host program has std's panic handler in the crate, but never
             // calls it.
             if bx.cx.target.arch.is_gpu() && tcx.is_panic_entry(instance.def_id()) {
-                bx.call_panic_abort("panicked on the GPU");
+                bx.codegen_gpu_panic("panicked on the GPU");
                 return;
             }
 
@@ -485,6 +485,10 @@ pub fn emit_abi_call<'a, 'tcx>(
                 }
             }
         }
+    }
+
+    if bx.cx.gpu_error_reporting {
+        llargs.push(bx.gpu_err_ptr());
     }
 
     let fn_ty = fn_abi_obs_type(bx.cx, fn_abi);

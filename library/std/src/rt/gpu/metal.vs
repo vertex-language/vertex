@@ -213,8 +213,16 @@ implement Metal {
                     }
                 }
             }
+            let errInit: [uint32; 5] = [0, 0, 0, 0, 0]
+            var errBuf: Id = nullMut<c_void>()
             if failed.isNone() {
-                failed = self.encode(pipeline, &ps, &buffers, threads, kernel.groupSize).err()
+                match self.buffer(&errInit as *const [uint32; 5] as *const uint8, 20) {
+                    Ok(b) => errBuf = b
+                    Err(e) => failed = Some(e)
+                }
+            }
+            if failed.isNone() {
+                failed = self.encode(kernel, pipeline, &ps, &buffers, errBuf, threads, kernel.groupSize).err()
             }
             if failed.isNone() {
                 // Copy the `&mut` parameters back.
@@ -226,6 +234,7 @@ implement Metal {
                     }
                 }
             }
+            self.release(errBuf)
             for (_, b) in buffers.iter() {
                 self.release(*b)
             }
@@ -237,7 +246,7 @@ implement Metal {
     }
 
     /// Encodes the launch, commits it and waits.
-    unsafe func encode(&self, pipeline: Id, ps: &Vec<Param>, buffers: &Vec<(uint, Id)>, threads: uint, groupSize: uint) -> Result<()> {
+    unsafe func encode(&self, kernel: &KernelInfo, pipeline: Id, ps: &Vec<Param>, buffers: &Vec<(uint, Id)>, errBuf: Id, threads: uint, groupSize: uint) -> Result<()> {
         unsafe {
             let cb = self.send0(self.queue, "commandBuffer\0")
             let enc = self.send0(cb, "computeCommandEncoder\0")
@@ -272,6 +281,8 @@ implement Metal {
                 }
                 let _ = i
             }
+            // The trailing per-launch error record buffer.
+            setBuffer(enc, selBuffer, errBuf, 0, slot)
             if threads > 0 {
                 // Groups as wide as the pipeline allows, up to 256 threads; the
                 // last one is partial.
@@ -290,6 +301,14 @@ implement Metal {
             let status = transmute<Id, SendUint0>(self.msgSend)(cb, self.sel("status\0"))
             if status == STATUS_ERROR {
                 return Err(Error.Failed)
+            }
+            if threads > 0 {
+                let raw = self.send0(errBuf, "contents\0") as *const uint32
+                var rec: [uint32; 5] = [0, 0, 0, 0, 0]
+                copyNonoverlapping(raw, &mut rec as *mut [uint32; 5] as *mut uint32, 5)
+                if rec[0] != 0 {
+                    return Err(decodePanic(kernel, &rec))
+                }
             }
             Ok(())
         }
