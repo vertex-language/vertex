@@ -129,6 +129,11 @@ impl M<'_> {
         let c = self.cmp(FloatCC::Eq, a, b);
         self.sel(c, t, e)
     }
+    /// `x` where `x` is ±0 (keeping its sign), else `r`.
+    fn keep_zero(&mut self, x: Value, r: Value) -> Value {
+        let zero = self.k(0.0);
+        self.sel_eq(x, zero, x, r)
+    }
     fn inf(&mut self) -> Value {
         self.k(f64::INFINITY)
     }
@@ -196,9 +201,17 @@ impl M<'_> {
             GpuLibm::Exp2 => self.math(MathOp::Exp2, x),
             GpuLibm::Log => self.math(MathOp::Log, x),
             GpuLibm::Log2 => self.math(MathOp::Log2, x),
-            GpuLibm::Sin => self.math(MathOp::Sin, x),
+            // sin(±0) and tan(±0) are ±0; NVIDIA's lowering returns +0
+            // for -0, so a zero argument is its own result.
+            GpuLibm::Sin => {
+                let r = self.math(MathOp::Sin, x);
+                self.keep_zero(x, r)
+            }
             GpuLibm::Cos => self.math(MathOp::Cos, x),
-            GpuLibm::Tan => self.math(MathOp::Tan, x),
+            GpuLibm::Tan => {
+                let r = self.math(MathOp::Tan, x);
+                self.keep_zero(x, r)
+            }
             GpuLibm::Pow => self.pow(x, xs[1]),
             GpuLibm::Log10 => {
                 let l = self.log(x);
