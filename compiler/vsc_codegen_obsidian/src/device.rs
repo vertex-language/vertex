@@ -206,6 +206,36 @@ fn module_global(cx: &CodegenCx<'_>, name: &str, bytes: &[u8]) -> crate::value::
 }
 
 impl<'a, 'tcx> crate::builder::Builder<'a, 'tcx> {
+    /// `gpu_group_alloc<T>() -> &mut T`, for a `group var`: a new
+    /// `space(group)` global the size of `T`, one for each call codegen
+    /// sees (each declaration in each kernel instance). Off a GPU, the
+    /// intrinsic's body runs, and panics.
+    pub fn codegen_group_alloc(
+        &mut self,
+        fn_args: vsc_middle::ty::GenericArgsRef<'tcx>,
+        dest: vsc_codegen_ssa::mir::PlaceRef<'tcx, crate::value::ObsVal>,
+    ) -> bool {
+        use vsc_codegen_ssa::mir::OperandValue;
+        let cx = self.cx;
+        if !cx.target.arch.is_gpu() {
+            return false;
+        }
+        let Some(vsc_middle::ty::GenericArg::Type(t)) = fn_args.first() else { return false };
+        let layout = cx.layout_of(*t);
+        let size = layout.size.bytes().max(1) as usize;
+        let align = layout.align.bytes().max(4) as u32;
+        let name = cx.fresh_const_name("__vsc_group");
+        let mut m = cx.module.borrow_mut();
+        let sym = m.declare_static(&name, align);
+        m.define_static(sym, &vec![0u8; size], align, &[], ir::Linkage::Local, false);
+        if let ir::SymKind::Global(i) = m.symbols[sym.index()].1 {
+            m.globals[i].attrs.space = ir::MemSpace::Group;
+        }
+        drop(m);
+        self.store_operand(OperandValue::Immediate(crate::value::ObsVal::sym_addr(sym, true)), dest);
+        true
+    }
+
     /// `core/gpu`'s kernel descriptions, for a `kernel func` item type `K`:
     ///
     /// - `gpu_kernel_name<K>() -> &string`: its entry point's name;
@@ -227,6 +257,13 @@ impl<'a, 'tcx> crate::builder::Builder<'a, 'tcx> {
         use vsc_target::callconv::PassMode;
         let cx = self.cx;
         let tcx = cx.tcx;
+        if name == "gpu_kernel_group_size" {
+            let Some(GenericArg::Type(k)) = fn_args.first() else { return false };
+            let TyKind::FnDef(def, _) = *k.kind() else { return false };
+            let n = cx.const_u64(tcx.codegen_fn_attrs(def).group_size as u64);
+            self.store_operand(OperandValue::Immediate(n), dest);
+            return true;
+        }
         let (ptr, len) = match name {
             "gpu_kernel_module_metal" | "gpu_kernel_module_cuda" => {
                 let (symbol, bytes) = if name == "gpu_kernel_module_metal" {

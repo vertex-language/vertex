@@ -79,6 +79,7 @@ public trait Kernel {
         let info = KernelInfo {
             name: kernelName<Self>(),
             params: kernelParams<Self>(),
+            groupSize: kernelGroupSize<Self>(),
             metal: metalModule(),
             cuda: cudaModule(),
         }
@@ -96,6 +97,9 @@ public struct KernelInfo {
     /// 6: a struct passed by reference, as a read-only buffer), its offset
     /// in the argument tuple, and its size (an element's, for a slice).
     public params: &static [uint]
+    /// Threads per group from `@groupSize(N)`, or `0` for the runtime's
+    /// choice.
+    public groupSize: uint
     /// The program's `.metallib`, holding every kernel; empty if none.
     public metal: &static [uint8]
     /// The program's PTX, NUL-terminated, holding every kernel; empty if
@@ -110,6 +114,9 @@ func kernelName<K>() -> &static string { "" }
 // interpreter): no parameters, and no device code.
 static NO_PARAMS: [uint; 0] = []
 static NO_MODULE: [uint8; 0] = []
+
+@intrinsic("gpu_kernel_group_size")
+func kernelGroupSize<K>() -> uint { 0 }
 
 @intrinsic("gpu_kernel_params")
 func kernelParams<K>() -> &static [uint] { &NO_PARAMS }

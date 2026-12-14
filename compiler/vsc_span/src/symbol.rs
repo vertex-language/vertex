@@ -276,6 +276,8 @@ symbols! {
         kernel,
         vertex,
         fragment,
+        group,
+        groupSize,
     }
 }
 

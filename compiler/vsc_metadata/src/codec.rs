@@ -577,6 +577,7 @@ impl<'tcx> Enc<'tcx> for CodegenFnAttrs {
         self.linkage.enc(e);
         self.import_linkage.enc(e);
         self.target_features.enc(e);
+        e.opaque.u32(self.group_size);
     }
 }
 impl<'a, 'tcx> Dec<'a, 'tcx> for CodegenFnAttrs {
@@ -590,6 +591,7 @@ impl<'a, 'tcx> Dec<'a, 'tcx> for CodegenFnAttrs {
             linkage: Dec::dec(d),
             import_linkage: Dec::dec(d),
             target_features: Dec::dec(d),
+            group_size: d.opaque.u32(),
         }
     }
 }

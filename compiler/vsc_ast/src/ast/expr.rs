@@ -544,6 +544,10 @@ pub struct Local {
     pub id: NodeId,
     /// `var` instead of `let`: every binding in the pattern is mutable.
     pub is_var: bool,
+    /// `group var x: T` in a kernel: `x` is a `&mut T` into memory shared
+    /// by the group (`ty` is already `&mut T`; lowering supplies the
+    /// initializer).
+    pub group: bool,
     pub pat: P<Pat>,
     pub ty: Option<P<Ty>>,
     pub kind: LocalKind,

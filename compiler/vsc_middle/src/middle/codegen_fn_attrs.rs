@@ -109,6 +109,9 @@ pub struct CodegenFnAttrs {
     pub linkage: Option<Linkage>,
     pub import_linkage: Option<Linkage>,
     pub target_features: Vec<Symbol>,
+    /// `@groupSize(N)` on a `kernel func`: threads per group, or `0` for
+    /// the runtime's choice.
+    pub group_size: u32,
 }
 
 impl CodegenFnAttrs {
@@ -121,6 +124,7 @@ impl CodegenFnAttrs {
         linkage: None,
         import_linkage: None,
         target_features: Vec::new(),
+        group_size: 0,
     };
 
     pub fn contains_extern_indicator(&self) -> bool {

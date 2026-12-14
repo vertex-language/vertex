@@ -19,6 +19,15 @@ import {
 import { fromRawParts as sliceFromRawPartsRef, fromRawPartsMut as sliceFromRawPartsMutRef } from "core/slice"
 import { MaybeUninit } from "core/mem"
 
+/// `p` moved by `bytes`, wrapping, as pointer arithmetic: the result keeps
+/// `p`'s provenance and, on a GPU, its memory space (group or device),
+/// which a round trip through `uint` loses. The body runs only in the
+/// interpreter.
+@intrinsic("ptr_add_bytes")
+func addBytes<T>(p: *const T, bytes: uint) -> *const T {
+    ((p as uint).wrappingAdd(bytes)) as *const T
+}
+
 /// Creates a null raw pointer.
 public func null<T>() -> *const T {
     0 as uint as *const T
@@ -175,18 +184,17 @@ implement<T> *const T {
     /// The pointer `count` elements after this one.
     @intrinsic("ptr_add")
     public unsafe func add(self, count: uint) -> *const T {
-        (self as uint + count * sizeOf<T>()) as *const T
+        addBytes(self, count * sizeOf<T>())
     }
 
     /// The pointer `count` elements before this one.
     public unsafe func sub(self, count: uint) -> *const T {
-        ((self as uint).wrappingSub(count.wrappingMul(sizeOf<T>()))) as *const T
+        addBytes(self, (0 as uint).wrappingSub(count.wrappingMul(sizeOf<T>())))
     }
 
     /// Calculates the offset from a pointer in units of `T`.
     public unsafe func offset(self, count: int) -> *const T {
-        let delta = (count as uint).wrappingMul(sizeOf<T>())
-        (self as uint).wrappingAdd(delta) as *const T
+        addBytes(self, (count as uint).wrappingMul(sizeOf<T>()))
     }
 
     /// Calculates the distance between two pointers in units of `T`.
@@ -198,17 +206,17 @@ implement<T> *const T {
 
     /// Adds an unsigned offset in bytes to a pointer.
     public unsafe func byteAdd(self, count: uint) -> *const T {
-        ((self as uint).wrappingAdd(count)) as *const T
+        addBytes(self, count)
     }
 
     /// Subtracts an unsigned offset in bytes from a pointer.
     public unsafe func byteSub(self, count: uint) -> *const T {
-        ((self as uint).wrappingSub(count)) as *const T
+        addBytes(self, (0 as uint).wrappingSub(count))
     }
 
     /// Adds a signed offset in bytes to a pointer.
     public unsafe func byteOffset(self, count: int) -> *const T {
-        ((self as uint).wrappingAdd(count as uint)) as *const T
+        addBytes(self, count as uint)
     }
 
     /// Casts to a pointer of another type.
@@ -284,18 +292,17 @@ implement<T> *mut T {
     /// The pointer `count` elements after this one.
     @intrinsic("ptr_add")
     public unsafe func add(self, count: uint) -> *mut T {
-        (self as uint + count * sizeOf<T>()) as *mut T
+        addBytes(self as *const T, count * sizeOf<T>()) as *mut T
     }
 
     /// The pointer `count` elements before this one.
     public unsafe func sub(self, count: uint) -> *mut T {
-        ((self as uint).wrappingSub(count.wrappingMul(sizeOf<T>()))) as *mut T
+        addBytes(self as *const T, (0 as uint).wrappingSub(count.wrappingMul(sizeOf<T>()))) as *mut T
     }
 
     /// Calculates the offset from a pointer in units of `T`.
     public unsafe func offset(self, count: int) -> *mut T {
-        let delta = (count as uint).wrappingMul(sizeOf<T>())
-        (self as uint).wrappingAdd(delta) as *mut T
+        addBytes(self as *const T, (count as uint).wrappingMul(sizeOf<T>())) as *mut T
     }
 
     /// Calculates the distance between two pointers in units of `T`.
@@ -305,17 +312,17 @@ implement<T> *mut T {
 
     /// Adds an unsigned offset in bytes to a pointer.
     public unsafe func byteAdd(self, count: uint) -> *mut T {
-        ((self as uint).wrappingAdd(count)) as *mut T
+        addBytes(self as *const T, count) as *mut T
     }
 
     /// Subtracts an unsigned offset in bytes from a pointer.
     public unsafe func byteSub(self, count: uint) -> *mut T {
-        ((self as uint).wrappingSub(count)) as *mut T
+        addBytes(self as *const T, (0 as uint).wrappingSub(count)) as *mut T
     }
 
     /// Adds a signed offset in bytes to a pointer.
     public unsafe func byteOffset(self, count: int) -> *mut T {
-        ((self as uint).wrappingAdd(count as uint)) as *mut T
+        addBytes(self as *const T, count as uint) as *mut T
     }
 
     /// Casts to a pointer of another type.

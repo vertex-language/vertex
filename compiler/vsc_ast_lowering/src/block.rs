@@ -5,7 +5,7 @@
 //! Type checking discards the last one too when the block's type is `()`.
 
 use vsc_ast::{self as ast};
-use vsc_hir::{self as hir};
+use vsc_hir::{self as hir, LangItem};
 
 use crate::LoweringContext;
 
@@ -45,6 +45,13 @@ impl LoweringContext<'_> {
         self.lower_attrs(hir_id, &l.attrs);
         let ty = l.ty.as_ref().map(|t| self.lower_ty(t));
         let (init, els) = match &l.kind {
+            // `group var x: T`: `let x: &mut T = gpuGroupZero(gpuGroupAlloc())`.
+            // The allocation is its own call here, in the kernel, so each
+            // declaration gets its own group memory.
+            ast::LocalKind::Decl if l.group => {
+                let alloc = self.expr_call_lang_item_fn(l.span, LangItem::GpuGroupAlloc, Vec::new());
+                (Some(self.expr_call_lang_item_fn(l.span, LangItem::GpuGroupZero, vec![alloc])), None)
+            }
             ast::LocalKind::Decl => (None, None),
             ast::LocalKind::Init(e) => (Some(self.lower_expr(e)), None),
             ast::LocalKind::InitElse(e, b) => (Some(self.lower_expr(e)), Some(Box::new(self.lower_block(b)))),

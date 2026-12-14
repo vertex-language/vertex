@@ -70,7 +70,9 @@ impl<'tcx> CodegenCx<'tcx> {
             let kernel_attrs = if let Some(stage) = gpu_stage
                 && self.target.arch.is_gpu()
             {
-                Some(self.build_kernel_attrs(stage, fn_abi))
+                let mut k = self.build_kernel_attrs(stage, fn_abi);
+                k.max_threads = attrs.group_size;
+                Some(k)
             } else {
                 None
             };

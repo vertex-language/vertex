@@ -74,9 +74,18 @@ fn codegen_named_intrinsic<'a, 'tcx>(
         // `core/simd`'s lane operations; unhandled ones run the Vertex body.
         n if n.starts_with("simd_") => bx.codegen_simd_intrinsic(n, args, dest),
         // `core/gpu`'s kernel descriptions, for launching from the host.
-        "gpu_kernel_name" | "gpu_kernel_params" | "gpu_kernel_module_metal" | "gpu_kernel_module_cuda" => {
+        "gpu_kernel_name" | "gpu_kernel_params" | "gpu_kernel_group_size" | "gpu_kernel_module_metal" | "gpu_kernel_module_cuda" => {
             bx.codegen_kernel_info_intrinsic(name, fn_args, dest)
         }
+        // `core/ptr`'s pointer arithmetic: one `ptr.add`.
+        "ptr_add_bytes" => {
+            let (OperandValue::Immediate(p), OperandValue::Immediate(n)) = (args[0].val, args[1].val) else { return false };
+            let moved = bx.ptradd_dyn(p, n);
+            bx.store_operand(OperandValue::Immediate(moved), dest);
+            true
+        }
+        // `group var`'s memory (`core/gpu/group.vs`).
+        "gpu_group_alloc" => bx.codegen_group_alloc(fn_args, dest),
         // GPU builtins (`gpu.*` queries and barriers).
         "gpu_thread_id_x"
         | "gpu_thread_id_y"

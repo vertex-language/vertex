@@ -263,6 +263,21 @@ fn parse_codegen_attr(
         }
     } else if name == sym::threadLocal || name == sym::thread_local {
         out.flags.insert(CodegenFnAttrFlags::THREAD_LOCAL);
+    } else if name == sym::groupSize {
+        // `@groupSize(256)`: a power of two up to 1024, the largest group
+        // every GPU backend runs.
+        let n = match &normal.args {
+            AttrArgs::Delimited(d) => parse_int_from_tokens(d.tokens.as_slice()),
+            _ => None,
+        };
+        match n {
+            Some(n) if n.is_power_of_two() && n <= 1024 => out.group_size = n as u32,
+            _ => {
+                tcx.dcx()
+                    .struct_span_err(attr.span, "`@groupSize` takes a power of two up to 1024: `@groupSize(256)`")
+                    .emit();
+            }
+        }
     } else if name == sym::kernel {
         out.flags.insert(CodegenFnAttrFlags::GPU_KERNEL);
         out.flags.insert(CodegenFnAttrFlags::NO_MANGLE);

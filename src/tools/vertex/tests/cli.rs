@@ -664,6 +664,11 @@ fn kernels_in_host_programs_are_checked() {
             vec!["kernel `scale<float64>` uses `float64`, which Metal (air64) doesn't have"],
         ),
         (
+            "group-size",
+            "@groupSize(100)\nkernel func odd(xs: &mut [float32]) {\n    xs[0] = 1.0\n}\n\nfunc main() {}\n",
+            vec!["`@groupSize` takes a power of two up to 1024: `@groupSize(256)`"],
+        ),
+        (
             "arguments",
             "func main() {\n    let x: Vec<float32> = vec[1.0; 4]\n    let _ = saxpy.launchBlocking(4, (2.0, &x))\n}\n",
             vec!["expected `(float32, &[float32], &mut [float32])`"],

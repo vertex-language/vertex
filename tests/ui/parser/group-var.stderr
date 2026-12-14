@@ -1,0 +1,18 @@
+error: a `group var` needs its type: `group var name: T`
+ --> $DIR/group-var.vs:7:17
+  |
+7 |     group var a = 0 //~ ERROR a `group var` needs its type
+  |                 ^
+  |
+  = note: group memory is sized when the kernel is built
+
+error: a `group var` can't have an initializer
+  --> $DIR/group-var.vs:11:31
+   |
+11 |     group var b: [float32; 4] = [1.0; 4] //~ ERROR a `group var` can't have an initializer
+   |                               ^
+   |
+   = note: it starts zero-filled; write to it from the group's threads, then call `gpu.barrier()`
+
+error: aborting due to 2 previous errors
+

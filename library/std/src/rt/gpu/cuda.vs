@@ -225,7 +225,7 @@ implement Cuda {
                 }
             }
             if failed.isNone() {
-                failed = self.launch(f, most, &ps, &memory, threads).err()
+                failed = self.launch(f, most, kernel.groupSize, &ps, &memory, threads).err()
             }
             if failed.isNone() {
                 // Copy the `&mut` parameters back.
@@ -249,8 +249,9 @@ implement Cuda {
         }
     }
 
-    /// Launches in blocks of up to 256 threads and waits.
-    unsafe func launch(&self, f: Handle, most: uint, ps: &Vec<Param>, memory: &Vec<(uint, DevPtr)>, threads: uint) -> Result<()> {
+    /// Launches in blocks of the kernel's `@groupSize`, or up to 256
+    /// threads, and waits.
+    unsafe func launch(&self, f: Handle, most: uint, groupSize: uint, ps: &Vec<Param>, memory: &Vec<(uint, DevPtr)>, threads: uint) -> Result<()> {
         unsafe {
             if threads == 0 {
                 return Ok(())
@@ -290,7 +291,10 @@ implement Cuda {
                     w += 1
                 }
             }
-            let block = if most < 256 { most } else { 256 }
+            if groupSize > most {
+                return Err(Error.Unsupported("the kernel's @groupSize is larger than this GPU runs it with"))
+            }
+            let block = if groupSize > 0 { groupSize } else if most < 256 { most } else { 256 }
             let blocks = (threads + block - 1) / block
             if blocks > 2147483647 {
                 return Err(Error.Unsupported("more threads than CUDA can launch in one dimension"))

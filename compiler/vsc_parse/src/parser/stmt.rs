@@ -1,9 +1,9 @@
 //! Statements and blocks (exception 10: statements end at line breaks).
 
 use vsc_ast::token::TokenKind;
-use vsc_ast::{AttrVec, Block, BlockCheckMode, DUMMY_NODE_ID, Local, LocalKind, P, Stmt, StmtKind};
+use vsc_ast::{AttrVec, Block, BlockCheckMode, DUMMY_NODE_ID, Local, LocalKind, MutTy, Mutability, P, Stmt, StmtKind, Ty, TyKind};
 use vsc_errors::Applicability;
-use vsc_span::kw;
+use vsc_span::{kw, sym};
 
 use super::{PResult, Parser, Restrictions};
 
@@ -54,6 +54,11 @@ impl<'a> Parser<'a> {
     pub fn parse_full_stmt(&mut self) -> PResult<'a, Stmt> {
         let lo = self.token.span;
         let attrs = self.parse_outer_attributes()?;
+        if self.token.is_keyword(sym::group) && self.look_ahead(1).is_keyword(kw::Var) {
+            let local = self.parse_group_var(attrs)?;
+            let span = lo.to(self.prev_token.span);
+            return Ok(Stmt { id: DUMMY_NODE_ID, kind: StmtKind::Let(local), span });
+        }
         if self.check_keyword(kw::Let) || self.check_keyword(kw::Var) {
             let local = self.parse_local(attrs)?;
             let span = lo.to(self.prev_token.span);
@@ -102,6 +107,40 @@ impl<'a> Parser<'a> {
         } else {
             LocalKind::Decl
         };
-        Ok(P::new(Local { id: DUMMY_NODE_ID, is_var, pat, ty, kind, span: lo.to(self.prev_token.span), attrs }))
+        Ok(P::new(Local { id: DUMMY_NODE_ID, is_var, group: false, pat, ty, kind, span: lo.to(self.prev_token.span), attrs }))
+    }
+
+    /// `group var name: T` (`proposed_vertex_gpu.md` §4.4): memory shared by
+    /// a kernel's group. It binds `name: &mut T`, and lowering initializes
+    /// it (zero-filled, then a barrier).
+    fn parse_group_var(&mut self, attrs: AttrVec) -> PResult<'a, P<Local>> {
+        let lo = self.token.span;
+        self.bump(); // `group`
+        self.bump(); // `var`
+        let pat = self.parse_pat_no_top_alt()?;
+        if !self.check(TokenKind::Colon) {
+            let span = self.token.span;
+            return Err(self
+                .dcx()
+                .struct_span_err(span, "a `group var` needs its type: `group var name: T`")
+                .with_note("group memory is sized when the kernel is built"));
+        }
+        self.bump();
+        let ty = self.parse_ty()?;
+        if self.check(TokenKind::Eq) {
+            let span = self.token.span;
+            return Err(self
+                .dcx()
+                .struct_span_err(span, "a `group var` can't have an initializer")
+                .with_note("it starts zero-filled; write to it from the group's threads, then call `gpu.barrier()`"));
+        }
+        let span = lo.to(self.prev_token.span);
+        let ty_span = ty.span;
+        let reference = P::new(Ty {
+            id: DUMMY_NODE_ID,
+            kind: TyKind::Ref(None, MutTy { ty, mutbl: Mutability::Mut }),
+            span: ty_span,
+        });
+        Ok(P::new(Local { id: DUMMY_NODE_ID, is_var: false, group: true, pat, ty: Some(reference), kind: LocalKind::Decl, span, attrs }))
     }
 }

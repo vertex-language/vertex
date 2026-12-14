@@ -214,7 +214,7 @@ implement Metal {
                 }
             }
             if failed.isNone() {
-                failed = self.encode(pipeline, &ps, &buffers, threads).err()
+                failed = self.encode(pipeline, &ps, &buffers, threads, kernel.groupSize).err()
             }
             if failed.isNone() {
                 // Copy the `&mut` parameters back.
@@ -237,7 +237,7 @@ implement Metal {
     }
 
     /// Encodes the launch, commits it and waits.
-    unsafe func encode(&self, pipeline: Id, ps: &Vec<Param>, buffers: &Vec<(uint, Id)>, threads: uint) -> Result<()> {
+    unsafe func encode(&self, pipeline: Id, ps: &Vec<Param>, buffers: &Vec<(uint, Id)>, threads: uint, groupSize: uint) -> Result<()> {
         unsafe {
             let cb = self.send0(self.queue, "commandBuffer\0")
             let enc = self.send0(cb, "computeCommandEncoder\0")
@@ -276,7 +276,10 @@ implement Metal {
                 // Groups as wide as the pipeline allows, up to 256 threads; the
                 // last one is partial.
                 let most = transmute<Id, SendUint0>(self.msgSend)(pipeline, self.sel("maxTotalThreadsPerThreadgroup\0"))
-                let group = if most < 256 { most } else { 256 }
+                if groupSize > most {
+                    return Err(Error.Unsupported("the kernel's @groupSize is larger than this GPU runs it with"))
+                }
+                let group = if groupSize > 0 { groupSize } else if most < 256 { most } else { 256 }
                 let grid = MTLSize { width: threads, height: 1, depth: 1 }
                 let size = MTLSize { width: group, height: 1, depth: 1 }
                 transmute<Id, SendDispatch>(self.msgSend)(enc, self.sel("dispatchThreads:threadsPerThreadgroup:\0"), grid, size)
