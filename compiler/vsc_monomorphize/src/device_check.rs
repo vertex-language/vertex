@@ -184,6 +184,32 @@ impl<'tcx> Walk<'tcx> {
         }
         let body = tcx.optimized_mir(def_id);
 
+        if inst == self.kernel {
+            for i in 1..=body.arg_count {
+                let decl = &body.local_decls[Local::from_usize(i)];
+                let ty = inst.instantiate_ty(tcx, decl.ty);
+                if let TyKind::Ref(_, inner, vsc_middle::ty::Mutability::Mut) = *ty.kind() {
+                    let elem = match *inner.kind() {
+                        TyKind::Slice(e) => e,
+                        _ => inner,
+                    };
+                    if !is_plain_ty(tcx, elem, 0) {
+                        let msg = format!(
+                            "has `&mut` parameter element type `{}`, which is not `gpu.Plain`",
+                            tcx.ty_to_string(elem)
+                        );
+                        self.report(
+                            inst,
+                            "plain-param",
+                            decl.span,
+                            &msg,
+                            Some("writable GPU buffers require `gpu.Plain` types (every bit pattern valid: integers, floats, SIMD vectors, arrays, tuples, and `Copy` structs of them)"),
+                        );
+                    }
+                }
+            }
+        }
+
         if !self.caps.float64
             && let Some(decl) = body.local_decls.iter().find(|d| contains_f64(tcx, inst.instantiate_ty(tcx, d.ty), 0))
         {
@@ -379,6 +405,34 @@ fn contains_f64<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, depth: u32) -> bool {
             .variants()
             .iter()
             .any(|v| v.fields.iter().any(|f| contains_f64(tcx, f.ty(tcx, args), depth + 1))),
+        _ => false,
+    }
+}
+
+/// Whether `ty` is a `gpu.Plain` type (every bit pattern valid).
+fn is_plain_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, depth: u32) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    match *ty.kind() {
+        TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) => true,
+        TyKind::Tuple(es) => es.iter().all(|&e| is_plain_ty(tcx, e, depth + 1)),
+        TyKind::Array(e, _) => is_plain_ty(tcx, e, depth + 1),
+        TyKind::Adt(adt, args) => {
+            if !adt.is_struct()
+                || tcx.is_lang_item(adt.did(), vsc_hir::LangItem::Class)
+                || tcx.is_lang_item(adt.did(), vsc_hir::LangItem::UnsafeCell)
+                || (adt.did().as_local().is_some_and(|l| tcx.is_dependency_def(l))
+                    && tcx.item_name(adt.did()).as_str().starts_with("NonZero"))
+                || tcx.needs_drop_raw(ty)
+            {
+                return false;
+            }
+            adt.non_enum_variant()
+                .fields
+                .iter()
+                .all(|f| is_plain_ty(tcx, f.ty(tcx, args), depth + 1))
+        }
         _ => false,
     }
 }

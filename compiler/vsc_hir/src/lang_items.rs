@@ -175,6 +175,7 @@ lang_items! {
     // GPU: `core/gpu`'s `Kernel`, built in for each `kernel func` item, with
     // `Args` its parameters as a tuple.
     GpuKernel: "gpuKernel", "trait";
+    GpuPlain: "gpuPlain", "trait";
     GpuGroupAlloc: "gpuGroupAlloc", "fn";
     GpuGroupZero: "gpuGroupZero", "fn";
 }

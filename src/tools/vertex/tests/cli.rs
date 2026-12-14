@@ -708,6 +708,21 @@ fn kernels_in_host_programs_are_checked() {
             "kernel func tainted(xs: &mut [float32]) {\n    var flag = false\n    if gpu.index() == 0 {\n        flag = true\n    }\n    if flag {\n        gpu.barrier()\n    }\n}\n\nfunc main() {}\n",
             vec!["kernel `tainted`: `gpu.barrier()` cannot be called in non-uniform control flow"],
         ),
+        (
+            "group-var-not-plain",
+            "kernel func badGroup(xs: &mut [uint32]) {\n    group var flags: [bool; 64]\n    if gpu.localIndex() == 0 {\n        xs[0] = if flags[0] { 1 } else { 0 }\n    }\n}\n\nfunc main() {}\n",
+            vec!["Plain"],
+        ),
+        (
+            "mut-param-not-plain",
+            "kernel func badMut(xs: &mut [bool]) {\n    let i = gpu.index()\n    if i < xs.len() { xs[i] = true }\n}\n\nfunc main() {}\n",
+            vec!["kernel `badMut` has `&mut` parameter element type `bool`, which is not `gpu.Plain`"],
+        ),
+        (
+            "mut-enum-not-plain",
+            "enum Mode { A; B }\nimplement Copy for Mode {}\nkernel func badEnum(xs: &mut [Mode]) {\n    let i = gpu.index()\n    if i < xs.len() { xs[i] = Mode.A }\n}\n\nfunc main() {}\n",
+            vec!["kernel `badEnum` has `&mut` parameter element type `Mode`, which is not `gpu.Plain`"],
+        ),
     ];
     for (name, main, wanted) in cases {
         if name.ends_with("float64") && !cfg!(target_os = "macos") {

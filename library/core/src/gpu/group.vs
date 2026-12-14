@@ -17,7 +17,7 @@ import { panicMsg } from "core/panicking"
 /// `groupZero` runs.
 @lang("gpuGroupAlloc")
 @intrinsic("gpu_group_alloc")
-func groupAlloc<T>() -> &static mut T {
+func groupAlloc<T: Plain>() -> &static mut T {
     panicMsg("a `group var` exists only in a kernel running on a GPU")
 }
 
@@ -25,7 +25,7 @@ func groupAlloc<T>() -> &static mut T {
 /// waits for the whole group, so the memory starts zeroed for everyone (as
 /// WGSL requires). Every thread of the group must get here.
 @lang("gpuGroupZero")
-func groupZero<T>(memory: &static mut T) -> &static mut T {
+func groupZero<T: Plain>(memory: &static mut T) -> &static mut T {
     let size = sizeOf<T>()
     let at = localIndex()
     let size3 = groupSize()

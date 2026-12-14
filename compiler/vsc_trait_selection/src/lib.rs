@@ -395,6 +395,14 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
             };
         }
 
+        // Built-in `gpu.Plain`: any bit pattern valid (integers, floats,
+        // tuples, arrays, and `Copy` structs of `Plain` fields).
+        if self.tcx().is_lang_item(tr.def_id, vsc_hir::LangItem::GpuPlain) {
+            if let Some(sel) = self.builtin_gpu_plain(tr, self_ty, span) {
+                return sel;
+            }
+        }
+
         // Built-in `Sized`: every type but `string`, slices and `dyn Trait`.
         // A type parameter is sized unless the where clauses say otherwise
         // (vsc has no `?Sized` on parameters of functions yet).
@@ -554,6 +562,49 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
             TyKind::Tuple(tys) => tys.iter().map(|&t| goal(t)).collect(),
             TyKind::Array(elem, _) => vec![goal(elem)],
             _ => return None,
+        };
+        Some(Selection::Selected(Candidate::Builtin, nested))
+    }
+
+    /// Structural built-in selection for `gpu.Plain` (`proposed_vertex_gpu.md` §4.3).
+    fn builtin_gpu_plain(&self, tr: TraitRef<'tcx>, self_ty: Ty<'tcx>, span: Span) -> Option<Selection<'tcx>> {
+        let tcx = self.tcx();
+        let resolved = self.infcx.shallow_resolve(self_ty);
+        let goal_for = |trait_def: DefId, t: Ty<'tcx>| Obligation {
+            kind: ObligationKind::Trait(TraitRef { def_id: trait_def, args: tcx.mk_args(&[GenericArg::Type(t)]) }),
+            span,
+        };
+        let goal = |t: Ty<'tcx>| goal_for(tr.def_id, t);
+        let nested = match *resolved.kind() {
+            TyKind::Int(_)
+            | TyKind::Uint(_)
+            | TyKind::Float(_)
+            | TyKind::Infer(InferTy::IntVar(_) | InferTy::FloatVar(_)) => Vec::new(),
+            TyKind::Infer(InferTy::TyVar(_)) => return Some(Selection::Ambiguous),
+            TyKind::Param(_) | TyKind::Alias(..) => return None,
+            TyKind::Tuple(tys) => tys.iter().map(|&t| goal(t)).collect(),
+            TyKind::Array(elem, _) => vec![goal(elem)],
+            TyKind::Adt(adt, args) => {
+                if !adt.is_struct()
+                    || tcx.is_lang_item(adt.did(), vsc_hir::LangItem::Class)
+                    || tcx.is_lang_item(adt.did(), vsc_hir::LangItem::UnsafeCell)
+                    || is_nonzero_struct(tcx, adt.did())
+                {
+                    return Some(Selection::NoSolution);
+                }
+                let mut goals = Vec::new();
+                if let Some(copy_def) = tcx.lang_items().get(vsc_hir::LangItem::Copy) {
+                    goals.push(goal_for(copy_def, resolved));
+                }
+                for f in &adt.non_enum_variant().fields {
+                    let fty = tcx.erase_regions(tcx.instantiate(tcx.type_of(f.did), args));
+                    if fty != resolved {
+                        goals.push(goal(fty));
+                    }
+                }
+                goals
+            }
+            _ => return Some(Selection::NoSolution),
         };
         Some(Selection::Selected(Candidate::Builtin, nested))
     }
@@ -1134,6 +1185,13 @@ pub fn normalize<'tcx>(selcx: &SelectionCtxt<'_, 'tcx>, fulfill: &FulfillCtxt<'t
         }
     }
     N { selcx, fulfill, span, depth: 0 }.fold_ty(ty)
+}
+
+/// Whether `def_id` is one of `core/num`'s `NonZero*` wrapper structs (zero
+/// is an invalid bit pattern, so they are not `gpu.Plain`).
+fn is_nonzero_struct(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+    def_id.as_local().is_some_and(|l| tcx.is_dependency_def(l))
+        && tcx.item_name(def_id).as_str().starts_with("NonZero")
 }
 
 /// Returns `true` if a `class` inner type can safely cross threads (`Send + Sync`),

@@ -20,7 +20,7 @@ import { PartialEq, PartialOrd } from "core/cmp"
 ///
 /// scale.launchBlocking(n, (2.0 as float16, &mut halves))?
 /// ```
-public trait Float: Copy + PartialEq + PartialOrd + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self> + Div<Output = Self> + Neg<Output = Self> {
+public trait Float: Plain + PartialEq + PartialOrd + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self> + Div<Output = Self> + Neg<Output = Self> {
     /// `x`, rounded to this type: for constants in generic code
     /// (`T.fromFloat32(0.5)`).
     func fromFloat32(x: float32) -> Self
