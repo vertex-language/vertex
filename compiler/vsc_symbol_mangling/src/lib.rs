@@ -22,6 +22,31 @@ fn symbol_name<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> SymbolName<
     if matches!(instance.def, InstanceKind::Item(_))
         && let Some(sym) = attrs.symbol_name
     {
+        // An instance of a generic `kernel func`: its name, its type
+        // arguments and a hash, as an identifier PTX and Metal accept
+        // (`scale__float16__h3f2a9c1b`). The runtime finds it by this name.
+        let generic = instance.args.iter().any(|a| matches!(a, GenericArg::Type(_) | GenericArg::Const(_)));
+        if attrs.flags.contains(vsc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags::GPU_KERNEL) && generic {
+            let mut hash = Fnv64::new();
+            let mut out = sym.as_str().to_string();
+            for arg in instance.args {
+                match *arg {
+                    GenericArg::Type(ty) => {
+                        hash.write_u8(b't');
+                        hash_ty(tcx, ty, &mut hash);
+                        out.push_str("__");
+                        out.extend(tcx.ty_to_string(ty).chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }));
+                    }
+                    GenericArg::Const(c) => {
+                        hash.write_u8(b'c');
+                        hash_const(c, &mut hash);
+                    }
+                    GenericArg::Region(_) => {}
+                }
+            }
+            let _ = write!(out, "__h{:08x}", hash.finish() as u32);
+            return SymbolName::new(tcx, &out);
+        }
         return SymbolName::new(tcx, sym.as_str());
     }
 

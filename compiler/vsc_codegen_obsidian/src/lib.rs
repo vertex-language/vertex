@@ -65,7 +65,7 @@ impl CodegenBackend for ObsidianCodegenBackend {
         let cgus = time_pass(time, "monomorphize and partition", || tcx.collect_and_partition_mono_items(()));
         // The kernels, for the GPUs the host can reach, before the host
         // module that embeds them.
-        time_pass(time, "build device modules", || device::build(tcx));
+        time_pass(time, "build device modules", || device::build(tcx, cgus));
         let modules: Vec<ModuleCodegen<OwnedObsModule>> = time_pass(time, "lower MIR to Obsidian IR", || {
             cgus.iter().map(|cgu| base::compile_codegen_unit(tcx, cgu)).collect()
         });

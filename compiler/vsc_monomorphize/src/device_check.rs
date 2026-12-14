@@ -72,6 +72,20 @@ struct Walk<'tcx> {
     reported: FxHashSet<(Instance<'tcx>, &'static str)>,
 }
 
+/// `k`, or `k<float16>` for an instance of a generic kernel.
+pub fn instance_name<'tcx>(tcx: TyCtxt<'tcx>, inst: Instance<'tcx>) -> String {
+    let name = tcx.item_name(inst.def_id()).to_string();
+    let tys: Vec<String> = inst
+        .args
+        .iter()
+        .filter_map(|a| match a {
+            vsc_middle::ty::GenericArg::Type(t) => Some(tcx.ty_to_string(*t)),
+            _ => None,
+        })
+        .collect();
+    if tys.is_empty() { name } else { format!("{name}<{}>", tys.join(", ")) }
+}
+
 /// Whether the crate is being built for a CPU (so its kernels go into
 /// device modules built beside it).
 pub fn is_host_target(tcx: TyCtxt<'_>) -> bool {
@@ -108,21 +122,15 @@ pub fn crate_kernels<'tcx>(tcx: TyCtxt<'tcx>) -> Vec<Instance<'tcx>> {
 /// (`"air64"`, `"nvptx64"`): for a device module built beside a host
 /// program, or for a GPU target.
 pub fn check_kernels_for(tcx: TyCtxt<'_>, arch: &str) {
+    // A generic kernel is checked once it has an instance, from a launch
+    // site in a host program (`check_kernel_instances`).
+    check_kernel_instances(tcx, arch, &crate_kernels(tcx));
+}
+
+/// Checks `kernels`, instances of `kernel func`s, against the GPU `arch`.
+pub fn check_kernel_instances<'tcx>(tcx: TyCtxt<'tcx>, arch: &str, kernels: &[Instance<'tcx>]) {
     let Some(_) = caps(arch) else { return };
-    for (local, info) in tcx.defs.iter_enumerated() {
-        let def_id = local.to_def_id();
-        if !matches!(info.kind, DefKind::Fn) || tcx.is_dependency_def(local) {
-            continue;
-        }
-        if !tcx.codegen_fn_attrs(def_id).flags.contains(CodegenFnAttrFlags::GPU_KERNEL) {
-            continue;
-        }
-        // A generic kernel is checked once it has an instance: phase 1
-        // instantiates kernels from host launch sites.
-        if InstanceKind::Item(def_id).requires_monomorphization(tcx) {
-            continue;
-        }
-        let kernel = Instance::mono(tcx, def_id);
+    for &kernel in kernels {
         let mut walk = Walk {
             tcx,
             caps: caps(arch).unwrap(),
@@ -340,7 +348,7 @@ impl<'tcx> Walk<'tcx> {
             return;
         }
         let tcx = self.tcx;
-        let kernel = tcx.item_name(self.kernel.def_id());
+        let kernel = instance_name(tcx, self.kernel);
         let msg = if inst == self.kernel {
             format!("kernel `{kernel}` {what}")
         } else {

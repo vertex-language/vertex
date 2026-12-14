@@ -659,13 +659,18 @@ fn kernels_in_host_programs_are_checked() {
             vec!["kernel `wide` uses `float64`, which Metal (air64) doesn't have"],
         ),
         (
+            "generic-float64",
+            "kernel func scale<T: gpu.Float>(k: T, xs: &mut [T]) {\n    let i = gpu.index()\n    if i < xs.len() {\n        xs[i] = xs[i] * k\n    }\n}\n\nfunc main() {\n    var xs: Vec<float64> = vec[1.0; 4]\n    let _ = scale.launchBlocking(4, (2.0f64, &mut xs))\n}\n",
+            vec!["kernel `scale<float64>` uses `float64`, which Metal (air64) doesn't have"],
+        ),
+        (
             "arguments",
             "func main() {\n    let x: Vec<float32> = vec[1.0; 4]\n    let _ = saxpy.launchBlocking(4, (2.0, &x))\n}\n",
             vec!["expected `(float32, &[float32], &mut [float32])`"],
         ),
     ];
     for (name, main, wanted) in cases {
-        if name == "float64" && !cfg!(target_os = "macos") {
+        if name.ends_with("float64") && !cfg!(target_os = "macos") {
             continue;
         }
         let work = root.join(name);

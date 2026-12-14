@@ -50,13 +50,13 @@ pub fn modules() -> DeviceModules {
 /// Builds the crate's device modules, when it is built for a CPU and has
 /// kernels: a `.metallib` on macOS and iOS, PTX on Linux. Errors from the
 /// device check stop the build here.
-pub fn build(tcx: TyCtxt<'_>) {
+pub fn build<'tcx>(tcx: TyCtxt<'tcx>, cgus: &[vsc_middle::mono::CodegenUnit<'tcx>]) {
     let mut out = DeviceModules::default();
     if device_check::is_host_target(tcx) {
-        let kernels = device_check::crate_kernels(tcx);
+        let kernels = kernels(tcx, cgus);
         let os = tcx.target_spec.options.os.as_str();
         if !kernels.is_empty() && matches!(os, "macos" | "ios") {
-            device_check::check_kernels_for(tcx, "air64");
+            device_check::check_kernel_instances(tcx, "air64", &kernels);
             tcx.dcx().abort_if_errors();
             let target = if os == "ios" { ir::Target::air64_ios(16, 0) } else { ir::Target::air64_macos(14, 0) };
             let module = lower(tcx, &kernels, target);
@@ -66,7 +66,7 @@ pub fn build(tcx: TyCtxt<'_>) {
             out.metallib = Some(bytes.into());
         }
         if !kernels.is_empty() && os == "linux" {
-            device_check::check_kernels_for(tcx, "nvptx64");
+            device_check::check_kernel_instances(tcx, "nvptx64", &kernels);
             tcx.dcx().abort_if_errors();
             let target = ir::parse_nvptx_triple("nvptx64").expect("the default NVPTX target");
             let module = lower(tcx, &kernels, target);
@@ -80,6 +80,35 @@ pub fn build(tcx: TyCtxt<'_>) {
         }
     }
     DEVICE.with(|d| *d.borrow_mut() = out);
+}
+
+/// What the device modules hold: every kernel without generic parameters,
+/// and each instance of a generic kernel the host program launches (an
+/// instance whose generic arguments name it, as `Kernel.launchBlocking`'s
+/// do), sorted by symbol.
+fn kernels<'tcx>(tcx: TyCtxt<'tcx>, cgus: &[vsc_middle::mono::CodegenUnit<'tcx>]) -> Vec<vsc_middle::ty::Instance<'tcx>> {
+    use vsc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
+    use vsc_middle::ty::{GenericArg, Instance, TyKind};
+    let mut kernels = device_check::crate_kernels(tcx);
+    for cgu in cgus {
+        for item in cgu.items().keys() {
+            let MonoItem::Fn(inst) = item else { continue };
+            for arg in inst.args.iter() {
+                let GenericArg::Type(t) = arg else { continue };
+                let TyKind::FnDef(def, args) = *t.kind() else { continue };
+                if !tcx.codegen_fn_attrs(def).flags.contains(CodegenFnAttrFlags::GPU_KERNEL) {
+                    continue;
+                }
+                if let Some(k) = Instance::try_resolve(tcx, def, args)
+                    && !kernels.contains(&k)
+                {
+                    kernels.push(k);
+                }
+            }
+        }
+    }
+    kernels.sort_by_cached_key(|k| tcx.symbol_name(*k).name.to_string());
+    kernels
 }
 
 /// `-Z dump-device-modules`: `<crate>.<arch>.obs` and `<crate>.<ext>` in
