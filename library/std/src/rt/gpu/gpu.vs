@@ -423,10 +423,6 @@ func pollEntry(handle: uint64, waker: *const Waker, outDone: *mut bool) -> Resul
         var st = entry.state.lock()
         if st.gpuDone {
             ready = true
-        } else if backendPollToken(entry.deviceIndex, entry.token) {
-            st.gpuDone = true
-            entry.cond.notifyAll()
-            ready = true
         } else {
             st.waker = Some(Clone.clone(unsafe { &*waker }))
         }

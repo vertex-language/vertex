@@ -2238,13 +2238,40 @@ func main() -> gpu.Result<()> {
 }
 ```
 
-- `saxpy.launchBlocking(threads, (arguments))` runs `threads` threads and
-  waits. The arguments are a tuple checked against the kernel's parameters,
-  with the usual coercions (`&x` for a `&Vec<float32>` gives the
-  `&[float32]` the kernel takes). Slices are copied to the GPU, and `&mut`
-  ones copied back afterwards; `&mut y` stays borrowed until then.
-- Threads come in groups of up to 256, and the last group can run past the
-  end of the data, which is why kernels test `i < len`.
+- `saxpy.launchBlocking(grid, (arguments))` runs `grid` on the default GPU
+  and waits; `saxpy.launch(grid, (arguments)).await` runs asynchronously
+  (submitting on first poll, waiting in `drop` if cancelled); and
+  `saxpy.on(&device)` / `saxpy.on(&queue)` targets a specific device or
+  queue.
+  - `grid` can be a 1D thread count `n`, a 2D or 3D count `(w, h)` /
+    `(w, h, d)`, a `gpu.Dim3`, or an exact CUDA-style
+    `gpu.Grid.groups(count, size)`.
+  - Arguments are a tuple checked at compile time against the kernel's
+    parameters (`gpu.LaunchArgs`). A `&[T]` / `&mut [T]` parameter accepts
+    a slice, a `&Vec<T>`, a `&[T; N]`, a `&gpu.Buffer<T>`, or a
+    `gpu.BufferSlice<T>` (`buf.slice(a..b)` / `buf.sliceMut(a..b)`). Host
+    slices are copied to staging memory and `&mut` ones copied back on
+    success; `gpu.Buffer<T>` arguments stay on the GPU with no copy.
+- `gpu.Device.default()?` (and `gpu.devices()`) opens a GPU (`name()`,
+  `backend()`, `memory()`, `limits()`, `supports(gpu.Feature.*)`).
+  `device.upload(&host)?` and `device.zeros<T>(n)?` create `gpu.Buffer<T>`
+  (`upload`, `download().await?`, `downloadBlocking()`, `copyFrom`,
+  `slice`/`sliceMut`, and zero-copy `asSlice()`/`asMutSlice()` on unified
+  memory). `device.queue()?` creates ordered command queues, and
+  `queue.record()?` / `queue.wait(&event)?` / `event.elapsedSince(&start)?`
+  order and time work across queues.
+- Threads come in groups of `@groupSize(N)` (a power of two up to 1024), or
+  up to 256 by default; the last group can run past the end of the data,
+  which is why kernels test `i < len`.
+- `group var partial: [float32; 64]` inside a kernel declares zero-filled
+  group-shared memory (`T: gpu.Plain`). `gpu.barrier()` and `gpu/subgroup`
+  operations are checked by uniformity analysis: calling them under control
+  flow that depends on a thread's ID or on memory is a compile error.
+- Generic kernels (`kernel func scale<T: gpu.Float>(...)`) are instantiated
+  from host launch sites, using `gpu.Float` (`float16`, `bfloat16`,
+  `float32`, `float64`) and `gpu.Plain` (auto-derived for types where every
+  bit pattern is valid; required by `group var`, `&mut` kernel buffer
+  parameters, and `gpu.Buffer<T>`).
 - A kernel can't be called like a function from host code, only launched.
 - Where it runs:
   - macOS and iOS: Metal (Apple silicon and Intel Macs). The kernels are
@@ -2319,16 +2346,17 @@ Notes:
 - A GPU target builds against `core` only, as if the package said `@noStd`:
   no heap, no I/O. `@cfg(gpu = "apple")` and `@cfg(gpu = "nvidia")` choose
   vendor code.
-- `gpu.Error` says why a launch failed: `NoDevice`, `Unsupported(why)`,
-  `Driver(step)` or `Failed` (the GPU reported an error). A panic, a failed
-  bounds check or a division by zero in a kernel:
-  - on Metal, ends that thread, and the launch returns `Ok`;
-  - on CUDA, stops the launch, which returns `Err(Failed)`. CUDA can't use
-    the GPU again in that process, so later launches return a `Driver`
-    error.
-- Asynchronous launches, buffers that stay on the GPU, 2D and 3D grids and
-  generic kernels are planned; see the GPU proposal in the `todo`
-  repository.
+- `gpu.Error` says why a launch or GPU operation failed: `NoDevice`,
+  `OutOfMemory`, `Unsupported(why)`, `Driver(step)`, `Failed` (a hardware
+  or driver fault), or
+  `Panic { kernel, location, thread, message }`. A panic, failed bounds
+  check, integer division by zero, overflow, `Option.unwrap()` on `None`,
+  or `assert(...)` inside a kernel ends only that thread, claims a
+  per-launch error record with an atomic exchange, and returns
+  `Err(gpu.Error.Panic { ... })` on both Metal and CUDA without poisoning
+  the GPU for later launches.
+- The CPU fallback (`--gpu-check`) and vendor tensor-core intrinsics are
+  planned next; see the GPU proposal in the `todo` repository.
 
 ---
 
