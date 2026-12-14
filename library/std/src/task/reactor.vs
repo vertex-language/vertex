@@ -613,6 +613,8 @@ const POLLERR: int16 = 0x1
 const POLLHUP: int16 = 0x2
 @cfg(target_os = "windows")
 const POLLNVAL: int16 = 0x4
+@cfg(target_os = "windows")
+const WSAENOTSOCK: int32 = 10038
 
 /// `WSAPOLLFD`.
 @cfg(target_os = "windows")
@@ -718,7 +720,19 @@ implement PlatformBackend {
         }
         if n < 0 {
             let e = Error.lastOsError()
-            panic("the I/O reactor failed: {e}")
+            // Another thread can deregister and close a socket in this
+            // snapshot after the list lock is released; WSAPoll then fails
+            // the whole set with WSAENOTSOCK (10038), where kqueue and epoll
+            // just drop a closed descriptor. The socket is already out of
+            // `sockets`, so the next wait polls a fresh snapshot without it.
+            let retry = match e.rawOsError() {
+                Option.Some(code) => code == WSAENOTSOCK
+                Option.None => false
+            }
+            if !retry && e.kind() != ErrorKind.Interrupted {
+                panic("the I/O reactor failed: {e}")
+            }
+            return 0
         }
         var dispatched: uint = 0
         var i: uint = 0
