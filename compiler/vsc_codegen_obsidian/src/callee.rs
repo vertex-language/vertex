@@ -177,8 +177,12 @@ pub fn codegen_call<'a, 'tcx>(
             // On a GPU a panic ends the thread: device code built beside a
             // host program has std's panic handler in the crate, but never
             // calls it.
-            if bx.cx.target.arch.is_gpu() && tcx.is_panic_entry(instance.def_id()) {
-                bx.codegen_gpu_panic("panicked on the GPU");
+            if (bx.cx.target.arch.is_gpu() || bx.cx.cpu_kernel_mode) && tcx.is_panic_entry(instance.def_id()) {
+                if bx.cx.cpu_kernel_mode {
+                    bx.call_cpu_panic("panicked on the GPU");
+                } else {
+                    bx.codegen_gpu_panic("panicked on the GPU");
+                }
                 return;
             }
 

@@ -12,6 +12,10 @@ use crate::value::{ObsBlock, ObsVal};
 impl<'a, 'tcx> Builder<'a, 'tcx> {
     /// Calls the runtime panic helper (or records a GPU panic and ends the thread).
     pub fn call_panic_abort(&mut self, msg: &str) {
+        if self.cx.cpu_kernel_mode {
+            self.call_cpu_panic(msg);
+            return;
+        }
         if self.cx.target.arch.is_gpu() {
             self.codegen_gpu_panic(msg);
             return;
@@ -132,12 +136,16 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                     .iter()
                     .map(|a| self.codegen_operand(body, locals, instance, a))
                     .collect();
-                if self.cx.target.arch.is_gpu()
+                if (self.cx.target.arch.is_gpu() || self.cx.cpu_kernel_mode)
                     && let vsc_middle::ty::TyKind::FnDef(def_id, _) = *func_op.layout.ty.kind()
                     && self.cx.tcx.is_panic_entry(def_id)
                 {
                     let msg = extract_gpu_panic_message(self.cx, body, def_id, args, &arg_ops);
-                    self.codegen_gpu_panic(&msg);
+                    if self.cx.cpu_kernel_mode {
+                        self.call_cpu_panic(&msg);
+                    } else {
+                        self.codegen_gpu_panic(&msg);
+                    }
                     return;
                 }
                 let dst = self.codegen_place(body, locals, instance, destination);
@@ -191,6 +199,10 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                         "attempt to calculate the remainder with a zero divisor"
                     }
                 };
+                if self.cx.cpu_kernel_mode {
+                    self.call_cpu_panic(text);
+                    return;
+                }
                 if self.cx.target.arch.is_gpu() {
                     if self.cx.gpu_error_reporting {
                         self.codegen_gpu_panic(text);

@@ -79,7 +79,10 @@ fn codegen_named_intrinsic<'a, 'tcx>(
         | "gpu_kernel_group_size"
         | "gpu_kernel_module_metal"
         | "gpu_kernel_module_cuda"
-        | "gpu_kernel_panics" => {
+        | "gpu_kernel_panics"
+        | "gpu_kernel_cpu_entry"
+        | "gpu_kernel_cpu_frame_size"
+        | "gpu_kernel_cpu_group_bytes" => {
             bx.codegen_kernel_info_intrinsic(name, fn_args, dest)
         }
         // `core/ptr`'s pointer arithmetic: one `ptr.add`.
@@ -118,6 +121,18 @@ fn codegen_named_intrinsic<'a, 'tcx>(
         | "gpu_quad_lane_id"
         | "gpu_vertex_id"
         | "gpu_instance_id" => {
+            if bx.cx.cpu_kernel_mode {
+                let qid = crate::cpu_kernel::cpu_query_id(name).unwrap_or(0);
+                let val = bx.call_cpu_query(qid);
+                let dest_ty = bx.cx.immediate_obs_type(dest.layout);
+                let casted = if dest_ty == crate::value::ObsType::Prim(obsidian::ir::Type::I64) {
+                    bx.intcast(val, dest_ty, false)
+                } else {
+                    val
+                };
+                bx.store_operand(OperandValue::Immediate(casted), dest);
+                return true;
+            }
             use obsidian::ir::GpuOp as G;
             let op = match name {
                 "gpu_thread_id_x" => G::ThreadIdX,
@@ -159,6 +174,9 @@ fn codegen_named_intrinsic<'a, 'tcx>(
             true
         }
         "gpu_barrier" => {
+            if bx.cx.cpu_kernel_mode {
+                return true;
+            }
             bx.with_func(|func| {
                 func.gpu_barrier(obsidian::ir::GpuOp::MEM_DEVICE | obsidian::ir::GpuOp::MEM_GROUP);
             });
@@ -172,6 +190,13 @@ fn codegen_named_intrinsic<'a, 'tcx>(
             use obsidian::ir::GpuOp as G;
             let Some(arg) = args.first() else { return false };
             let OperandValue::Immediate(v) = arg.val else { return false };
+            if bx.cx.cpu_kernel_mode {
+                // Subgroup collectives are intercepted at the kernel yield point
+                // in `cpu_kernel.rs`; helper wrappers (e.g. `Lane` impls) are dead
+                // in the CPU module and must not emit GPU IR operations.
+                bx.store_operand(OperandValue::Immediate(v), dest);
+                return true;
+            }
             let elem = arg.layout.ty;
             let signed = matches!(elem.kind(), TyKind::Int(_));
             let float = matches!(elem.kind(), TyKind::Float(_));
@@ -197,6 +222,10 @@ fn codegen_named_intrinsic<'a, 'tcx>(
             let (OperandValue::Immediate(v), OperandValue::Immediate(l)) = (a.val, lane.val) else {
                 return false;
             };
+            if bx.cx.cpu_kernel_mode {
+                bx.store_operand(OperandValue::Immediate(v), dest);
+                return true;
+            }
             let op = match name {
                 "gpu_shuffle" => G::Shuffle,
                 "gpu_shuffle_xor" => G::ShuffleXor,
@@ -213,6 +242,15 @@ fn codegen_named_intrinsic<'a, 'tcx>(
             let Some(OperandValue::Immediate(c)) = args.first().map(|a| a.val) else {
                 return false;
             };
+            if bx.cx.cpu_kernel_mode {
+                let zero = if name == "gpu_ballot" {
+                    bx.cx.const_u64(0)
+                } else {
+                    bx.cx.const_bool(false)
+                };
+                bx.store_operand(OperandValue::Immediate(zero), dest);
+                return true;
+            }
             let op = match name {
                 "gpu_ballot" => G::Ballot,
                 "gpu_any" => G::Any,
@@ -223,11 +261,20 @@ fn codegen_named_intrinsic<'a, 'tcx>(
             true
         }
         "gpu_is_first" => {
+            if bx.cx.cpu_kernel_mode {
+                let lane = bx.call_cpu_query(19); // LaneId
+                let is_zero = bx.icmp(vsc_codegen_ssa::common::IntPredicate::IntEQ, lane, bx.cx.const_u32(0));
+                bx.store_operand(OperandValue::Immediate(is_zero), dest);
+                return true;
+            }
             let res = bx.gpu_is_first();
             bx.store_operand(OperandValue::Immediate(res), dest);
             true
         }
         "gpu_subgroup_barrier" => {
+            if bx.cx.cpu_kernel_mode {
+                return true;
+            }
             bx.with_func(|func| {
                 func.gpu_subgroup_barrier(
                     obsidian::ir::GpuOp::MEM_DEVICE | obsidian::ir::GpuOp::MEM_GROUP,

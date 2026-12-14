@@ -17,6 +17,7 @@ import { Pin } from "core/pin"
 import { Context, Poll, Waker } from "core/task"
 import { Drop } from "core/ops"
 import { sizeOf } from "core/mem"
+import { null } from "core/ptr"
 
 /// What went wrong with a GPU operation or launch.
 public enum Error {
@@ -463,6 +464,9 @@ public trait Kernel {
             metal: metalModule(),
             cuda: cudaModule(),
             panics: kernelPanics(),
+            cpuEntry: kernelCpuEntry<Self>(),
+            cpuFrameSize: kernelCpuFrameSize<Self>(),
+            cpuGroupBytes: kernelCpuGroupBytes<Self>(),
         }
     }
 
@@ -522,6 +526,12 @@ public struct KernelInfo {
     public cuda: &static [uint8]
     /// Packed table of `(location, message)` for 1-based GPU panic site IDs.
     public panics: &static [uint8]
+    /// Host CPU fallback entry point (`unsafe extern "C" func(*mut uint8, *const *const uint8, int32) -> int32`).
+    public cpuEntry: *const c_void
+    /// Per-thread MIR local frame size in bytes (0 = no barriers/subgroups, fast-path loop).
+    public cpuFrameSize: uint
+    /// Per-workgroup `group var` buffer size in bytes for the CPU fallback.
+    public cpuGroupBytes: uint
 }
 
 @intrinsic("gpu_kernel_name")
@@ -546,6 +556,15 @@ func cudaModule() -> &static [uint8] { &NO_MODULE }
 
 @intrinsic("gpu_kernel_panics")
 func kernelPanics() -> &static [uint8] { &NO_MODULE }
+
+@intrinsic("gpu_kernel_cpu_entry")
+func kernelCpuEntry<K>() -> *const c_void { null<c_void>() }
+
+@intrinsic("gpu_kernel_cpu_frame_size")
+func kernelCpuFrameSize<K>() -> uint { 0 }
+
+@intrinsic("gpu_kernel_cpu_group_bytes")
+func kernelCpuGroupBytes<K>() -> uint { 0 }
 
 unsafe extern "Vertex" {
     /// std's runtime: launches `kernel` synchronously on `queue` (0 = default).

@@ -50,6 +50,14 @@ pub struct CodegenCx<'tcx> {
     /// `(location, message)` for each 1-based panic site emitted in this
     /// device module.
     pub gpu_panic_sites: RefCell<Vec<(String, String)>>,
+    /// True while compiling kernels for the host CPU fallback (`crate::cpu_kernel`).
+    pub cpu_kernel_mode: bool,
+    /// True when `-Z gpu-check` is active in `cpu_kernel_mode`.
+    pub cpu_check: bool,
+    /// Running `group var` byte size for the current CPU fallback kernel.
+    pub cpu_group_bytes: Cell<u64>,
+    /// Running barrier/subgroup site counter for the current CPU fallback kernel.
+    pub cpu_barrier_id: Cell<u32>,
 }
 
 impl<'tcx> CodegenCx<'tcx> {
@@ -88,6 +96,10 @@ impl<'tcx> CodegenCx<'tcx> {
             next_const_id: Cell::new(0),
             gpu_error_reporting: false,
             gpu_panic_sites: RefCell::new(Vec::new()),
+            cpu_kernel_mode: false,
+            cpu_check: false,
+            cpu_group_bytes: Cell::new(0),
+            cpu_barrier_id: Cell::new(0),
         }
     }
 

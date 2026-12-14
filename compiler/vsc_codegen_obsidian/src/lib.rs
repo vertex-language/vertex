@@ -12,6 +12,7 @@ pub mod callee;
 pub mod common;
 pub mod consts;
 pub mod context;
+pub mod cpu_kernel;
 pub mod declare;
 pub mod device;
 pub mod intrinsic;
@@ -66,9 +67,12 @@ impl CodegenBackend for ObsidianCodegenBackend {
         // The kernels, for the GPUs the host can reach, before the host
         // module that embeds them.
         time_pass(time, "build device modules", || device::build(tcx, cgus));
-        let modules: Vec<ModuleCodegen<OwnedObsModule>> = time_pass(time, "lower MIR to Obsidian IR", || {
+        let mut modules: Vec<ModuleCodegen<OwnedObsModule>> = time_pass(time, "lower MIR to Obsidian IR", || {
             cgus.iter().map(|cgu| base::compile_codegen_unit(tcx, cgu)).collect()
         });
+        if let Some(cpu_mod) = device::take_cpu_module() {
+            modules.push(cpu_mod);
+        }
 
         Box::new(OngoingCodegen { modules })
     }

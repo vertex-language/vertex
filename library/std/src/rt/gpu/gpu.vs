@@ -1,10 +1,11 @@
 /// The GPU runtime behind `core/gpu` and `std/gpu` (`proposed_vertex_gpu.md` §5–6):
 /// synchronous and asynchronous kernel launches, devices, buffers, queues,
-/// events, and per-buffer pending-work tracking.
+/// events, per-buffer pending-work tracking, and the host CPU fallback.
 ///
 /// On macOS and iOS this drives Metal (`metal.vs`), on Linux the NVIDIA CUDA
-/// driver (`cuda.vs`); other systems have no backend yet and return
-/// `Error.NoDevice`. GPU libraries are loaded with `dlopen`, never linked.
+/// driver (`cuda.vs`), and on every platform the CPU fallback (`cpu.vs`) is
+/// available automatically when no GPU is present or when `VERTEX_GPU=cpu` is
+/// set. GPU libraries are loaded with `dlopen`, never linked.
 package gpu
 
 import {
@@ -16,12 +17,13 @@ import { Waker } from "core/task"
 import { Clone } from "core/clone"
 import { Send, Sync } from "core/marker"
 import { AtomicUint64, Ordering } from "core/sync/atomic"
-import { nullMut } from "core/ptr"
+import { null, nullMut } from "core/ptr"
 import { String } from "alloc/string"
 import { Vec } from "alloc/vec"
 import { Arc } from "alloc/sync"
 import { Mutex, Condition, OnceLock } from "std/sync"
 import { spawnDetached } from "std/thread"
+import { get as envGet } from "std/env"
 
 /// How a parameter is passed (`KernelInfo.params`).
 const BYTES: uint = 0
@@ -385,12 +387,87 @@ public func rtWaitBuffer(bufferId: uint64) {
 }
 
 // ---------------------------------------------------------------------------
+// Backend selection (`VERTEX_GPU=cpu|metal|cuda|...`) and multi-backend routing
+// ---------------------------------------------------------------------------
+
+const BACKEND_UNKNOWN: uint = 99
+
+func envSelectedBackend() -> Option<uint> {
+    match envGet("VERTEX_GPU") {
+        Some(v) => {
+            let s = v.asStr()
+            if s.len() == 0 {
+                None
+            } else if s == "cpu" || s == "CPU" {
+                Some(BACKEND_CPU)
+            } else if s == "metal" || s == "METAL" {
+                Some(BACKEND_METAL)
+            } else if s == "cuda" || s == "CUDA" {
+                Some(BACKEND_CUDA)
+            } else if s == "hip" || s == "HIP" {
+                Some(BACKEND_HIP)
+            } else if s == "vulkan" || s == "VULKAN" {
+                Some(BACKEND_VULKAN)
+            } else {
+                Some(BACKEND_UNKNOWN)
+            }
+        }
+        None => None
+    }
+}
+
+func isCpuDevice(deviceIndex: uint) -> bool {
+    deviceIndex == CPU_DEVICE_INDEX
+}
+
+func isCpuHandle(handle: uint64) -> bool {
+    (handle & CPU_TAG) != 0
+}
+
+func useCpuForDefaultQueue() -> bool {
+    match envSelectedBackend() {
+        Some(b) => b == BACKEND_CPU
+        None => hwDefaultDevice().isErr()
+    }
+}
+
+func useCpuForQueue(queue: uint64) -> bool {
+    if isCpuHandle(queue) {
+        true
+    } else if queue != 0 {
+        false
+    } else {
+        useCpuForDefaultQueue()
+    }
+}
+
+func forcedUnavailableHardware(queue: uint64) -> bool {
+    if queue != 0 {
+        return false
+    }
+    match envSelectedBackend() {
+        Some(b) => b != BACKEND_CPU && b != hwBackendTag()
+        None => false
+    }
+}
+
+func shouldFallbackKernelToCpu(kernel: &KernelInfo, queue: uint64) -> bool {
+    queue == 0 && envSelectedBackend().isNone() && !hwHasKernelBlob(kernel) && kernel.cpuEntry != null<c_void>()
+}
+
+// ---------------------------------------------------------------------------
 // Extern hooks called from `core/gpu/launch.vs`
 // ---------------------------------------------------------------------------
 
 @unsafe(exportName = "__vertex_gpu_launch")
 func launchEntry(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> Result<()> {
-    backendLaunch(kernel, queue, grid, args, argCount)
+    if useCpuForQueue(queue) || shouldFallbackKernelToCpu(kernel, queue) {
+        return cpuLaunch(kernel, queue, grid, args, argCount)
+    }
+    if forcedUnavailableHardware(queue) {
+        return Err(Error.NoDevice)
+    }
+    hwLaunch(kernel, queue, grid, args, argCount)
 }
 
 @unsafe(exportName = "__vertex_gpu_submit")
@@ -406,7 +483,15 @@ func submitEntry(
         unsafe { *outHandle = 0 }
         return Ok(())
     }
-    let entry = backendSubmit(kernel, queue, grid, args, argCount)?
+    if useCpuForQueue(queue) || shouldFallbackKernelToCpu(kernel, queue) {
+        cpuLaunch(kernel, queue, grid, args, argCount)?
+        unsafe { *outHandle = 0 }
+        return Ok(())
+    }
+    if forcedUnavailableHardware(queue) {
+        return Err(Error.NoDevice)
+    }
+    let entry = hwSubmit(kernel, queue, grid, args, argCount)?
     let id = registerPending(entry)
     unsafe { *outHandle = id }
     Ok(())
@@ -451,176 +536,275 @@ func dropEntry(handle: uint64) {
 }
 
 // ---------------------------------------------------------------------------
-// Per-OS dispatch
+// Public runtime entry points used by `std/gpu`
+// ---------------------------------------------------------------------------
+
+public func rtDevices() -> Vec<DeviceDesc> {
+    match envSelectedBackend() {
+        Some(b) => {
+            if b == BACKEND_CPU {
+                vec[cpuDeviceDesc()]
+            } else if b == hwBackendTag() {
+                hwDevices()
+            } else {
+                Vec.new()
+            }
+        }
+        None => {
+            var out = hwDevices()
+            out.push(cpuDeviceDesc())
+            out
+        }
+    }
+}
+
+public func rtDefaultDevice() -> Result<DeviceDesc> {
+    match envSelectedBackend() {
+        Some(b) => {
+            if b == BACKEND_CPU {
+                Ok(cpuDeviceDesc())
+            } else if b == hwBackendTag() {
+                hwDefaultDevice()
+            } else {
+                Err(Error.NoDevice)
+            }
+        }
+        None => match hwDefaultDevice() {
+            Ok(d) => Ok(d)
+            Err(_) => Ok(cpuDeviceDesc())
+        }
+    }
+}
+
+public func rtDefaultQueueHandle(deviceIndex: uint) -> uint64 {
+    if isCpuDevice(deviceIndex) { CPU_TAG } else { hwDefaultQueueHandle(deviceIndex) }
+}
+
+public func rtCreateQueue(deviceIndex: uint) -> Result<uint64> {
+    if isCpuDevice(deviceIndex) { cpuCreateQueue() } else { hwCreateQueue(deviceIndex) }
+}
+
+public func rtDestroyQueue(queueHandle: uint64) {
+    if !isCpuHandle(queueHandle) { hwDestroyQueue(queueHandle) }
+}
+
+public func rtSyncQueue(queueHandle: uint64) -> Result<()> {
+    if useCpuForQueue(queueHandle) { Ok(()) } else { hwSyncQueue(queueHandle) }
+}
+
+public func rtAllocBuffer(deviceIndex: uint, byteLen: uint, initData: *const uint8) -> Result<(uint64, uint64)> {
+    if isCpuDevice(deviceIndex) { cpuAllocBuffer(byteLen, initData) } else { hwAllocBuffer(deviceIndex, byteLen, initData) }
+}
+
+public func rtFreeBuffer(deviceIndex: uint, handle: uint64, bufferId: uint64) {
+    rtWaitBuffer(bufferId)
+    if isCpuDevice(deviceIndex) { cpuFreeBuffer(handle) } else { hwFreeBuffer(deviceIndex, handle) }
+}
+
+public func rtUploadBuffer(deviceIndex: uint, handle: uint64, bufferId: uint64, src: *const uint8, byteLen: uint) -> Result<()> {
+    rtWaitBuffer(bufferId)
+    if isCpuDevice(deviceIndex) { cpuUploadBuffer(handle, src, byteLen) } else { hwUploadBuffer(deviceIndex, handle, src, byteLen) }
+}
+
+public func rtDownloadBuffer(deviceIndex: uint, handle: uint64, bufferId: uint64, dst: *mut uint8, byteLen: uint) -> Result<()> {
+    rtWaitBuffer(bufferId)
+    if isCpuDevice(deviceIndex) { cpuDownloadBuffer(handle, dst, byteLen) } else { hwDownloadBuffer(deviceIndex, handle, dst, byteLen) }
+}
+
+public func rtCopyBuffer(deviceIndex: uint, dstHandle: uint64, dstId: uint64, srcHandle: uint64, srcId: uint64, byteLen: uint) -> Result<()> {
+    rtWaitBuffer(dstId)
+    rtWaitBuffer(srcId)
+    if isCpuDevice(deviceIndex) { cpuCopyBuffer(dstHandle, srcHandle, byteLen) } else { hwCopyBuffer(deviceIndex, dstHandle, srcHandle, byteLen) }
+}
+
+public func rtBufferContents(deviceIndex: uint, handle: uint64, bufferId: uint64) -> *mut uint8 {
+    rtWaitBuffer(bufferId)
+    if isCpuDevice(deviceIndex) { cpuBufferContents(handle) } else { hwBufferContents(deviceIndex, handle) }
+}
+
+public func rtRecordEvent(queueHandle: uint64) -> Result<uint64> {
+    if useCpuForQueue(queueHandle) { cpuRecordEvent() } else { hwRecordEvent(queueHandle) }
+}
+
+public func rtQueueWaitEvent(queueHandle: uint64, eventHandle: uint64) -> Result<()> {
+    if useCpuForQueue(queueHandle) || isCpuHandle(eventHandle) { Ok(()) } else { hwQueueWaitEvent(queueHandle, eventHandle) }
+}
+
+public func rtEventWait(eventHandle: uint64) -> Result<()> {
+    if isCpuHandle(eventHandle) { Ok(()) } else { hwEventWait(eventHandle) }
+}
+
+public func rtEventReady(eventHandle: uint64) -> bool {
+    if isCpuHandle(eventHandle) { true } else { hwEventReady(eventHandle) }
+}
+
+public func rtEventElapsedNanos(startHandle: uint64, endHandle: uint64) -> Result<uint64> {
+    if isCpuHandle(startHandle) || isCpuHandle(endHandle) {
+        cpuEventElapsedNanos(startHandle, endHandle)
+    } else {
+        hwEventElapsedNanos(startHandle, endHandle)
+    }
+}
+
+public func rtDestroyEvent(eventHandle: uint64) {
+    if isCpuHandle(eventHandle) { cpuDestroyEvent(eventHandle) } else { hwDestroyEvent(eventHandle) }
+}
+
+// ---------------------------------------------------------------------------
+// Per-OS hardware backend dispatch
 // ---------------------------------------------------------------------------
 
 @cfg(any(target_os = "macos", target_os = "ios"))
-func backendLaunch(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> Result<()> {
+func hwBackendTag() -> uint { BACKEND_METAL }
+@cfg(any(target_os = "macos", target_os = "ios"))
+func hwHasKernelBlob(kernel: &KernelInfo) -> bool { !kernel.metal.isEmpty() }
+@cfg(any(target_os = "macos", target_os = "ios"))
+func hwLaunch(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> Result<()> {
     metalLaunch(kernel, queue, grid, args, argCount)
 }
-
 @cfg(any(target_os = "macos", target_os = "ios"))
-func backendSubmit(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> Result<Arc<PendingLaunch>> {
+func hwSubmit(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> Result<Arc<PendingLaunch>> {
     metalSubmit(kernel, queue, grid, args, argCount)
 }
-
 @cfg(any(target_os = "macos", target_os = "ios"))
-func backendWaitToken(deviceIndex: uint, token: uint64) {
-    metalWaitToken(deviceIndex, token)
-}
-
+func backendWaitToken(deviceIndex: uint, token: uint64) { metalWaitToken(deviceIndex, token) }
 @cfg(any(target_os = "macos", target_os = "ios"))
-func backendPollToken(deviceIndex: uint, token: uint64) -> bool {
-    metalPollToken(deviceIndex, token)
-}
-
+func backendFinish(entry: &PendingLaunch, copyBack: bool) -> Result<()> { metalFinish(entry, copyBack) }
 @cfg(any(target_os = "macos", target_os = "ios"))
-func backendFinish(entry: &PendingLaunch, copyBack: bool) -> Result<()> {
-    metalFinish(entry, copyBack)
-}
-
+func hwDevices() -> Vec<DeviceDesc> { metalDevices() }
 @cfg(any(target_os = "macos", target_os = "ios"))
-public func rtDevices() -> Vec<DeviceDesc> { metalDevices() }
+func hwDefaultDevice() -> Result<DeviceDesc> { metalDefaultDevice() }
 @cfg(any(target_os = "macos", target_os = "ios"))
-public func rtDefaultDevice() -> Result<DeviceDesc> { metalDefaultDevice() }
+func hwDefaultQueueHandle(deviceIndex: uint) -> uint64 { metalDefaultQueueHandle(deviceIndex) }
 @cfg(any(target_os = "macos", target_os = "ios"))
-public func rtDefaultQueueHandle(deviceIndex: uint) -> uint64 { metalDefaultQueueHandle(deviceIndex) }
+func hwCreateQueue(deviceIndex: uint) -> Result<uint64> { metalCreateQueue(deviceIndex) }
 @cfg(any(target_os = "macos", target_os = "ios"))
-public func rtCreateQueue(deviceIndex: uint) -> Result<uint64> { metalCreateQueue(deviceIndex) }
+func hwDestroyQueue(queueHandle: uint64) { metalDestroyQueue(queueHandle) }
 @cfg(any(target_os = "macos", target_os = "ios"))
-public func rtDestroyQueue(queueHandle: uint64) { metalDestroyQueue(queueHandle) }
+func hwSyncQueue(queueHandle: uint64) -> Result<()> { metalSyncQueue(queueHandle) }
 @cfg(any(target_os = "macos", target_os = "ios"))
-public func rtSyncQueue(queueHandle: uint64) -> Result<()> { metalSyncQueue(queueHandle) }
+func hwAllocBuffer(deviceIndex: uint, byteLen: uint, initData: *const uint8) -> Result<(uint64, uint64)> { metalAllocBuffer(deviceIndex, byteLen, initData) }
 @cfg(any(target_os = "macos", target_os = "ios"))
-public func rtAllocBuffer(deviceIndex: uint, byteLen: uint, initData: *const uint8) -> Result<(uint64, uint64)> { metalAllocBuffer(deviceIndex, byteLen, initData) }
+func hwFreeBuffer(deviceIndex: uint, handle: uint64) { metalFreeBuffer(deviceIndex, handle) }
 @cfg(any(target_os = "macos", target_os = "ios"))
-public func rtFreeBuffer(deviceIndex: uint, handle: uint64, bufferId: uint64) { rtWaitBuffer(bufferId); metalFreeBuffer(deviceIndex, handle) }
+func hwUploadBuffer(deviceIndex: uint, handle: uint64, src: *const uint8, byteLen: uint) -> Result<()> { metalUploadBuffer(deviceIndex, handle, src, byteLen) }
 @cfg(any(target_os = "macos", target_os = "ios"))
-public func rtUploadBuffer(deviceIndex: uint, handle: uint64, bufferId: uint64, src: *const uint8, byteLen: uint) -> Result<()> { rtWaitBuffer(bufferId); metalUploadBuffer(deviceIndex, handle, src, byteLen) }
+func hwDownloadBuffer(deviceIndex: uint, handle: uint64, dst: *mut uint8, byteLen: uint) -> Result<()> { metalDownloadBuffer(deviceIndex, handle, dst, byteLen) }
 @cfg(any(target_os = "macos", target_os = "ios"))
-public func rtDownloadBuffer(deviceIndex: uint, handle: uint64, bufferId: uint64, dst: *mut uint8, byteLen: uint) -> Result<()> { rtWaitBuffer(bufferId); metalDownloadBuffer(deviceIndex, handle, dst, byteLen) }
+func hwCopyBuffer(deviceIndex: uint, dstHandle: uint64, srcHandle: uint64, byteLen: uint) -> Result<()> { metalCopyBuffer(deviceIndex, dstHandle, srcHandle, byteLen) }
 @cfg(any(target_os = "macos", target_os = "ios"))
-public func rtCopyBuffer(deviceIndex: uint, dstHandle: uint64, dstId: uint64, srcHandle: uint64, srcId: uint64, byteLen: uint) -> Result<()> { rtWaitBuffer(dstId); rtWaitBuffer(srcId); metalCopyBuffer(deviceIndex, dstHandle, srcHandle, byteLen) }
+func hwBufferContents(deviceIndex: uint, handle: uint64) -> *mut uint8 { metalBufferContents(deviceIndex, handle) }
 @cfg(any(target_os = "macos", target_os = "ios"))
-public func rtBufferContents(deviceIndex: uint, handle: uint64, bufferId: uint64) -> *mut uint8 { rtWaitBuffer(bufferId); metalBufferContents(deviceIndex, handle) }
+func hwRecordEvent(queueHandle: uint64) -> Result<uint64> { metalRecordEvent(queueHandle) }
 @cfg(any(target_os = "macos", target_os = "ios"))
-public func rtRecordEvent(queueHandle: uint64) -> Result<uint64> { metalRecordEvent(queueHandle) }
+func hwQueueWaitEvent(queueHandle: uint64, eventHandle: uint64) -> Result<()> { metalQueueWaitEvent(queueHandle, eventHandle) }
 @cfg(any(target_os = "macos", target_os = "ios"))
-public func rtQueueWaitEvent(queueHandle: uint64, eventHandle: uint64) -> Result<()> { metalQueueWaitEvent(queueHandle, eventHandle) }
+func hwEventWait(eventHandle: uint64) -> Result<()> { metalEventWait(eventHandle) }
 @cfg(any(target_os = "macos", target_os = "ios"))
-public func rtEventWait(eventHandle: uint64) -> Result<()> { metalEventWait(eventHandle) }
+func hwEventReady(eventHandle: uint64) -> bool { metalEventReady(eventHandle) }
 @cfg(any(target_os = "macos", target_os = "ios"))
-public func rtEventReady(eventHandle: uint64) -> bool { metalEventReady(eventHandle) }
+func hwEventElapsedNanos(startHandle: uint64, endHandle: uint64) -> Result<uint64> { metalEventElapsedNanos(startHandle, endHandle) }
 @cfg(any(target_os = "macos", target_os = "ios"))
-public func rtEventElapsedNanos(startHandle: uint64, endHandle: uint64) -> Result<uint64> { metalEventElapsedNanos(startHandle, endHandle) }
-@cfg(any(target_os = "macos", target_os = "ios"))
-public func rtDestroyEvent(eventHandle: uint64) { metalDestroyEvent(eventHandle) }
+func hwDestroyEvent(eventHandle: uint64) { metalDestroyEvent(eventHandle) }
 
 @cfg(target_os = "linux")
-func backendLaunch(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> Result<()> {
+func hwBackendTag() -> uint { BACKEND_CUDA }
+@cfg(target_os = "linux")
+func hwHasKernelBlob(kernel: &KernelInfo) -> bool { !kernel.cuda.isEmpty() }
+@cfg(target_os = "linux")
+func hwLaunch(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> Result<()> {
     cudaLaunch(kernel, queue, grid, args, argCount)
 }
-
 @cfg(target_os = "linux")
-func backendSubmit(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> Result<Arc<PendingLaunch>> {
+func hwSubmit(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> Result<Arc<PendingLaunch>> {
     cudaSubmit(kernel, queue, grid, args, argCount)
 }
-
 @cfg(target_os = "linux")
-func backendWaitToken(deviceIndex: uint, token: uint64) {
-    cudaWaitToken(deviceIndex, token)
-}
-
+func backendWaitToken(deviceIndex: uint, token: uint64) { cudaWaitToken(deviceIndex, token) }
 @cfg(target_os = "linux")
-func backendPollToken(deviceIndex: uint, token: uint64) -> bool {
-    cudaPollToken(deviceIndex, token)
-}
-
+func backendFinish(entry: &PendingLaunch, copyBack: bool) -> Result<()> { cudaFinish(entry, copyBack) }
 @cfg(target_os = "linux")
-func backendFinish(entry: &PendingLaunch, copyBack: bool) -> Result<()> {
-    cudaFinish(entry, copyBack)
-}
-
+func hwDevices() -> Vec<DeviceDesc> { cudaDevices() }
 @cfg(target_os = "linux")
-public func rtDevices() -> Vec<DeviceDesc> { cudaDevices() }
+func hwDefaultDevice() -> Result<DeviceDesc> { cudaDefaultDevice() }
 @cfg(target_os = "linux")
-public func rtDefaultDevice() -> Result<DeviceDesc> { cudaDefaultDevice() }
+func hwDefaultQueueHandle(deviceIndex: uint) -> uint64 { cudaDefaultQueueHandle(deviceIndex) }
 @cfg(target_os = "linux")
-public func rtDefaultQueueHandle(deviceIndex: uint) -> uint64 { cudaDefaultQueueHandle(deviceIndex) }
+func hwCreateQueue(deviceIndex: uint) -> Result<uint64> { cudaCreateQueue(deviceIndex) }
 @cfg(target_os = "linux")
-public func rtCreateQueue(deviceIndex: uint) -> Result<uint64> { cudaCreateQueue(deviceIndex) }
+func hwDestroyQueue(queueHandle: uint64) { cudaDestroyQueue(queueHandle) }
 @cfg(target_os = "linux")
-public func rtDestroyQueue(queueHandle: uint64) { cudaDestroyQueue(queueHandle) }
+func hwSyncQueue(queueHandle: uint64) -> Result<()> { cudaSyncQueue(queueHandle) }
 @cfg(target_os = "linux")
-public func rtSyncQueue(queueHandle: uint64) -> Result<()> { cudaSyncQueue(queueHandle) }
+func hwAllocBuffer(deviceIndex: uint, byteLen: uint, initData: *const uint8) -> Result<(uint64, uint64)> { cudaAllocBuffer(deviceIndex, byteLen, initData) }
 @cfg(target_os = "linux")
-public func rtAllocBuffer(deviceIndex: uint, byteLen: uint, initData: *const uint8) -> Result<(uint64, uint64)> { cudaAllocBuffer(deviceIndex, byteLen, initData) }
+func hwFreeBuffer(deviceIndex: uint, handle: uint64) { cudaFreeBuffer(deviceIndex, handle) }
 @cfg(target_os = "linux")
-public func rtFreeBuffer(deviceIndex: uint, handle: uint64, bufferId: uint64) { rtWaitBuffer(bufferId); cudaFreeBuffer(deviceIndex, handle) }
+func hwUploadBuffer(deviceIndex: uint, handle: uint64, src: *const uint8, byteLen: uint) -> Result<()> { cudaUploadBuffer(deviceIndex, handle, src, byteLen) }
 @cfg(target_os = "linux")
-public func rtUploadBuffer(deviceIndex: uint, handle: uint64, bufferId: uint64, src: *const uint8, byteLen: uint) -> Result<()> { rtWaitBuffer(bufferId); cudaUploadBuffer(deviceIndex, handle, src, byteLen) }
+func hwDownloadBuffer(deviceIndex: uint, handle: uint64, dst: *mut uint8, byteLen: uint) -> Result<()> { cudaDownloadBuffer(deviceIndex, handle, dst, byteLen) }
 @cfg(target_os = "linux")
-public func rtDownloadBuffer(deviceIndex: uint, handle: uint64, bufferId: uint64, dst: *mut uint8, byteLen: uint) -> Result<()> { rtWaitBuffer(bufferId); cudaDownloadBuffer(deviceIndex, handle, dst, byteLen) }
+func hwCopyBuffer(deviceIndex: uint, dstHandle: uint64, srcHandle: uint64, byteLen: uint) -> Result<()> { cudaCopyBuffer(deviceIndex, dstHandle, srcHandle, byteLen) }
 @cfg(target_os = "linux")
-public func rtCopyBuffer(deviceIndex: uint, dstHandle: uint64, dstId: uint64, srcHandle: uint64, srcId: uint64, byteLen: uint) -> Result<()> { rtWaitBuffer(dstId); rtWaitBuffer(srcId); cudaCopyBuffer(deviceIndex, dstHandle, srcHandle, byteLen) }
+func hwBufferContents(_deviceIndex: uint, _handle: uint64) -> *mut uint8 { nullMut<uint8>() }
 @cfg(target_os = "linux")
-public func rtBufferContents(_deviceIndex: uint, _handle: uint64, bufferId: uint64) -> *mut uint8 { rtWaitBuffer(bufferId); nullMut<uint8>() }
+func hwRecordEvent(queueHandle: uint64) -> Result<uint64> { cudaRecordEvent(queueHandle) }
 @cfg(target_os = "linux")
-public func rtRecordEvent(queueHandle: uint64) -> Result<uint64> { cudaRecordEvent(queueHandle) }
+func hwQueueWaitEvent(queueHandle: uint64, eventHandle: uint64) -> Result<()> { cudaQueueWaitEvent(queueHandle, eventHandle) }
 @cfg(target_os = "linux")
-public func rtQueueWaitEvent(queueHandle: uint64, eventHandle: uint64) -> Result<()> { cudaQueueWaitEvent(queueHandle, eventHandle) }
+func hwEventWait(eventHandle: uint64) -> Result<()> { cudaEventWait(eventHandle) }
 @cfg(target_os = "linux")
-public func rtEventWait(eventHandle: uint64) -> Result<()> { cudaEventWait(eventHandle) }
+func hwEventReady(eventHandle: uint64) -> bool { cudaEventReady(eventHandle) }
 @cfg(target_os = "linux")
-public func rtEventReady(eventHandle: uint64) -> bool { cudaEventReady(eventHandle) }
+func hwEventElapsedNanos(startHandle: uint64, endHandle: uint64) -> Result<uint64> { cudaEventElapsedNanos(startHandle, endHandle) }
 @cfg(target_os = "linux")
-public func rtEventElapsedNanos(startHandle: uint64, endHandle: uint64) -> Result<uint64> { cudaEventElapsedNanos(startHandle, endHandle) }
-@cfg(target_os = "linux")
-public func rtDestroyEvent(eventHandle: uint64) { cudaDestroyEvent(eventHandle) }
+func hwDestroyEvent(eventHandle: uint64) { cudaDestroyEvent(eventHandle) }
 
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-func backendLaunch(_k: &KernelInfo, _q: uint64, _g: &Grid, _a: *const PackedArg, _n: uint) -> Result<()> { Err(Error.NoDevice) }
+func hwBackendTag() -> uint { BACKEND_UNKNOWN }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-func backendSubmit(_k: &KernelInfo, _q: uint64, _g: &Grid, _a: *const PackedArg, _n: uint) -> Result<Arc<PendingLaunch>> { Err(Error.NoDevice) }
+func hwHasKernelBlob(_k: &KernelInfo) -> bool { false }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+func hwLaunch(_k: &KernelInfo, _q: uint64, _g: &Grid, _a: *const PackedArg, _n: uint) -> Result<()> { Err(Error.NoDevice) }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+func hwSubmit(_k: &KernelInfo, _q: uint64, _g: &Grid, _a: *const PackedArg, _n: uint) -> Result<Arc<PendingLaunch>> { Err(Error.NoDevice) }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
 func backendWaitToken(_d: uint, _t: uint64) {}
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-func backendPollToken(_d: uint, _t: uint64) -> bool { true }
-@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
 func backendFinish(_e: &PendingLaunch, _c: bool) -> Result<()> { Err(Error.NoDevice) }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-public func rtDevices() -> Vec<DeviceDesc> { Vec.new() }
+func hwDevices() -> Vec<DeviceDesc> { Vec.new() }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-public func rtDefaultDevice() -> Result<DeviceDesc> { Err(Error.NoDevice) }
+func hwDefaultDevice() -> Result<DeviceDesc> { Err(Error.NoDevice) }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-public func rtDefaultQueueHandle(_d: uint) -> uint64 { 0 }
+func hwDefaultQueueHandle(_d: uint) -> uint64 { 0 }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-public func rtCreateQueue(_d: uint) -> Result<uint64> { Err(Error.NoDevice) }
+func hwCreateQueue(_d: uint) -> Result<uint64> { Err(Error.NoDevice) }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-public func rtDestroyQueue(_q: uint64) {}
+func hwDestroyQueue(_q: uint64) {}
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-public func rtSyncQueue(_q: uint64) -> Result<()> { Err(Error.NoDevice) }
+func hwSyncQueue(_q: uint64) -> Result<()> { Err(Error.NoDevice) }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-public func rtAllocBuffer(_d: uint, _n: uint, _p: *const uint8) -> Result<(uint64, uint64)> { Err(Error.NoDevice) }
+func hwAllocBuffer(_d: uint, _n: uint, _p: *const uint8) -> Result<(uint64, uint64)> { Err(Error.NoDevice) }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-public func rtFreeBuffer(_d: uint, _h: uint64, _id: uint64) {}
+func hwFreeBuffer(_d: uint, _h: uint64) {}
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-public func rtUploadBuffer(_d: uint, _h: uint64, _id: uint64, _s: *const uint8, _n: uint) -> Result<()> { Err(Error.NoDevice) }
+func hwUploadBuffer(_d: uint, _h: uint64, _s: *const uint8, _n: uint) -> Result<()> { Err(Error.NoDevice) }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-public func rtDownloadBuffer(_d: uint, _h: uint64, _id: uint64, _dst: *mut uint8, _n: uint) -> Result<()> { Err(Error.NoDevice) }
+func hwDownloadBuffer(_d: uint, _h: uint64, _dst: *mut uint8, _n: uint) -> Result<()> { Err(Error.NoDevice) }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-public func rtCopyBuffer(_d: uint, _dh: uint64, _did: uint64, _sh: uint64, _sid: uint64, _n: uint) -> Result<()> { Err(Error.NoDevice) }
+func hwCopyBuffer(_d: uint, _dh: uint64, _sh: uint64, _n: uint) -> Result<()> { Err(Error.NoDevice) }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-public func rtBufferContents(_d: uint, _h: uint64, _id: uint64) -> *mut uint8 { nullMut<uint8>() }
+func hwBufferContents(_d: uint, _h: uint64) -> *mut uint8 { nullMut<uint8>() }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-public func rtRecordEvent(_q: uint64) -> Result<uint64> { Err(Error.NoDevice) }
+func hwRecordEvent(_q: uint64) -> Result<uint64> { Err(Error.NoDevice) }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-public func rtQueueWaitEvent(_q: uint64, _e: uint64) -> Result<()> { Err(Error.NoDevice) }
+func hwQueueWaitEvent(_q: uint64, _e: uint64) -> Result<()> { Err(Error.NoDevice) }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-public func rtEventWait(_e: uint64) -> Result<()> { Err(Error.NoDevice) }
+func hwEventWait(_e: uint64) -> Result<()> { Err(Error.NoDevice) }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-public func rtEventReady(_e: uint64) -> bool { true }
+func hwEventReady(_e: uint64) -> bool { true }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-public func rtEventElapsedNanos(_s: uint64, _e: uint64) -> Result<uint64> { Err(Error.NoDevice) }
+func hwEventElapsedNanos(_s: uint64, _e: uint64) -> Result<uint64> { Err(Error.NoDevice) }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-public func rtDestroyEvent(_e: uint64) {}
+func hwDestroyEvent(_e: uint64) {}

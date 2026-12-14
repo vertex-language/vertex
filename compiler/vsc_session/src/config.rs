@@ -434,6 +434,9 @@ pub struct UnstableOptions {
     /// host program (obsidian IR, and the `.metallib` or PTX) to the
     /// current folder.
     pub dump_device_modules: bool,
+    /// `-Z gpu-check`: instrument CPU-fallback kernels with shadow-memory
+    /// data-race detection and runtime barrier uniformity checks.
+    pub gpu_check: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]

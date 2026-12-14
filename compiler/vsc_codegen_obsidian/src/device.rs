@@ -38,10 +38,13 @@ pub struct DeviceModules {
     pub ptx: Option<Rc<[u8]>>,
     /// Packed table of `(location, message)` for 1-based GPU panic site IDs.
     pub panics: Rc<[u8]>,
+    /// Per-kernel CPU fallback `(frame_size, group_bytes)` keyed by mangled symbol name.
+    pub cpu_meta: Rc<std::collections::HashMap<String, crate::cpu_kernel::CpuKernelMeta>>,
 }
 
 thread_local! {
     static DEVICE: RefCell<DeviceModules> = RefCell::new(DeviceModules::default());
+    static CPU_MODULE: RefCell<Option<vsc_codegen_ssa::ModuleCodegen<crate::context::OwnedObsModule>>> = RefCell::new(None);
 }
 
 /// The device modules built for the crate (empty until `build`).
@@ -49,14 +52,22 @@ pub fn modules() -> DeviceModules {
     DEVICE.with(|d| d.borrow().clone())
 }
 
+/// Takes the compiled host-CPU fallback module built by `build`, if the crate
+/// had any kernels.
+pub fn take_cpu_module() -> Option<vsc_codegen_ssa::ModuleCodegen<crate::context::OwnedObsModule>> {
+    CPU_MODULE.with(|m| m.borrow_mut().take())
+}
+
 /// Builds the crate's device modules, when it is built for a CPU and has
 /// kernels: a `.metallib` on macOS and iOS, PTX on Linux. Errors from the
 /// device check stop the build here.
 pub fn build<'tcx>(tcx: TyCtxt<'tcx>, cgus: &[vsc_middle::mono::CodegenUnit<'tcx>]) {
     let mut out = DeviceModules::default();
+    let mut cpu_mod = None;
     if device_check::is_host_target(tcx) {
         let kernels = kernels(tcx, cgus);
         let os = tcx.target_spec.options.os.as_str();
+        let mut panic_sites: Vec<(String, String)> = Vec::new();
         if !kernels.is_empty() && matches!(os, "macos" | "ios") {
             device_check::check_kernel_instances(tcx, "air64", &kernels);
             tcx.dcx().abort_if_errors();
@@ -66,7 +77,7 @@ pub fn build<'tcx>(tcx: TyCtxt<'tcx>, cgus: &[vsc_middle::mono::CodegenUnit<'tcx
                 .unwrap_or_else(|e| tcx.dcx().fatal(format!("building the kernels for Metal failed: {e}")));
             dump(tcx, &module, "metallib", &bytes);
             out.metallib = Some(bytes.into());
-            out.panics = encode_panic_table(&sites).into();
+            panic_sites = sites;
         }
         if !kernels.is_empty() && os == "linux" {
             device_check::check_kernel_instances(tcx, "nvptx64", &kernels);
@@ -80,10 +91,23 @@ pub fn build<'tcx>(tcx: TyCtxt<'tcx>, cgus: &[vsc_middle::mono::CodegenUnit<'tcx
             let mut bytes = text.into_bytes();
             bytes.push(0);
             out.ptx = Some(bytes.into());
-            out.panics = encode_panic_table(&sites).into();
+            panic_sites = sites;
+        }
+        if !kernels.is_empty() {
+            if !matches!(os, "macos" | "ios" | "linux") {
+                for &k in &kernels {
+                    vsc_monomorphize::uniformity::check_kernel(tcx, k);
+                }
+                tcx.dcx().abort_if_errors();
+            }
+            let (cm, meta) = crate::cpu_kernel::build_cpu_module(tcx, &kernels, &mut panic_sites);
+            cpu_mod = Some(cm);
+            out.cpu_meta = Rc::new(meta);
+            out.panics = encode_panic_table(&panic_sites).into();
         }
     }
     DEVICE.with(|d| *d.borrow_mut() = out);
+    CPU_MODULE.with(|m| *m.borrow_mut() = cpu_mod);
 }
 
 /// What the device modules hold: every kernel without generic parameters,
@@ -247,6 +271,18 @@ impl<'a, 'tcx> crate::builder::Builder<'a, 'tcx> {
     ) -> bool {
         use vsc_codegen_ssa::mir::OperandValue;
         let cx = self.cx;
+        if cx.cpu_kernel_mode {
+            let Some(vsc_middle::ty::GenericArg::Type(t)) = fn_args.first() else { return false };
+            let layout = cx.layout_of(*t);
+            let size = layout.size.bytes().max(1);
+            let align = layout.align.bytes().max(8);
+            let cur = cx.cpu_group_bytes.get();
+            let offset = (cur + align - 1) & !(align - 1);
+            cx.cpu_group_bytes.set(offset + size);
+            let ptr = self.call_cpu_group_mem(offset);
+            self.store_operand(OperandValue::Immediate(ptr), dest);
+            return true;
+        }
         if !cx.target.arch.is_gpu() {
             return false;
         }
@@ -292,6 +328,25 @@ impl<'a, 'tcx> crate::builder::Builder<'a, 'tcx> {
             let TyKind::FnDef(def, _) = *k.kind() else { return false };
             let n = cx.const_u64(tcx.codegen_fn_attrs(def).group_size as u64);
             self.store_operand(OperandValue::Immediate(n), dest);
+            return true;
+        }
+        if matches!(name, "gpu_kernel_cpu_entry" | "gpu_kernel_cpu_frame_size" | "gpu_kernel_cpu_group_bytes") {
+            let Some(GenericArg::Type(k)) = fn_args.first() else { return false };
+            let TyKind::FnDef(def, args) = *k.kind() else { return false };
+            let Some(inst) = Instance::try_resolve(tcx, def, args) else { return false };
+            if name == "gpu_kernel_cpu_entry" {
+                let sym = crate::cpu_kernel::cpu_entry_symbol(tcx, inst);
+                let ptr = cx.type_ptr();
+                let i32_ty = cx.type_i32();
+                let fn_ty = cx.type_func(&[ptr, ptr, i32_ty], i32_ty, false);
+                let llfn = cx.declare_raw_fn(&sym, ir::CallConv::C, fn_ty);
+                self.store_operand(OperandValue::Immediate(llfn), dest);
+            } else {
+                let sym_name = tcx.symbol_name(inst).name.to_string();
+                let meta = modules().cpu_meta.get(&sym_name).copied().unwrap_or_default();
+                let val = if name == "gpu_kernel_cpu_frame_size" { meta.frame_size } else { meta.group_bytes };
+                self.store_operand(OperandValue::Immediate(cx.const_u64(val)), dest);
+            }
             return true;
         }
         let (ptr, len) = match name {

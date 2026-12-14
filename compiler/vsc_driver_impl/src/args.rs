@@ -112,6 +112,8 @@ Options:
     -Z dump-signatures      Print every item's type or signature
     -Z dump-device-modules  Write the kernels built beside a program (obsidian
                             IR, and the .metallib or PTX) to the current folder
+    -Z gpu-check            Instrument CPU-fallback kernels with data-race and
+                            runtime barrier uniformity checks
     -Z dump-types           Print the types inferred in every body
     -Z dump-mir             Print every body's MIR
     -Z validate-mir         Check every body's MIR is well formed
@@ -281,6 +283,7 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
                     "run-mir" => sess.unstable_opts.run_mir = true,
                     "print-type-sizes" => sess.unstable_opts.print_type_sizes = true,
                     "dump-device-modules" => sess.unstable_opts.dump_device_modules = true,
+                    "gpu-check" => sess.unstable_opts.gpu_check = true,
                     "save-temps" => {
                         sess.unstable_opts.save_temps = true;
                         sess.cg.save_temps = true;
