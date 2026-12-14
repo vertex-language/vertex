@@ -15,6 +15,7 @@ pub mod context;
 pub mod cpu_kernel;
 pub mod declare;
 pub mod device;
+pub mod gpu_libm;
 pub mod intrinsic;
 pub mod simd;
 pub mod mono_item;

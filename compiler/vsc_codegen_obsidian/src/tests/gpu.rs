@@ -556,3 +556,47 @@ kernel func k(out: &mut [int32]) {
         assert!(errors.contains("`abs`, reached from kernel `k`, calls the C function `abs`, which can't run on a GPU"), "{triple}: {errors}");
     }
 }
+
+/// std's float methods call the C math library; built for a GPU, those
+/// calls become the GPU's own math (`gpu_libm`): no calls left in the PTX,
+/// and Metal's `air.*` functions in the AIR.
+#[test]
+fn libm_calls_become_gpu_math() {
+    const SRC: &str = r#"package libm_demo
+
+import "gpu"
+
+unsafe extern "C" {
+    @linkName("expf") func expF32(x: float32) -> float32
+    @linkName("tanhf") func tanhF32(x: float32) -> float32
+    @linkName("powf") func powfF32(x: float32, y: float32) -> float32
+    @linkName("hypotf") func hypotF32(x: float32, y: float32) -> float32
+    @linkName("tanh") func tanhF64(x: float64) -> float64
+    @linkName("log1p") func ln1pF64(x: float64) -> float64
+}
+
+kernel func math(xs: &mut [float32], ds: &mut [float64]) {
+    let i = gpu.index()
+    if i < xs.len() {
+        let x = xs[i]
+        xs[i] = unsafe { expF32(x) + tanhF32(x) + powfF32(x, 1.5) + hypotF32(x, 2.0) }
+    }
+    if i < ds.len() {
+        ds[i] = unsafe { tanhF64(ds[i]) + ln1pF64(ds[i]) }
+    }
+}
+"#;
+    let ptx = build_for_gpu("libm", SRC, "nvptx64-nvidia-cuda");
+    assert!(!ptx.asm.contains("call"), "math should be inline in the PTX:\n{}", ptx.asm);
+    assert!(!ptx.asm.contains("expf") && !ptx.asm.contains("tanh"), "{}", ptx.asm);
+
+    // Apple GPUs have no `float64`.
+    let src32 = SRC
+        .replace(", ds: &mut [float64]", "")
+        .replace("    if i < ds.len() {\n        ds[i] = unsafe { tanhF64(ds[i]) + ln1pF64(ds[i]) }\n    }\n", "");
+    let air = build_for_gpu("libm32", &src32, "air64-apple-macos14");
+    for f in ["air.exp.f32", "air.pow.f32", "air.log.f32"] {
+        assert!(air.asm.contains(f), "no {f} in the AIR:\n{}", air.asm);
+    }
+    assert!(!air.asm.contains("@expf") && !air.asm.contains("@tanhf"), "{}", air.asm);
+}

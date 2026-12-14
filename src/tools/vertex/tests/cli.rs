@@ -885,6 +885,16 @@ fn kernels_in_host_programs_are_checked() {
             vec!["kernel `badEnum` has `&mut` parameter element type `Mode`, which is not `gpu.Plain`"],
         ),
         (
+            "mut-assoc-not-plain",
+            "trait Op { type Out }\nstruct Name {}\nimplement Op for Name { type Out = String }\nkernel func badAssoc<O: Op>(xs: &mut [O.Out]) {}\n\nfunc main() {\n    var v: Vec<String> = Vec.new()\n    let _ = badAssoc<Name>.launchBlocking(0, (&mut v,))\n}\n",
+            vec!["kernel `badAssoc<Name>` has `&mut` parameter element type `<Name as Op>.Out` (`string`), which is not `gpu.Plain`"],
+        ),
+        (
+            "libm-without-gpu-form",
+            "kernel func badAsin(xs: &mut [float32]) {\n    let i = gpu.index()\n    if i < xs.len() { xs[i] = xs[i].asin() }\n}\n\nfunc main() {}\n",
+            vec!["calls the C function `asinF32`, which can't run on a GPU"],
+        ),
+        (
             "backend-mma-nonuniform",
             "kernel func badMma(xs: &mut [float32]) {\n    if gpu.localIndex() == 0 {\n        @cfg(gpu = \"metal\")\n        {\n            let m = metal.zero8x8F32()\n            unsafe { metal.store8x8F32(m, xs.asMutPtr(), 8) }\n        }\n        @cfg(gpu = \"cuda\")\n        {\n            let d = cuda.mmaM16n8k8F32F16(uint32x2.splat(0), 0, float32x4.splat(0.0))\n            xs[0] = d[0]\n        }\n    }\n}\n\nfunc main() {}\n",
             vec!["cannot be called in non-uniform control flow"],

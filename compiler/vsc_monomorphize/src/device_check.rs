@@ -304,6 +304,17 @@ impl<'tcx> Walk<'tcx> {
         let attrs = tcx.codegen_fn_attrs(def_id);
         if attrs.flags.contains(CodegenFnAttrFlags::FOREIGN_ITEM) {
             let name = tcx.item_name(def_id);
+            // std's float methods call the C math library; a GPU computes
+            // most of those itself (`gpu_libm`), so they're allowed.
+            let link = attrs.symbol_name.unwrap_or(name);
+            if let Some((op, f32)) = gpu_libm(link.as_str()) {
+                let sig = tcx.fn_sig(def_id).skip_binder();
+                let float = if f32 { tcx.types.f32 } else { tcx.types.f64 };
+                let io = sig.inputs_and_output;
+                if io.len() == op.arity() + 1 && io.iter().all(|t| *t == float) {
+                    return Vec::new();
+                }
+            }
             self.report(inst, "extern", self.call_span(inst), &format!("calls the C function `{name}`, which can't run on a GPU"), None);
             return Vec::new();
         }
@@ -324,9 +335,21 @@ impl<'tcx> Walk<'tcx> {
                         _ => inner,
                     };
                     if !is_plain_ty(tcx, elem, 0) {
+                        // Name what a projection stands for: `String`, not
+                        // `<LessOp as BinaryOp<float32>>.Out`.
+                        let shown = match *elem.kind() {
+                            TyKind::Alias(_) => match tcx.layout_of(elem) {
+                                Ok(l) if l.ty != elem => format!(
+                                    "`{}` (`{}`)",
+                                    tcx.ty_to_string(elem),
+                                    tcx.ty_to_string(l.ty)
+                                ),
+                                _ => format!("`{}`", tcx.ty_to_string(elem)),
+                            },
+                            _ => format!("`{}`", tcx.ty_to_string(elem)),
+                        };
                         let msg = format!(
-                            "has `&mut` parameter element type `{}`, which is not `gpu.Plain`",
-                            tcx.ty_to_string(elem)
+                            "has `&mut` parameter element type {shown}, which is not `gpu.Plain`"
                         );
                         self.report(
                             inst,
@@ -565,6 +588,79 @@ fn contains_f64<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, depth: u32) -> bool {
     }
 }
 
+/// A C math function that std's float methods call (`expf`, `tanh`, ...),
+/// as a GPU computes it: one of obsidian's `FMath` operations, or a short
+/// sequence of them (`vsc_codegen_obsidian::gpu_libm`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum GpuLibm {
+    // One `FMath` operation each.
+    Exp,
+    Exp2,
+    Log,
+    Log2,
+    Sin,
+    Cos,
+    Tan,
+    Pow,
+    // Built from the ones above.
+    Log10,
+    Expm1,
+    Log1p,
+    Tanh,
+    Sinh,
+    Cosh,
+    Asinh,
+    Acosh,
+    Atanh,
+    Cbrt,
+    Hypot,
+}
+
+/// What a GPU does for the C math function with link name `name` (`expf`
+/// for `float32`, `exp` for `float64`), and whether it's the `float32` form;
+/// `None` for the ones a GPU can't run (`fma`, `asin`, `acos`, `atan`,
+/// `atan2`): obsidian has no scalar fused multiply-add or inverse
+/// trigonometry yet.
+pub fn gpu_libm(name: &str) -> Option<(GpuLibm, bool)> {
+    let (base, f32) = match name.strip_suffix('f') {
+        Some(b) => (b, true),
+        None => (name, false),
+    };
+    let op = match base {
+        "exp" => GpuLibm::Exp,
+        "exp2" => GpuLibm::Exp2,
+        "log" => GpuLibm::Log,
+        "log2" => GpuLibm::Log2,
+        "sin" => GpuLibm::Sin,
+        "cos" => GpuLibm::Cos,
+        "tan" => GpuLibm::Tan,
+        "pow" => GpuLibm::Pow,
+        "log10" => GpuLibm::Log10,
+        "expm1" => GpuLibm::Expm1,
+        "log1p" => GpuLibm::Log1p,
+        "tanh" => GpuLibm::Tanh,
+        "sinh" => GpuLibm::Sinh,
+        "cosh" => GpuLibm::Cosh,
+        "asinh" => GpuLibm::Asinh,
+        "acosh" => GpuLibm::Acosh,
+        "atanh" => GpuLibm::Atanh,
+        "cbrt" => GpuLibm::Cbrt,
+        "hypot" => GpuLibm::Hypot,
+        _ => return None,
+    };
+    Some((op, f32))
+}
+
+impl GpuLibm {
+    /// How many arguments the C function takes.
+    pub const fn arity(self) -> usize {
+        match self {
+            GpuLibm::Pow | GpuLibm::Hypot => 2,
+            _ => 1,
+        }
+    }
+}
+
 /// Whether `ty` is a `gpu.Plain` type (every bit pattern valid).
 fn is_plain_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, depth: u32) -> bool {
     if depth > 8 {
@@ -572,6 +668,13 @@ fn is_plain_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, depth: u32) -> bool {
     }
     match *ty.kind() {
         TyKind::Int(_) | TyKind::Uint(_) | TyKind::Float(_) => true,
+        // A projection such as `<AddOp as BinaryOp<float32>>.Out`: decide on
+        // what it normalizes to (layout normalizes, as the collector's
+        // `normalize_drop_ty` relies on).
+        TyKind::Alias(_) => match tcx.layout_of(ty) {
+            Ok(l) if l.ty != ty => is_plain_ty(tcx, l.ty, depth + 1),
+            _ => false,
+        },
         TyKind::Tuple(es) => es.iter().all(|&e| is_plain_ty(tcx, e, depth + 1)),
         TyKind::Array(e, _) => is_plain_ty(tcx, e, depth + 1),
         TyKind::Adt(adt, args) => {

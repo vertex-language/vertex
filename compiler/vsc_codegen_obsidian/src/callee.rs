@@ -174,6 +174,15 @@ pub fn codegen_call<'a, 'tcx>(
                 return;
             }
 
+            // On a GPU, the C math functions std's float methods call
+            // (`expf`, `tanh`, ...) become obsidian's `FMath` (`gpu_libm`).
+            if bx.cx.target.arch.is_gpu()
+                && let Some(op) = crate::gpu_libm::lookup(bx.cx, instance.def_id())
+                && crate::gpu_libm::codegen(bx, op, arg_ops, dest)
+            {
+                return;
+            }
+
             // On a GPU a panic ends the thread: device code built beside a
             // host program has std's panic handler in the crate, but never
             // calls it.
