@@ -1,0 +1,12 @@
+devices>=1=true name=true mem>0=true lim=true f16=true
+saxpy=[2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0]
+sliced=[2.0, 4.0, 36.0, 48.0, 60.0, 72.0, 14.0, 16.0]
+mapped=true
+2d=0 203
+groups=0 707
+queues=[2, 2, 2, 2, 2, 2, 2, 2] ready=true
+hostAsync=[4.0, 8.0, 12.0, 16.0]
+f16=2 4 6
+unpolled=2
+asyncPanic=failAt (3, 0, 0) async boom
+afterPanic=3

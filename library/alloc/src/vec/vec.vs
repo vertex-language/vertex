@@ -14,6 +14,7 @@ import { Option } from "core/option"
 import { panicMsg } from "core/panicking"
 import { read as ptrRead, write as ptrWrite, copy as ptrCopy, copyNonoverlapping, dropInPlace } from "core/ptr"
 import { fromRawParts, fromRawPartsMut, Iter as SliceIter, IterMut as SliceIterMut } from "core/slice"
+import { KernelArg, PackedArg } from "core/gpu"
 
 /// A contiguous growable array type, written as `Vec<T>`.
 public struct Vec<T> {
@@ -432,6 +433,18 @@ implement<T> Deref for Vec<T> {
 implement<T> DerefMut for Vec<T> {
     func derefMut(&mut self) -> &mut [T] {
         self.asMutSlice()
+    }
+}
+
+implement<a, T> KernelArg<&a [T]> for &a Vec<T> {
+    func packArg(&self) -> PackedArg {
+        PackedArg.hostSlice((*self).asPtr() as *const uint8, (*self).len(), sizeOf<T>(), false)
+    }
+}
+
+implement<a, T> KernelArg<&a mut [T]> for &a mut Vec<T> {
+    func packArg(&self) -> PackedArg {
+        PackedArg.hostSlice((*self).asPtr() as *const uint8, (*self).len(), sizeOf<T>(), true)
     }
 }
 

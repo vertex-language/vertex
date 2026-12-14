@@ -1,17 +1,24 @@
 // Launching kernels from the host (`proposed_vertex_gpu.md` §5.1).
 //
-// `saxpy.launchBlocking(n, (2.0, &x, &mut y))` type-checks the arguments
-// against the kernel's parameters, then hands std's runtime a description of
-// the kernel (its name, its parameters' layout, and the device code built
-// beside the program) and a pointer to the arguments. The runtime is std's
-// (`__vertex_gpu_launch`), as the panic handler is: `core` only describes.
+// `saxpy.launchBlocking(n, (2.0, &x, &mut y))` and
+// `saxpy.on(&device).launch(grid, (2.0, &x, &mut y)).await` type-check the
+// arguments against the kernel's parameters (accepting slices, `&Vec<T>`,
+// `&[T; N]`, and `&gpu.Buffer<T>`), pack each argument into `PackedArg`,
+// and hand std's runtime the kernel description and packed arguments.
 
 package gpu
 
 import { Result as CoreResult } from "core/result"
 import { Display, Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Copy, Unpin } from "core/marker"
+import { Clone } from "core/clone"
+import { Future } from "core/future"
+import { Pin } from "core/pin"
+import { Context, Poll, Waker } from "core/task"
+import { Drop } from "core/ops"
+import { sizeOf } from "core/mem"
 
-/// What went wrong with a launch.
+/// What went wrong with a GPU operation or launch.
 public enum Error {
     /// No GPU this program can use.
     NoDevice
@@ -84,20 +91,372 @@ implement Debug for Error {
     }
 }
 
-/// A `kernel func`, named as a value: `saxpy.launchBlocking(...)`. The
-/// compiler implements it for each kernel, and for nothing else; `Args` is
-/// the kernel's parameters as a tuple.
+/// How a `PackedArg` carries its value to std's runtime.
+public const ARG_BY_PARAM: uint = 0
+public const ARG_HOST_SLICE: uint = 1
+public const ARG_DEVICE_BUFFER: uint = 2
+
+/// One argument of a kernel launch, packed for std's runtime.
+public struct PackedArg {
+    /// `ARG_BY_PARAM` (interpret `ptrOrHandle` according to `KernelInfo.params`),
+    /// `ARG_HOST_SLICE` (host slice pointer + length), or `ARG_DEVICE_BUFFER`
+    /// (device buffer handle + byte offset + length).
+    public kind: uint
+    /// Pointer to host bytes/value, or backend device buffer handle.
+    public ptrOrHandle: uint64
+    /// Byte offset inside a device buffer.
+    public offset: uint
+    /// Byte size of an element (for slices/buffers) or value.
+    public size: uint
+    /// Element count (for slices/buffers).
+    public len: uint
+    /// Bit 0 = mutable (`&mut`).
+    public flags: uint
+    /// Buffer tracking ID for pending-work synchronization (0 if not a `Buffer`).
+    public bufferId: uint64
+}
+
+implement Copy for PackedArg {}
+
+implement Clone for PackedArg {
+    func clone(&self) -> PackedArg { *self }
+}
+
+implement PackedArg {
+    public func empty() -> PackedArg {
+        PackedArg {
+            kind: ARG_BY_PARAM,
+            ptrOrHandle: 0,
+            offset: 0,
+            size: 0,
+            len: 0,
+            flags: 0,
+            bufferId: 0,
+        }
+    }
+
+    public func hostSlice(ptr: *const uint8, len: uint, elemSize: uint, mutable: bool) -> PackedArg {
+        PackedArg {
+            kind: ARG_HOST_SLICE,
+            ptrOrHandle: ptr as uint64,
+            offset: 0,
+            size: elemSize,
+            len: len,
+            flags: if mutable { 1 } else { 0 },
+            bufferId: 0,
+        }
+    }
+
+    public func deviceBuffer(handle: uint64, offset: uint, len: uint, elemSize: uint, mutable: bool, bufferId: uint64) -> PackedArg {
+        PackedArg {
+            kind: ARG_DEVICE_BUFFER,
+            ptrOrHandle: handle,
+            offset: offset,
+            size: elemSize,
+            len: len,
+            flags: if mutable { 1 } else { 0 },
+            bufferId: bufferId,
+        }
+    }
+}
+
+/// A host value that can be passed for a kernel parameter of type `P`.
+///
+/// Every type `P` matches itself; `&Vec<T>`, `&[T; N]`, `&gpu.Buffer<T>`,
+/// and `gpu.BufferSlice<T>` also match `&[T]` (and their `&mut` forms match
+/// `&mut [T]`).
+public trait KernelArg<P> {
+    func packArg(&self) -> PackedArg
+}
+
+implement<T> KernelArg<T> for T {
+    func packArg(&self) -> PackedArg {
+        PackedArg {
+            kind: ARG_BY_PARAM,
+            ptrOrHandle: (self as *const T) as uint64,
+            offset: 0,
+            size: sizeOf<T>(),
+            len: 0,
+            flags: 0,
+            bufferId: 0,
+        }
+    }
+}
+
+implement<a, T, const N: uint> KernelArg<&a [T]> for &a [T; N] {
+    func packArg(&self) -> PackedArg {
+        PackedArg.hostSlice((&(*self)[..]).asPtr() as *const uint8, N, sizeOf<T>(), false)
+    }
+}
+
+implement<a, T, const N: uint> KernelArg<&a mut [T]> for &a mut [T; N] {
+    func packArg(&self) -> PackedArg {
+        PackedArg.hostSlice((&(*self)[..]).asPtr() as *const uint8, N, sizeOf<T>(), true)
+    }
+}
+
+/// A tuple of host arguments matching a kernel's parameter tuple `Ps`.
+public trait LaunchArgs<Ps> {
+    func argCount() -> uint
+    func packAll(&self, out: &mut [PackedArg])
+}
+
+implement LaunchArgs<()> for () {
+    func argCount() -> uint { 0 }
+    func packAll(&self, _out: &mut [PackedArg]) {}
+}
+
+implement<A0, P0> LaunchArgs<(P0,)> for (A0,) where A0: KernelArg<P0> {
+    func argCount() -> uint { 1 }
+    func packAll(&self, out: &mut [PackedArg]) {
+        out[0] = KernelArg<P0>.packArg(&self.0)
+    }
+}
+
+implement<A0, A1, P0, P1> LaunchArgs<(P0, P1)> for (A0, A1)
+where
+    A0: KernelArg<P0>,
+    A1: KernelArg<P1>,
+{
+    func argCount() -> uint { 2 }
+    func packAll(&self, out: &mut [PackedArg]) {
+        out[0] = KernelArg<P0>.packArg(&self.0)
+        out[1] = KernelArg<P1>.packArg(&self.1)
+    }
+}
+
+implement<A0, A1, A2, P0, P1, P2> LaunchArgs<(P0, P1, P2)> for (A0, A1, A2)
+where
+    A0: KernelArg<P0>,
+    A1: KernelArg<P1>,
+    A2: KernelArg<P2>,
+{
+    func argCount() -> uint { 3 }
+    func packAll(&self, out: &mut [PackedArg]) {
+        out[0] = KernelArg<P0>.packArg(&self.0)
+        out[1] = KernelArg<P1>.packArg(&self.1)
+        out[2] = KernelArg<P2>.packArg(&self.2)
+    }
+}
+
+implement<A0, A1, A2, A3, P0, P1, P2, P3> LaunchArgs<(P0, P1, P2, P3)> for (A0, A1, A2, A3)
+where
+    A0: KernelArg<P0>,
+    A1: KernelArg<P1>,
+    A2: KernelArg<P2>,
+    A3: KernelArg<P3>,
+{
+    func argCount() -> uint { 4 }
+    func packAll(&self, out: &mut [PackedArg]) {
+        out[0] = KernelArg<P0>.packArg(&self.0)
+        out[1] = KernelArg<P1>.packArg(&self.1)
+        out[2] = KernelArg<P2>.packArg(&self.2)
+        out[3] = KernelArg<P3>.packArg(&self.3)
+    }
+}
+
+implement<A0, A1, A2, A3, A4, P0, P1, P2, P3, P4> LaunchArgs<(P0, P1, P2, P3, P4)> for (A0, A1, A2, A3, A4)
+where
+    A0: KernelArg<P0>,
+    A1: KernelArg<P1>,
+    A2: KernelArg<P2>,
+    A3: KernelArg<P3>,
+    A4: KernelArg<P4>,
+{
+    func argCount() -> uint { 5 }
+    func packAll(&self, out: &mut [PackedArg]) {
+        out[0] = KernelArg<P0>.packArg(&self.0)
+        out[1] = KernelArg<P1>.packArg(&self.1)
+        out[2] = KernelArg<P2>.packArg(&self.2)
+        out[3] = KernelArg<P3>.packArg(&self.3)
+        out[4] = KernelArg<P4>.packArg(&self.4)
+    }
+}
+
+implement<A0, A1, A2, A3, A4, A5, P0, P1, P2, P3, P4, P5> LaunchArgs<(P0, P1, P2, P3, P4, P5)> for (A0, A1, A2, A3, A4, A5)
+where
+    A0: KernelArg<P0>,
+    A1: KernelArg<P1>,
+    A2: KernelArg<P2>,
+    A3: KernelArg<P3>,
+    A4: KernelArg<P4>,
+    A5: KernelArg<P5>,
+{
+    func argCount() -> uint { 6 }
+    func packAll(&self, out: &mut [PackedArg]) {
+        out[0] = KernelArg<P0>.packArg(&self.0)
+        out[1] = KernelArg<P1>.packArg(&self.1)
+        out[2] = KernelArg<P2>.packArg(&self.2)
+        out[3] = KernelArg<P3>.packArg(&self.3)
+        out[4] = KernelArg<P4>.packArg(&self.4)
+        out[5] = KernelArg<P5>.packArg(&self.5)
+    }
+}
+
+implement<A0, A1, A2, A3, A4, A5, A6, P0, P1, P2, P3, P4, P5, P6> LaunchArgs<(P0, P1, P2, P3, P4, P5, P6)> for (A0, A1, A2, A3, A4, A5, A6)
+where
+    A0: KernelArg<P0>,
+    A1: KernelArg<P1>,
+    A2: KernelArg<P2>,
+    A3: KernelArg<P3>,
+    A4: KernelArg<P4>,
+    A5: KernelArg<P5>,
+    A6: KernelArg<P6>,
+{
+    func argCount() -> uint { 7 }
+    func packAll(&self, out: &mut [PackedArg]) {
+        out[0] = KernelArg<P0>.packArg(&self.0)
+        out[1] = KernelArg<P1>.packArg(&self.1)
+        out[2] = KernelArg<P2>.packArg(&self.2)
+        out[3] = KernelArg<P3>.packArg(&self.3)
+        out[4] = KernelArg<P4>.packArg(&self.4)
+        out[5] = KernelArg<P5>.packArg(&self.5)
+        out[6] = KernelArg<P6>.packArg(&self.6)
+    }
+}
+
+implement<A0, A1, A2, A3, A4, A5, A6, A7, P0, P1, P2, P3, P4, P5, P6, P7> LaunchArgs<(P0, P1, P2, P3, P4, P5, P6, P7)> for (A0, A1, A2, A3, A4, A5, A6, A7)
+where
+    A0: KernelArg<P0>,
+    A1: KernelArg<P1>,
+    A2: KernelArg<P2>,
+    A3: KernelArg<P3>,
+    A4: KernelArg<P4>,
+    A5: KernelArg<P5>,
+    A6: KernelArg<P6>,
+    A7: KernelArg<P7>,
+{
+    func argCount() -> uint { 8 }
+    func packAll(&self, out: &mut [PackedArg]) {
+        out[0] = KernelArg<P0>.packArg(&self.0)
+        out[1] = KernelArg<P1>.packArg(&self.1)
+        out[2] = KernelArg<P2>.packArg(&self.2)
+        out[3] = KernelArg<P3>.packArg(&self.3)
+        out[4] = KernelArg<P4>.packArg(&self.4)
+        out[5] = KernelArg<P5>.packArg(&self.5)
+        out[6] = KernelArg<P6>.packArg(&self.6)
+        out[7] = KernelArg<P7>.packArg(&self.7)
+    }
+}
+
+/// Something a kernel can launch onto: a `gpu.Device` (its default queue)
+/// or a `gpu.Queue`.
+public trait LaunchTarget {
+    /// Internal runtime queue handle (0 = default device's default queue).
+    func targetQueueHandle(&self) -> uint64
+}
+
+/// A kernel bound to a specific `gpu.Device` or `gpu.Queue` via `k.on(&dev)`.
+public struct BoundKernel<K: Kernel> {
+    kernel: K
+    queueHandle: uint64
+}
+
+implement<K: Kernel> BoundKernel<K> {
+    /// Runs the kernel on this device or queue and waits for it to finish.
+    public func launchBlocking<G: IntoGrid, A: LaunchArgs<K.Args>>(self, grid: G, args: A) -> Result<()> {
+        let info = K.kernelInfo(&self.kernel)
+        let g = grid.intoGrid()
+        var packed: [PackedArg; 8] = [
+            PackedArg.empty(), PackedArg.empty(), PackedArg.empty(), PackedArg.empty(),
+            PackedArg.empty(), PackedArg.empty(), PackedArg.empty(), PackedArg.empty(),
+        ]
+        let count = A.argCount()
+        args.packAll(&mut packed)
+        unsafe { launchHook(&info, self.queueHandle, &g, packed.asPtr(), count) }
+    }
+
+    /// Enqueues the kernel on this device or queue and returns a future that
+    /// submits on first poll and resolves when the GPU finishes.
+    public func launch<G: IntoGrid, A: LaunchArgs<K.Args>>(self, grid: G, args: A) -> Launch<K.Args, A> {
+        Launch {
+            info: K.kernelInfo(&self.kernel),
+            queueHandle: self.queueHandle,
+            grid: grid.intoGrid(),
+            args: args,
+            pending: 0,
+        }
+    }
+}
+
+/// Future returned by `k.launch(grid, args)` (`proposed_vertex_gpu.md` §5.1).
+///
+/// Submission happens on the first poll, so a launch that is never awaited
+/// never runs. Dropping a submitted launch waits for the GPU to finish.
+@mustUse("a GPU launch does nothing unless awaited")
+public struct Launch<Ps, A: LaunchArgs<Ps>> {
+    info: KernelInfo
+    queueHandle: uint64
+    grid: Grid
+    args: A
+    /// `0` = not yet submitted, `1` = completed, `> 1` = runtime pending handle.
+    pending: uint64
+}
+
+implement<Ps, A: LaunchArgs<Ps>> Unpin for Launch<Ps, A> {}
+
+implement<Ps, A: LaunchArgs<Ps>> Future for Launch<Ps, A> {
+    type Output = Result<()>
+
+    func poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Result<()>> {
+        let this = unsafe { self.getUncheckedMut() }
+        if this.pending == 0 {
+            var packed: [PackedArg; 8] = [
+                PackedArg.empty(), PackedArg.empty(), PackedArg.empty(), PackedArg.empty(),
+                PackedArg.empty(), PackedArg.empty(), PackedArg.empty(), PackedArg.empty(),
+            ]
+            let count = A.argCount()
+            this.args.packAll(&mut packed)
+            var handle: uint64 = 0
+            match unsafe { submitHook(&this.info, this.queueHandle, &this.grid, packed.asPtr(), count, &mut handle) } {
+                CoreResult.Ok(()) => {
+                    if handle == 0 {
+                        this.pending = 1
+                        return Poll.Ready(CoreResult.Ok(()))
+                    }
+                    this.pending = handle
+                }
+                CoreResult.Err(e) => {
+                    this.pending = 1
+                    return Poll.Ready(CoreResult.Err(e))
+                }
+            }
+        }
+        if this.pending == 1 {
+            return Poll.Ready(CoreResult.Ok(()))
+        }
+        var done: bool = false
+        let res = unsafe { pollHook(this.pending, cx.waker() as *const Waker, &mut done) }
+        if done {
+            this.pending = 1
+            Poll.Ready(res)
+        } else {
+            Poll.Pending
+        }
+    }
+}
+
+implement<Ps, A: LaunchArgs<Ps>> Drop for Launch<Ps, A> {
+    func drop(&mut self) {
+        if self.pending > 1 {
+            let h = self.pending
+            self.pending = 1
+            unsafe { dropHook(h) }
+        }
+    }
+}
+
+/// A `kernel func`, named as a value: `saxpy.launchBlocking(...)` or
+/// `saxpy.launch(...).await`. The compiler implements it for each kernel,
+/// and for nothing else; `Args` is the kernel's parameters as a tuple.
 @lang("gpuKernel")
 public trait Kernel {
     /// The kernel's parameters, as a tuple: `(float32, &[float32], &mut [float32])`.
     type Args
 
-    /// Runs the kernel on `threads` threads, one-dimensionally, and waits
-    /// for it to finish. Slices are copied to the GPU before the launch,
-    /// and `&mut` ones copied back after it. Kernels test `i < len`,
-    /// because the last group of threads may run past the end.
-    func launchBlocking(self, threads: uint, args: Self.Args) -> Result<()> {
-        let info = KernelInfo {
+    /// The compiler-generated descriptor for this kernel.
+    func kernelInfo(&self) -> KernelInfo {
+        KernelInfo {
             name: kernelName<Self>(),
             params: kernelParams<Self>(),
             groupSize: kernelGroupSize<Self>(),
@@ -105,7 +464,41 @@ public trait Kernel {
             cuda: cudaModule(),
             panics: kernelPanics(),
         }
-        unsafe { launchHook(&info, threads, &args as *const Self.Args as *const uint8) }
+    }
+
+    /// Binds this kernel to a `gpu.Device` or `gpu.Queue`.
+    func on<T: LaunchTarget>(self, target: &T) -> BoundKernel<Self> {
+        BoundKernel {
+            kernel: self,
+            queueHandle: target.targetQueueHandle(),
+        }
+    }
+
+    /// Runs the kernel on `grid` on the default device and waits for it to
+    /// finish. Slices are copied to the GPU before the launch, and `&mut`
+    /// ones copied back after it; `gpu.Buffer<T>` arguments stay on the GPU.
+    func launchBlocking<G: IntoGrid, A: LaunchArgs<Self.Args>>(self, grid: G, args: A) -> Result<()> {
+        let info = self.kernelInfo()
+        let g = grid.intoGrid()
+        var packed: [PackedArg; 8] = [
+            PackedArg.empty(), PackedArg.empty(), PackedArg.empty(), PackedArg.empty(),
+            PackedArg.empty(), PackedArg.empty(), PackedArg.empty(), PackedArg.empty(),
+        ]
+        let count = A.argCount()
+        args.packAll(&mut packed)
+        unsafe { launchHook(&info, 0, &g, packed.asPtr(), count) }
+    }
+
+    /// Enqueues the kernel on the default device and returns a future that
+    /// submits on first poll and resolves when the GPU finishes.
+    func launch<G: IntoGrid, A: LaunchArgs<Self.Args>>(self, grid: G, args: A) -> Launch<Self.Args, A> {
+        Launch {
+            info: self.kernelInfo(),
+            queueHandle: 0,
+            grid: grid.intoGrid(),
+            args: args,
+            pending: 0,
+        }
     }
 }
 
@@ -155,8 +548,20 @@ func cudaModule() -> &static [uint8] { &NO_MODULE }
 func kernelPanics() -> &static [uint8] { &NO_MODULE }
 
 unsafe extern "Vertex" {
-    /// std's runtime: launches `kernel` with the arguments at `args`, laid
-    /// out as `kernel.params` says, and waits.
+    /// std's runtime: launches `kernel` synchronously on `queue` (0 = default).
     @linkName("__vertex_gpu_launch")
-    func launchHook(kernel: &KernelInfo, threads: uint, args: *const uint8) -> Result<()>
+    func launchHook(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> Result<()>
+
+    /// std's runtime: submits `kernel` asynchronously on `queue`, returning a
+    /// pending handle in `outHandle` (0 if already finished, e.g. empty grid).
+    @linkName("__vertex_gpu_submit")
+    func submitHook(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint, outHandle: *mut uint64) -> Result<()>
+
+    /// std's runtime: polls a submitted launch, registering `waker` if pending.
+    @linkName("__vertex_gpu_poll")
+    func pollHook(handle: uint64, waker: *const Waker, outDone: *mut bool) -> Result<()>
+
+    /// std's runtime: waits for and cleans up a dropped submitted launch.
+    @linkName("__vertex_gpu_drop")
+    func dropHook(handle: uint64)
 }

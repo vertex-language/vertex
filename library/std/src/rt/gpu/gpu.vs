@@ -1,19 +1,27 @@
-/// The GPU runtime behind `gpu.Kernel` (`proposed_vertex_gpu.md` §5–6):
-/// `saxpy.launchBlocking(n, args)` in `core` ends here, in
-/// `__vertex_gpu_launch`.
+/// The GPU runtime behind `core/gpu` and `std/gpu` (`proposed_vertex_gpu.md` §5–6):
+/// synchronous and asynchronous kernel launches, devices, buffers, queues,
+/// events, and per-buffer pending-work tracking.
 ///
-/// It finds a GPU the first time a kernel is launched, and keeps the device
-/// and what it built (the program's module, each kernel's pipeline) for the
-/// life of the process. On macOS and iOS that's Metal (`metal.vs`), on
-/// Linux the NVIDIA driver (`cuda.vs`); other systems have no backend yet,
-/// and a launch returns `Error.NoDevice`.
-///
-/// The GPU libraries are loaded with `dlopen`, never linked, so a program
-/// starts on a machine without them.
+/// On macOS and iOS this drives Metal (`metal.vs`), on Linux the NVIDIA CUDA
+/// driver (`cuda.vs`); other systems have no backend yet and return
+/// `Error.NoDevice`. GPU libraries are loaded with `dlopen`, never linked.
 package gpu
 
-import { Dim3, KernelInfo, Result, Error } from "core/gpu"
+import {
+    Dim3, Grid, KernelInfo, PackedArg, Result, Error,
+    ARG_BY_PARAM, ARG_HOST_SLICE, ARG_DEVICE_BUFFER,
+} from "core/gpu"
 import { fromUtf8 } from "core/str"
+import { Waker } from "core/task"
+import { Clone } from "core/clone"
+import { Send, Sync } from "core/marker"
+import { AtomicUint64, Ordering } from "core/sync/atomic"
+import { nullMut } from "core/ptr"
+import { String } from "alloc/string"
+import { Vec } from "alloc/vec"
+import { Arc } from "alloc/sync"
+import { Mutex, Condition, OnceLock } from "std/sync"
+import { spawnDetached } from "std/thread"
 
 /// How a parameter is passed (`KernelInfo.params`).
 const BYTES: uint = 0
@@ -24,59 +32,115 @@ const MUT_REF: uint = 4
 const NOTHING: uint = 5
 const INDIRECT: uint = 6
 
-@unsafe(exportName = "__vertex_gpu_launch")
-func launch(kernel: &KernelInfo, threads: uint, args: *const uint8) -> Result<()> {
-    backendLaunch(kernel, threads, args)
+/// Backend tags shared with `std/gpu`.
+public const BACKEND_METAL: uint = 0
+public const BACKEND_CUDA: uint = 1
+public const BACKEND_HIP: uint = 2
+public const BACKEND_VULKAN: uint = 3
+public const BACKEND_CPU: uint = 4
+
+/// Static description of one GPU device.
+public struct DeviceDesc {
+    public index: uint
+    public name: String
+    public backend: uint
+    public memory: uint64
+    public maxGroupSize: uint
+    public maxGroupMemory: uint
+    public subgroupSize: uint
+    public supportsFloat64: bool
+    public supportsFloat16: bool
+    public supportsBfloat16: bool
+    public unifiedMemory: bool
 }
 
-@cfg(any(target_os = "macos", target_os = "ios"))
-func backendLaunch(kernel: &KernelInfo, threads: uint, args: *const uint8) -> Result<()> {
-    metalLaunch(kernel, threads, args)
-}
-
-@cfg(target_os = "linux")
-func backendLaunch(kernel: &KernelInfo, threads: uint, args: *const uint8) -> Result<()> {
-    cudaLaunch(kernel, threads, args)
-}
-
-@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
-func backendLaunch(kernel: &KernelInfo, threads: uint, args: *const uint8) -> Result<()> {
-    let _ = (kernel, threads, args)
-    Err(Error.NoDevice)
-}
-
-/// One parameter of a launch, read from the argument tuple.
+/// One resolved parameter of a launch.
 struct Param {
     kind: uint
-    /// The value's bytes (`BYTES`, `INDIRECT`), or what a reference points
-    /// at.
-    data: *const uint8
-    /// Bytes: the value's size, or the whole slice's.
+    /// True if this parameter came directly from a `gpu.Buffer<T>` (no staging copy).
+    isDeviceBuffer: bool
+    /// Pointer to host bytes (`!isDeviceBuffer`), or raw backend buffer handle (`isDeviceBuffer`).
+    data: uint64
+    /// Byte offset inside a device buffer.
+    offset: uint
+    /// Total byte size (value size, or `len * elemSize` for slices/buffers).
     size: uint
-    /// A slice's length in elements.
+    /// Element count for slices/buffers (1 for refs, 0 for values).
     len: uint
+    /// Tracking ID of the `gpu.Buffer` (0 for host arguments).
+    bufferId: uint64
 }
 
-/// The parameters of `kernel`, read from the tuple at `args`.
-unsafe func params(kernel: &KernelInfo, args: *const uint8) -> Vec<Param> {
+/// Resolves `kernel.params` against the `argCount` packed host arguments.
+unsafe func resolveParams(kernel: &KernelInfo, packed: *const PackedArg, argCount: uint) -> Vec<Param> {
     unsafe {
         var out: Vec<Param> = Vec.new()
         var i: uint = 0
-        while i + 3 <= kernel.params.len() {
-            let (kind, offset, size) = (kernel.params[i], kernel.params[i + 1], kernel.params[i + 2])
-            let at = args.add(offset)
-            let p = if kind == SLICE || kind == MUT_SLICE {
-                // A slice is its data pointer, then its length.
-                let data = *(at as *const *const uint8)
-                let len = *(at.add(8) as *const uint)
-                Param { kind: kind, data: data, size: len * size, len: len }
-            } else if kind == REF || kind == MUT_REF {
-                Param { kind: kind, data: *(at as *const *const uint8), size: size, len: 1 }
+        var idx: uint = 0
+        while i + 3 <= kernel.params.len() && idx < argCount {
+            let (kind, _offset, elemSize) = (kernel.params[i], kernel.params[i + 1], kernel.params[i + 2])
+            let arg = *packed.add(idx)
+            let p = if arg.kind == ARG_DEVICE_BUFFER {
+                Param {
+                    kind: kind,
+                    isDeviceBuffer: true,
+                    data: arg.ptrOrHandle,
+                    offset: arg.offset,
+                    size: arg.len * arg.size,
+                    len: arg.len,
+                    bufferId: arg.bufferId,
+                }
+            } else if arg.kind == ARG_HOST_SLICE {
+                Param {
+                    kind: kind,
+                    isDeviceBuffer: false,
+                    data: arg.ptrOrHandle,
+                    offset: 0,
+                    size: arg.len * arg.size,
+                    len: arg.len,
+                    bufferId: 0,
+                }
             } else {
-                Param { kind: kind, data: at, size: size, len: 0 }
+                // `ARG_BY_PARAM`: `arg.ptrOrHandle` points to the typed value `P`.
+                let at = arg.ptrOrHandle as *const uint8
+                if kind == SLICE || kind == MUT_SLICE {
+                    let data = *(at as *const *const uint8)
+                    let len = *(at.add(8) as *const uint)
+                    Param {
+                        kind: kind,
+                        isDeviceBuffer: false,
+                        data: data as uint64,
+                        offset: 0,
+                        size: len * elemSize,
+                        len: len,
+                        bufferId: 0,
+                    }
+                } else if kind == REF || kind == MUT_REF {
+                    let data = *(at as *const *const uint8)
+                    Param {
+                        kind: kind,
+                        isDeviceBuffer: false,
+                        data: data as uint64,
+                        offset: 0,
+                        size: elemSize,
+                        len: 1,
+                        bufferId: 0,
+                    }
+                } else {
+                    Param {
+                        kind: kind,
+                        isDeviceBuffer: false,
+                        data: at as uint64,
+                        offset: 0,
+                        size: elemSize,
+                        len: 0,
+                        bufferId: 0,
+                    }
+                }
             }
             out.push(p)
             i += 3
+            idx += 1
         }
         out
     }
@@ -127,3 +191,440 @@ func readU32Le(bytes: &[uint8], at: uint) -> uint {
         | ((bytes[at + 2] as uint) << 16)
         | ((bytes[at + 3] as uint) << 24)
 }
+
+/// Picks a `(bx, by, bz)` group size for `Grid.threads` launches.
+func chooseGroupSize(threads: Dim3, fixed: uint, most: uint) -> Result<Dim3> {
+    if fixed > most {
+        return Err(Error.Unsupported("the kernel's @groupSize is larger than this GPU runs it with"))
+    }
+    if fixed > 0 {
+        return Ok(Dim3 { x: fixed, y: 1, z: 1 })
+    }
+    let cap = if most < 256 { most } else { 256 }
+    if threads.z > 1 {
+        if cap >= 256 {
+            Ok(Dim3 { x: 8, y: 8, z: 4 })
+        } else if cap >= 64 {
+            Ok(Dim3 { x: 4, y: 4, z: 4 })
+        } else {
+            Ok(Dim3 { x: cap, y: 1, z: 1 })
+        }
+    } else if threads.y > 1 {
+        if cap >= 256 {
+            Ok(Dim3 { x: 16, y: 16, z: 1 })
+        } else if cap >= 64 {
+            Ok(Dim3 { x: 8, y: 8, z: 1 })
+        } else {
+            Ok(Dim3 { x: cap, y: 1, z: 1 })
+        }
+    } else {
+        Ok(Dim3 { x: cap, y: 1, z: 1 })
+    }
+}
+
+/// True if `grid` launches zero threads.
+func gridIsEmpty(grid: &Grid) -> bool {
+    if grid.explicitGroups {
+        grid.groups.x == 0 || grid.groups.y == 0 || grid.groups.z == 0
+            || grid.groupSize.x == 0 || grid.groupSize.y == 0 || grid.groupSize.z == 0
+    } else {
+        grid.threads.x == 0 || grid.threads.y == 0 || grid.threads.z == 0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Async launch completion tracking and per-buffer synchronization
+// ---------------------------------------------------------------------------
+
+static NEXT_ID: AtomicUint64 = AtomicUint64.new(2)
+
+func freshId() -> uint64 {
+    NEXT_ID.fetchAdd(1, Ordering.Relaxed)
+}
+
+struct PendingState {
+    gpuDone: bool
+    waker: Option<Waker>
+}
+
+struct PendingLaunch {
+    id: uint64
+    /// Backend-specific completion token (retained `MTLCommandBuffer` or `CUevent`).
+    token: uint64
+    /// Device index this launch ran on.
+    deviceIndex: uint
+    /// Kernel metadata for panic decoding.
+    kernel: KernelInfo
+    /// Staging buffers to copy back on normal completion: `(hostDst, backendBuf, size)`.
+    copyBack: Vec<(uint64, uint64, uint)>
+    /// All temporary backend buffers (staging + error buffer) to free on completion.
+    tempBufs: Vec<uint64>
+    /// The 20-byte error record backend buffer handle.
+    errBuf: uint64
+    /// `gpu.Buffer` IDs touched by this launch (for `rtWaitBuffer`).
+    bufferIds: Vec<uint64>
+    /// Completion flag + registered `Waker`, synchronized between waiter thread and poll.
+    state: Mutex<PendingState>
+    cond: Condition
+}
+
+unsafe implement Send for PendingLaunch {}
+unsafe implement Sync for PendingLaunch {}
+
+struct WaiterQueue {
+    jobs: Mutex<Vec<Arc<PendingLaunch>>>
+    cond: Condition
+}
+
+static PENDING_MAP: OnceLock<Mutex<Vec<Arc<PendingLaunch>>>> = OnceLock.new()
+static WAITER: OnceLock<Arc<WaiterQueue>> = OnceLock.new()
+
+func pendingMap() -> &static Mutex<Vec<Arc<PendingLaunch>>> {
+    PENDING_MAP.getOrInit(func() -> Mutex<Vec<Arc<PendingLaunch>>> { Mutex.new(Vec.new()) })
+}
+
+func enqueueWaiter(job: Arc<PendingLaunch>) {
+    let q = WAITER.getOrInit(func() -> Arc<WaiterQueue> {
+        let wq = Arc.new(WaiterQueue {
+            jobs: Mutex.new(Vec.new()),
+            cond: Condition.new(),
+        })
+        let bg = Clone.clone(&wq)
+        spawnDetached(func() {
+            loop {
+                var next: Option<Arc<PendingLaunch>> = None
+                {
+                    var g = bg.jobs.lock()
+                    while g.isEmpty() {
+                        g = bg.cond.wait(g)
+                    }
+                    next = Some(g.remove(0))
+                }
+                if let Some(entry) = next {
+                    backendWaitToken(entry.deviceIndex, entry.token)
+                    var wake: Option<Waker> = None
+                    {
+                        var st = entry.state.lock()
+                        st.gpuDone = true
+                        wake = st.waker.take()
+                        entry.cond.notifyAll()
+                    }
+                    if let Some(w) = wake {
+                        w.wake()
+                    }
+                }
+            }
+        })
+        wq
+    })
+    var g = q.jobs.lock()
+    g.push(job)
+    q.cond.notifyOne()
+}
+
+func registerPending(entry: Arc<PendingLaunch>) -> uint64 {
+    let id = entry.id
+    {
+        var map = pendingMap().lock()
+        map.push(Clone.clone(&entry))
+    }
+    enqueueWaiter(entry)
+    id
+}
+
+func takePending(id: uint64) -> Option<Arc<PendingLaunch>> {
+    var map = pendingMap().lock()
+    var i: uint = 0
+    while i < map.len() {
+        if map[i].id == id {
+            return Some(map.remove(i))
+        }
+        i += 1
+    }
+    None
+}
+
+func findPending(id: uint64) -> Option<Arc<PendingLaunch>> {
+    let map = pendingMap().lock()
+    for entry in map.iter() {
+        if entry.id == id {
+            return Some(Clone.clone(entry))
+        }
+    }
+    None
+}
+
+/// Waits until every in-flight async launch that touches `bufferId` has
+/// completed on the GPU. Safe even if a `Launch` future was leaked.
+public func rtWaitBuffer(bufferId: uint64) {
+    if bufferId == 0 {
+        return
+    }
+    var toWait: Vec<Arc<PendingLaunch>> = Vec.new()
+    {
+        let map = pendingMap().lock()
+        for entry in map.iter() {
+            var touches = false
+            for bid in entry.bufferIds.iter() {
+                if *bid == bufferId {
+                    touches = true
+                    break
+                }
+            }
+            if touches {
+                toWait.push(Clone.clone(entry))
+            }
+        }
+    }
+    for entry in toWait.iter() {
+        var st = entry.state.lock()
+        while !st.gpuDone {
+            st = entry.cond.wait(st)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Extern hooks called from `core/gpu/launch.vs`
+// ---------------------------------------------------------------------------
+
+@unsafe(exportName = "__vertex_gpu_launch")
+func launchEntry(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> Result<()> {
+    backendLaunch(kernel, queue, grid, args, argCount)
+}
+
+@unsafe(exportName = "__vertex_gpu_submit")
+func submitEntry(
+    kernel: &KernelInfo,
+    queue: uint64,
+    grid: &Grid,
+    args: *const PackedArg,
+    argCount: uint,
+    outHandle: *mut uint64,
+) -> Result<()> {
+    if gridIsEmpty(grid) {
+        unsafe { *outHandle = 0 }
+        return Ok(())
+    }
+    let entry = backendSubmit(kernel, queue, grid, args, argCount)?
+    let id = registerPending(entry)
+    unsafe { *outHandle = id }
+    Ok(())
+}
+
+@unsafe(exportName = "__vertex_gpu_poll")
+func pollEntry(handle: uint64, waker: *const Waker, outDone: *mut bool) -> Result<()> {
+    let Some(entry) = findPending(handle) else {
+        unsafe { *outDone = true }
+        return Ok(())
+    }
+    var ready = false
+    {
+        var st = entry.state.lock()
+        if st.gpuDone {
+            ready = true
+        } else if backendPollToken(entry.deviceIndex, entry.token) {
+            st.gpuDone = true
+            entry.cond.notifyAll()
+            ready = true
+        } else {
+            st.waker = Some(Clone.clone(unsafe { &*waker }))
+        }
+    }
+    if !ready {
+        unsafe { *outDone = false }
+        return Ok(())
+    }
+    let _ = takePending(handle)
+    unsafe { *outDone = true }
+    backendFinish(&entry, true)
+}
+
+@unsafe(exportName = "__vertex_gpu_drop")
+func dropEntry(handle: uint64) {
+    let Some(entry) = takePending(handle) else {
+        return
+    }
+    {
+        var st = entry.state.lock()
+        while !st.gpuDone {
+            st = entry.cond.wait(st)
+        }
+    }
+    let _ = backendFinish(&entry, false)
+}
+
+// ---------------------------------------------------------------------------
+// Per-OS dispatch
+// ---------------------------------------------------------------------------
+
+@cfg(any(target_os = "macos", target_os = "ios"))
+func backendLaunch(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> Result<()> {
+    metalLaunch(kernel, queue, grid, args, argCount)
+}
+
+@cfg(any(target_os = "macos", target_os = "ios"))
+func backendSubmit(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> Result<Arc<PendingLaunch>> {
+    metalSubmit(kernel, queue, grid, args, argCount)
+}
+
+@cfg(any(target_os = "macos", target_os = "ios"))
+func backendWaitToken(deviceIndex: uint, token: uint64) {
+    metalWaitToken(deviceIndex, token)
+}
+
+@cfg(any(target_os = "macos", target_os = "ios"))
+func backendPollToken(deviceIndex: uint, token: uint64) -> bool {
+    metalPollToken(deviceIndex, token)
+}
+
+@cfg(any(target_os = "macos", target_os = "ios"))
+func backendFinish(entry: &PendingLaunch, copyBack: bool) -> Result<()> {
+    metalFinish(entry, copyBack)
+}
+
+@cfg(any(target_os = "macos", target_os = "ios"))
+public func rtDevices() -> Vec<DeviceDesc> { metalDevices() }
+@cfg(any(target_os = "macos", target_os = "ios"))
+public func rtDefaultDevice() -> Result<DeviceDesc> { metalDefaultDevice() }
+@cfg(any(target_os = "macos", target_os = "ios"))
+public func rtDefaultQueueHandle(deviceIndex: uint) -> uint64 { metalDefaultQueueHandle(deviceIndex) }
+@cfg(any(target_os = "macos", target_os = "ios"))
+public func rtCreateQueue(deviceIndex: uint) -> Result<uint64> { metalCreateQueue(deviceIndex) }
+@cfg(any(target_os = "macos", target_os = "ios"))
+public func rtDestroyQueue(queueHandle: uint64) { metalDestroyQueue(queueHandle) }
+@cfg(any(target_os = "macos", target_os = "ios"))
+public func rtSyncQueue(queueHandle: uint64) -> Result<()> { metalSyncQueue(queueHandle) }
+@cfg(any(target_os = "macos", target_os = "ios"))
+public func rtAllocBuffer(deviceIndex: uint, byteLen: uint, initData: *const uint8) -> Result<(uint64, uint64)> { metalAllocBuffer(deviceIndex, byteLen, initData) }
+@cfg(any(target_os = "macos", target_os = "ios"))
+public func rtFreeBuffer(deviceIndex: uint, handle: uint64, bufferId: uint64) { rtWaitBuffer(bufferId); metalFreeBuffer(deviceIndex, handle) }
+@cfg(any(target_os = "macos", target_os = "ios"))
+public func rtUploadBuffer(deviceIndex: uint, handle: uint64, bufferId: uint64, src: *const uint8, byteLen: uint) -> Result<()> { rtWaitBuffer(bufferId); metalUploadBuffer(deviceIndex, handle, src, byteLen) }
+@cfg(any(target_os = "macos", target_os = "ios"))
+public func rtDownloadBuffer(deviceIndex: uint, handle: uint64, bufferId: uint64, dst: *mut uint8, byteLen: uint) -> Result<()> { rtWaitBuffer(bufferId); metalDownloadBuffer(deviceIndex, handle, dst, byteLen) }
+@cfg(any(target_os = "macos", target_os = "ios"))
+public func rtCopyBuffer(deviceIndex: uint, dstHandle: uint64, dstId: uint64, srcHandle: uint64, srcId: uint64, byteLen: uint) -> Result<()> { rtWaitBuffer(dstId); rtWaitBuffer(srcId); metalCopyBuffer(deviceIndex, dstHandle, srcHandle, byteLen) }
+@cfg(any(target_os = "macos", target_os = "ios"))
+public func rtBufferContents(deviceIndex: uint, handle: uint64, bufferId: uint64) -> *mut uint8 { rtWaitBuffer(bufferId); metalBufferContents(deviceIndex, handle) }
+@cfg(any(target_os = "macos", target_os = "ios"))
+public func rtRecordEvent(queueHandle: uint64) -> Result<uint64> { metalRecordEvent(queueHandle) }
+@cfg(any(target_os = "macos", target_os = "ios"))
+public func rtQueueWaitEvent(queueHandle: uint64, eventHandle: uint64) -> Result<()> { metalQueueWaitEvent(queueHandle, eventHandle) }
+@cfg(any(target_os = "macos", target_os = "ios"))
+public func rtEventWait(eventHandle: uint64) -> Result<()> { metalEventWait(eventHandle) }
+@cfg(any(target_os = "macos", target_os = "ios"))
+public func rtEventReady(eventHandle: uint64) -> bool { metalEventReady(eventHandle) }
+@cfg(any(target_os = "macos", target_os = "ios"))
+public func rtEventElapsedNanos(startHandle: uint64, endHandle: uint64) -> Result<uint64> { metalEventElapsedNanos(startHandle, endHandle) }
+@cfg(any(target_os = "macos", target_os = "ios"))
+public func rtDestroyEvent(eventHandle: uint64) { metalDestroyEvent(eventHandle) }
+
+@cfg(target_os = "linux")
+func backendLaunch(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> Result<()> {
+    cudaLaunch(kernel, queue, grid, args, argCount)
+}
+
+@cfg(target_os = "linux")
+func backendSubmit(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> Result<Arc<PendingLaunch>> {
+    cudaSubmit(kernel, queue, grid, args, argCount)
+}
+
+@cfg(target_os = "linux")
+func backendWaitToken(deviceIndex: uint, token: uint64) {
+    cudaWaitToken(deviceIndex, token)
+}
+
+@cfg(target_os = "linux")
+func backendPollToken(deviceIndex: uint, token: uint64) -> bool {
+    cudaPollToken(deviceIndex, token)
+}
+
+@cfg(target_os = "linux")
+func backendFinish(entry: &PendingLaunch, copyBack: bool) -> Result<()> {
+    cudaFinish(entry, copyBack)
+}
+
+@cfg(target_os = "linux")
+public func rtDevices() -> Vec<DeviceDesc> { cudaDevices() }
+@cfg(target_os = "linux")
+public func rtDefaultDevice() -> Result<DeviceDesc> { cudaDefaultDevice() }
+@cfg(target_os = "linux")
+public func rtDefaultQueueHandle(deviceIndex: uint) -> uint64 { cudaDefaultQueueHandle(deviceIndex) }
+@cfg(target_os = "linux")
+public func rtCreateQueue(deviceIndex: uint) -> Result<uint64> { cudaCreateQueue(deviceIndex) }
+@cfg(target_os = "linux")
+public func rtDestroyQueue(queueHandle: uint64) { cudaDestroyQueue(queueHandle) }
+@cfg(target_os = "linux")
+public func rtSyncQueue(queueHandle: uint64) -> Result<()> { cudaSyncQueue(queueHandle) }
+@cfg(target_os = "linux")
+public func rtAllocBuffer(deviceIndex: uint, byteLen: uint, initData: *const uint8) -> Result<(uint64, uint64)> { cudaAllocBuffer(deviceIndex, byteLen, initData) }
+@cfg(target_os = "linux")
+public func rtFreeBuffer(deviceIndex: uint, handle: uint64, bufferId: uint64) { rtWaitBuffer(bufferId); cudaFreeBuffer(deviceIndex, handle) }
+@cfg(target_os = "linux")
+public func rtUploadBuffer(deviceIndex: uint, handle: uint64, bufferId: uint64, src: *const uint8, byteLen: uint) -> Result<()> { rtWaitBuffer(bufferId); cudaUploadBuffer(deviceIndex, handle, src, byteLen) }
+@cfg(target_os = "linux")
+public func rtDownloadBuffer(deviceIndex: uint, handle: uint64, bufferId: uint64, dst: *mut uint8, byteLen: uint) -> Result<()> { rtWaitBuffer(bufferId); cudaDownloadBuffer(deviceIndex, handle, dst, byteLen) }
+@cfg(target_os = "linux")
+public func rtCopyBuffer(deviceIndex: uint, dstHandle: uint64, dstId: uint64, srcHandle: uint64, srcId: uint64, byteLen: uint) -> Result<()> { rtWaitBuffer(dstId); rtWaitBuffer(srcId); cudaCopyBuffer(deviceIndex, dstHandle, srcHandle, byteLen) }
+@cfg(target_os = "linux")
+public func rtBufferContents(_deviceIndex: uint, _handle: uint64, bufferId: uint64) -> *mut uint8 { rtWaitBuffer(bufferId); nullMut<uint8>() }
+@cfg(target_os = "linux")
+public func rtRecordEvent(queueHandle: uint64) -> Result<uint64> { cudaRecordEvent(queueHandle) }
+@cfg(target_os = "linux")
+public func rtQueueWaitEvent(queueHandle: uint64, eventHandle: uint64) -> Result<()> { cudaQueueWaitEvent(queueHandle, eventHandle) }
+@cfg(target_os = "linux")
+public func rtEventWait(eventHandle: uint64) -> Result<()> { cudaEventWait(eventHandle) }
+@cfg(target_os = "linux")
+public func rtEventReady(eventHandle: uint64) -> bool { cudaEventReady(eventHandle) }
+@cfg(target_os = "linux")
+public func rtEventElapsedNanos(startHandle: uint64, endHandle: uint64) -> Result<uint64> { cudaEventElapsedNanos(startHandle, endHandle) }
+@cfg(target_os = "linux")
+public func rtDestroyEvent(eventHandle: uint64) { cudaDestroyEvent(eventHandle) }
+
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+func backendLaunch(_k: &KernelInfo, _q: uint64, _g: &Grid, _a: *const PackedArg, _n: uint) -> Result<()> { Err(Error.NoDevice) }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+func backendSubmit(_k: &KernelInfo, _q: uint64, _g: &Grid, _a: *const PackedArg, _n: uint) -> Result<Arc<PendingLaunch>> { Err(Error.NoDevice) }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+func backendWaitToken(_d: uint, _t: uint64) {}
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+func backendPollToken(_d: uint, _t: uint64) -> bool { true }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+func backendFinish(_e: &PendingLaunch, _c: bool) -> Result<()> { Err(Error.NoDevice) }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+public func rtDevices() -> Vec<DeviceDesc> { Vec.new() }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+public func rtDefaultDevice() -> Result<DeviceDesc> { Err(Error.NoDevice) }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+public func rtDefaultQueueHandle(_d: uint) -> uint64 { 0 }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+public func rtCreateQueue(_d: uint) -> Result<uint64> { Err(Error.NoDevice) }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+public func rtDestroyQueue(_q: uint64) {}
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+public func rtSyncQueue(_q: uint64) -> Result<()> { Err(Error.NoDevice) }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+public func rtAllocBuffer(_d: uint, _n: uint, _p: *const uint8) -> Result<(uint64, uint64)> { Err(Error.NoDevice) }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+public func rtFreeBuffer(_d: uint, _h: uint64, _id: uint64) {}
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+public func rtUploadBuffer(_d: uint, _h: uint64, _id: uint64, _s: *const uint8, _n: uint) -> Result<()> { Err(Error.NoDevice) }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+public func rtDownloadBuffer(_d: uint, _h: uint64, _id: uint64, _dst: *mut uint8, _n: uint) -> Result<()> { Err(Error.NoDevice) }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+public func rtCopyBuffer(_d: uint, _dh: uint64, _did: uint64, _sh: uint64, _sid: uint64, _n: uint) -> Result<()> { Err(Error.NoDevice) }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+public func rtBufferContents(_d: uint, _h: uint64, _id: uint64) -> *mut uint8 { nullMut<uint8>() }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+public func rtRecordEvent(_q: uint64) -> Result<uint64> { Err(Error.NoDevice) }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+public func rtQueueWaitEvent(_q: uint64, _e: uint64) -> Result<()> { Err(Error.NoDevice) }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+public func rtEventWait(_e: uint64) -> Result<()> { Err(Error.NoDevice) }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+public func rtEventReady(_e: uint64) -> bool { true }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+public func rtEventElapsedNanos(_s: uint64, _e: uint64) -> Result<uint64> { Err(Error.NoDevice) }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+public func rtDestroyEvent(_e: uint64) {}

@@ -671,7 +671,7 @@ fn kernels_in_host_programs_are_checked() {
         (
             "arguments",
             "func main() {\n    let x: Vec<float32> = vec[1.0; 4]\n    let _ = saxpy.launchBlocking(4, (2.0, &x))\n}\n",
-            vec!["expected `(float32, &[float32], &mut [float32])`"],
+            vec!["LaunchArgs<(float32, &[float32], &mut [float32])>"],
         ),
         (
             "barrier-in-thread-if",
