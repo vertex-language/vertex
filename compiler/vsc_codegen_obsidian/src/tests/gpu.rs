@@ -227,10 +227,10 @@ kernel func lanes(prefix: &mut [uint32], swapped: &mut [uint32]) {
     }
 }
 
-// Vendor code beside a portable path: each build keeps its own.
-@cfg(gpu = "apple")
+// Backend-specific code beside a portable path: each build keeps its own.
+@cfg(gpu = "metal")
 func maker() -> uint32 { 1 }
-@cfg(gpu = "nvidia")
+@cfg(gpu = "cuda")
 func maker() -> uint32 { 2 }
 
 kernel func which(out: &mut [uint32]) {

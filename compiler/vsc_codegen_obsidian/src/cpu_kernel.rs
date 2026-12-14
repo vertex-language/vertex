@@ -52,7 +52,7 @@ pub fn build_cpu_module<'tcx>(
     kernels: &[Instance<'tcx>],
     panic_sites: &mut Vec<(String, String)>,
 ) -> (ModuleCodegen<OwnedObsModule>, std::collections::HashMap<String, CpuKernelMeta>) {
-    let items = vsc_monomorphize::collector::collect_device_mono_items(tcx, kernels);
+    let items = vsc_monomorphize::collector::collect_device_mono_items_for_backend(tcx, kernels, true);
     let mut sorted: Vec<(String, MonoItem<'tcx>)> = items
         .into_iter()
         .map(|item| (item.symbol_name(tcx).name.to_string(), item))
@@ -195,9 +195,14 @@ fn codegen_cpu_kernel<'tcx>(cx: &CodegenCx<'tcx>, instance: Instance<'tcx>) -> C
     cx.cpu_group_bytes.set(0);
     cx.cpu_barrier_id.set(0);
 
-    // Find all yield points (`gpu.barrier()` / `subgroup.*`) and their resume blocks.
+    let reach = vsc_monomorphize::device_check::gpu_backend_reach(tcx, body, true);
+    // Find all yield points (`gpu.barrier()` / `subgroup.*`) and their resume blocks
+    // among blocks reachable on the CPU fallback backend.
     let mut resume_targets: Vec<usize> = Vec::new();
-    for bb_data in &body.basic_blocks {
+    for (bb, bb_data) in body.basic_blocks.iter_enumerated() {
+        if !reach.reachable[bb.as_usize()] {
+            continue;
+        }
         if let TerminatorKind::Call { func, target: Some(t), .. } = &bb_data.terminator().kind {
             let raw_ty = match func {
                 Operand::Copy(p) | Operand::Move(p) => vsc_mir_dataflow::place_ty(tcx, body, p),
@@ -314,12 +319,20 @@ fn codegen_cpu_kernel<'tcx>(cx: &CodegenCx<'tcx>, instance: Instance<'tcx>) -> C
     // Lower every basic block of the kernel body.
     for (bb, bb_data) in body.basic_blocks.iter_enumerated() {
         bx.position_at_end(block_bbs[bb.as_usize()]);
+        if !reach.reachable[bb.as_usize()] {
+            bx.ret(cx.const_i32(-1));
+            continue;
+        }
         for stmt in &bb_data.statements {
             bx.span.set(stmt.span);
             if cx.cpu_check {
                 instrument_statement_accesses(&mut bx, body, &locals, instance, &stmt.kind);
             }
             bx.codegen_statement(body, &locals, instance, &stmt.kind);
+        }
+        if let Some(live) = reach.folded_switch[bb.as_usize()] {
+            bx.br(block_bbs[live.as_usize()]);
+            continue;
         }
         let term = bb_data.terminator();
         bx.span.set(match &term.kind {

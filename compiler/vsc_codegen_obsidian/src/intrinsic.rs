@@ -173,6 +173,11 @@ fn codegen_named_intrinsic<'a, 'tcx>(
             bx.store_operand(OperandValue::Immediate(casted), dest);
             true
         }
+        "gpu_is_cpu_backend" => {
+            let val = bx.cx.const_bool(bx.cx.cpu_kernel_mode);
+            bx.store_operand(OperandValue::Immediate(val), dest);
+            true
+        }
         "gpu_barrier" => {
             if bx.cx.cpu_kernel_mode {
                 return true;
@@ -282,6 +287,10 @@ fn codegen_named_intrinsic<'a, 'tcx>(
             });
             true
         }
+        // CUDA / PTX backend intrinsics (`core/gpu/cuda`).
+        n if n.starts_with("gpu_cuda_") => codegen_gpu_cuda_intrinsic(bx, n, args, dest),
+        // Apple Metal backend intrinsics (`core/gpu/metal`).
+        n if n.starts_with("gpu_metal_matrix8x8_") => codegen_gpu_metal_intrinsic(bx, n, args, dest),
         // `Location.caller()`: the location a `@trackCaller` function was
         // called from, or this call's own.
         "caller_location" => match crate::callee::current_caller_location(bx) {
@@ -1378,4 +1387,243 @@ fn codegen_partial_cmp<'a, 'tcx>(
         dest.val.align,
         dest.layout.size.bytes(),
     );
+}
+
+fn load_obs_vec_arg<'a, 'tcx>(
+    bx: &mut Builder<'a, 'tcx>,
+    arg: &OperandRef<'tcx, ObsVal>,
+    ty: obsidian::ir::Type,
+) -> Option<obsidian::ir::Value> {
+    match arg.val {
+        OperandValue::Ref(pv) => Some(bx.with_func(|func| {
+            let p = crate::builder::materialize_scalar(func, pv.llval.as_scalar());
+            func.load(ty, p, 0)
+        })),
+        OperandValue::Immediate(v) => Some(bx.with_func(|func| {
+            crate::builder::materialize_scalar(func, v.as_scalar())
+        })),
+        _ => None,
+    }
+}
+
+fn load_obs_scalar_arg<'a, 'tcx>(
+    bx: &mut Builder<'a, 'tcx>,
+    arg: &OperandRef<'tcx, ObsVal>,
+) -> Option<obsidian::ir::Value> {
+    let OperandValue::Immediate(v) = arg.val else {
+        return None;
+    };
+    Some(bx.with_func(|func| crate::builder::materialize_scalar(func, v.as_scalar())))
+}
+
+fn store_obs_vec_dest<'a, 'tcx>(
+    bx: &mut Builder<'a, 'tcx>,
+    dest: PlaceRef<'tcx, ObsVal>,
+    val: obsidian::ir::Value,
+    ty: obsidian::ir::Type,
+) {
+    bx.with_func(|func| {
+        let p = crate::builder::materialize_scalar(func, dest.val.llval.as_scalar());
+        func.store(ty, p, val, 0);
+    });
+}
+
+fn codegen_gpu_cuda_intrinsic<'a, 'tcx>(
+    bx: &mut Builder<'a, 'tcx>,
+    name: &str,
+    args: &[OperandRef<'tcx, ObsVal>],
+    dest: PlaceRef<'tcx, ObsVal>,
+) -> bool {
+    use obsidian::ir::Type as T;
+    use obsidian::ir::intrinsics::nvptx::NvptxIntrinsic as N;
+    if bx.cx.target.arch != obsidian::ir::Arch::NvPtx64 {
+        return false;
+    }
+    match name {
+        "gpu_cuda_mma_m16n8k8_f32_f16" => {
+            let [a, b, c] = args else { return false };
+            let (Some(av), Some(bv), Some(cv)) = (
+                load_obs_vec_arg(bx, a, T::V64),
+                load_obs_scalar_arg(bx, b),
+                load_obs_vec_arg(bx, c, T::V128),
+            ) else {
+                return false;
+            };
+            let res = bx.with_func(|f| f.target_intrinsic(N::MmaM16n8k8F32F16.id(), &[av, bv, cv]));
+            store_obs_vec_dest(bx, dest, res, T::V128);
+            true
+        }
+        "gpu_cuda_mma_m16n8k8_f16_f16" => {
+            let [a, b, c] = args else { return false };
+            let (Some(av), Some(bv), Some(cv)) = (
+                load_obs_vec_arg(bx, a, T::V64),
+                load_obs_scalar_arg(bx, b),
+                load_obs_vec_arg(bx, c, T::V64),
+            ) else {
+                return false;
+            };
+            let res = bx.with_func(|f| f.target_intrinsic(N::MmaM16n8k8F16F16.id(), &[av, bv, cv]));
+            store_obs_vec_dest(bx, dest, res, T::V64);
+            true
+        }
+        "gpu_cuda_mma_m16n8k16_f32_f16" => {
+            let [a, b, c] = args else { return false };
+            let (Some(av), Some(bv), Some(cv)) = (
+                load_obs_vec_arg(bx, a, T::V128),
+                load_obs_vec_arg(bx, b, T::V64),
+                load_obs_vec_arg(bx, c, T::V128),
+            ) else {
+                return false;
+            };
+            let res = bx.with_func(|f| f.target_intrinsic(N::MmaM16n8k16F32F16.id(), &[av, bv, cv]));
+            store_obs_vec_dest(bx, dest, res, T::V128);
+            true
+        }
+        "gpu_cuda_ldmatrix_x1" | "gpu_cuda_ldmatrix_x1_trans" => {
+            let [p] = args else { return false };
+            let Some(pv) = load_obs_scalar_arg(bx, p) else { return false };
+            let id = if name == "gpu_cuda_ldmatrix_x1_trans" {
+                N::LdMatrixX1Trans.id()
+            } else {
+                N::LdMatrixX1.id()
+            };
+            let res = bx.with_func(|f| f.target_intrinsic(id, &[pv]));
+            bx.store_operand(OperandValue::Immediate(ObsVal::ssa(res, T::I32)), dest);
+            true
+        }
+        "gpu_cuda_ldmatrix_x2" | "gpu_cuda_ldmatrix_x2_trans" => {
+            let [p] = args else { return false };
+            let Some(pv) = load_obs_scalar_arg(bx, p) else { return false };
+            let id = if name == "gpu_cuda_ldmatrix_x2_trans" {
+                N::LdMatrixX2Trans.id()
+            } else {
+                N::LdMatrixX2.id()
+            };
+            let res = bx.with_func(|f| f.target_intrinsic(id, &[pv]));
+            store_obs_vec_dest(bx, dest, res, T::V64);
+            true
+        }
+        "gpu_cuda_ldmatrix_x4" | "gpu_cuda_ldmatrix_x4_trans" => {
+            let [p] = args else { return false };
+            let Some(pv) = load_obs_scalar_arg(bx, p) else { return false };
+            let id = if name == "gpu_cuda_ldmatrix_x4_trans" {
+                N::LdMatrixX4Trans.id()
+            } else {
+                N::LdMatrixX4.id()
+            };
+            let res = bx.with_func(|f| f.target_intrinsic(id, &[pv]));
+            store_obs_vec_dest(bx, dest, res, T::V128);
+            true
+        }
+        "gpu_cuda_cp_async_ca_16" | "gpu_cuda_cp_async_cg_16" => {
+            let [dst, src] = args else { return false };
+            let (Some(dv), Some(sv)) = (load_obs_scalar_arg(bx, dst), load_obs_scalar_arg(bx, src)) else {
+                return false;
+            };
+            let id = if name == "gpu_cuda_cp_async_cg_16" {
+                N::CpAsyncCg16.id()
+            } else {
+                N::CpAsyncCa16.id()
+            };
+            bx.with_func(|f| {
+                f.target_intrinsic(id, &[dv, sv]);
+            });
+            true
+        }
+        "gpu_cuda_cp_async_commit"
+        | "gpu_cuda_cp_async_wait_all"
+        | "gpu_cuda_cp_async_wait_0"
+        | "gpu_cuda_cp_async_wait_1" => {
+            let id = match name {
+                "gpu_cuda_cp_async_commit" => N::CpAsyncCommit.id(),
+                "gpu_cuda_cp_async_wait_all" => N::CpAsyncWaitAll.id(),
+                "gpu_cuda_cp_async_wait_0" => N::CpAsyncWait0.id(),
+                _ => N::CpAsyncWait1.id(),
+            };
+            bx.with_func(|f| {
+                f.target_intrinsic(id, &[]);
+            });
+            true
+        }
+        _ => false,
+    }
+}
+
+fn codegen_gpu_metal_intrinsic<'a, 'tcx>(
+    bx: &mut Builder<'a, 'tcx>,
+    name: &str,
+    args: &[OperandRef<'tcx, ObsVal>],
+    dest: PlaceRef<'tcx, ObsVal>,
+) -> bool {
+    use obsidian::ir::Type as T;
+    use obsidian::ir::intrinsics::air::AirIntrinsic as A;
+    if bx.cx.target.arch != obsidian::ir::Arch::Air64 {
+        return false;
+    }
+    match name {
+        "gpu_metal_matrix8x8_zero_f32" | "gpu_metal_matrix8x8_zero_f16" => {
+            let id = if name.ends_with("f16") {
+                A::SimdgroupMatrix8x8ZeroF16.id()
+            } else {
+                A::SimdgroupMatrix8x8ZeroF32.id()
+            };
+            let res = bx.with_func(|f| f.target_intrinsic(id, &[]));
+            bx.store_operand(OperandValue::Immediate(ObsVal::ssa(res, T::Handle)), dest);
+            true
+        }
+        "gpu_metal_matrix8x8_load_f32" | "gpu_metal_matrix8x8_load_f16" => {
+            let [ptr, stride] = args else { return false };
+            let (Some(pv), Some(sv)) = (load_obs_scalar_arg(bx, ptr), load_obs_scalar_arg(bx, stride)) else {
+                return false;
+            };
+            let id = if name.ends_with("f16") {
+                A::SimdgroupMatrix8x8LoadF16.id()
+            } else {
+                A::SimdgroupMatrix8x8LoadF32.id()
+            };
+            let res = bx.with_func(|f| f.target_intrinsic(id, &[pv, sv]));
+            bx.store_operand(OperandValue::Immediate(ObsVal::ssa(res, T::Handle)), dest);
+            true
+        }
+        "gpu_metal_matrix8x8_mma_f32"
+        | "gpu_metal_matrix8x8_mma_f16"
+        | "gpu_metal_matrix8x8_mma_f16_f32" => {
+            let [a, b, c] = args else { return false };
+            let (Some(av), Some(bv), Some(cv)) = (
+                load_obs_scalar_arg(bx, a),
+                load_obs_scalar_arg(bx, b),
+                load_obs_scalar_arg(bx, c),
+            ) else {
+                return false;
+            };
+            let id = match name {
+                "gpu_metal_matrix8x8_mma_f16" => A::SimdgroupMatrix8x8MmaF16.id(),
+                "gpu_metal_matrix8x8_mma_f16_f32" => A::SimdgroupMatrix8x8MmaF16F32.id(),
+                _ => A::SimdgroupMatrix8x8MmaF32.id(),
+            };
+            let res = bx.with_func(|f| f.target_intrinsic(id, &[av, bv, cv]));
+            bx.store_operand(OperandValue::Immediate(ObsVal::ssa(res, T::Handle)), dest);
+            true
+        }
+        "gpu_metal_matrix8x8_store_f32" | "gpu_metal_matrix8x8_store_f16" => {
+            let [mat, ptr, stride] = args else { return false };
+            let (Some(mv), Some(pv), Some(sv)) = (
+                load_obs_scalar_arg(bx, mat),
+                load_obs_scalar_arg(bx, ptr),
+                load_obs_scalar_arg(bx, stride),
+            ) else {
+                return false;
+            };
+            let id = if name.ends_with("f16") {
+                A::SimdgroupMatrix8x8StoreF16.id()
+            } else {
+                A::SimdgroupMatrix8x8StoreF32.id()
+            };
+            bx.with_func(|f| {
+                f.target_intrinsic(id, &[mv, pv, sv]);
+            });
+            true
+        }
+        _ => false,
+    }
 }

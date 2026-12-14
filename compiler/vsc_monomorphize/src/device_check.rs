@@ -92,6 +92,136 @@ pub fn is_host_target(tcx: TyCtxt<'_>) -> bool {
     caps(tcx.target.arch).is_none()
 }
 
+/// Result of folding compile-time `gpuIsCpuBackend()` branches in a MIR body
+/// for a specific backend (`is_cpu = false` on hardware GPUs, `true` on the
+/// CPU fallback).
+pub struct GpuBackendReach {
+    /// Whether each basic block is reachable on this backend.
+    pub reachable: Vec<bool>,
+    /// For any `SwitchInt` block whose discriminant evaluates to a compile-time
+    /// `gpuIsCpuBackend()` boolean, the single live target basic block.
+    pub folded_switch: Vec<Option<BasicBlock>>,
+}
+
+/// Computes which MIR basic blocks of `body` are reachable on a GPU hardware
+/// target (`is_cpu = false`) or the CPU fallback (`is_cpu = true`), folding
+/// `if gpuIsCpuBackend()` / `if !gpuIsCpuBackend()` branches emitted by
+/// `@cfg(gpu = ...)` in single-source builds.
+pub fn gpu_backend_reach<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, is_cpu: bool) -> GpuBackendReach {
+    let n = body.basic_blocks.len();
+    let mut reachable = vec![false; n];
+    let mut folded_switch = vec![None; n];
+    if n == 0 {
+        return GpuBackendReach { reachable, folded_switch };
+    }
+    let gpu_is_cpu_def = tcx.lang_items().get(vsc_hir::LangItem::GpuIsCpuBackend);
+    // Quick check: if the body never calls `gpuIsCpuBackend`, every block is reachable.
+    let uses_flag = gpu_is_cpu_def.is_some_and(|flag_def| {
+        body.basic_blocks.iter().any(|bb| {
+            if let TerminatorKind::Call { func, .. } = &bb.terminator().kind {
+                let ty = match func {
+                    Operand::Copy(p) | Operand::Move(p) => place_ty(tcx, body, p),
+                    Operand::Constant(c) => c.ty,
+                };
+                matches!(*ty.kind(), TyKind::FnDef(d, _) if d == flag_def)
+            } else {
+                false
+            }
+        })
+    });
+    if !uses_flag {
+        reachable.fill(true);
+        return GpuBackendReach { reachable, folded_switch };
+    }
+
+    let flag_def = gpu_is_cpu_def.unwrap();
+    // Forward dataflow per block for locals holding a known `gpuIsCpuBackend` bool.
+    // These temps are SSA-like (written once before the SwitchInt).
+    let mut known: Vec<Option<bool>> = vec![None; body.local_decls.len()];
+    let mut queue = VecDeque::new();
+    reachable[0] = true;
+    queue.push_back(BasicBlock::from_usize(0));
+
+    while let Some(bb) = queue.pop_front() {
+        let data = &body.basic_blocks[bb];
+        for stmt in &data.statements {
+            if let StatementKind::Assign(pair) = &stmt.kind {
+                let (dst, rv) = &**pair;
+                if dst.projection.is_empty() {
+                    let val = match rv {
+                        Rvalue::Use(Operand::Copy(p) | Operand::Move(p)) if p.projection.is_empty() => {
+                            known[p.local.as_usize()]
+                        }
+                        Rvalue::UnaryOp(UnOp::Not, Operand::Copy(p) | Operand::Move(p)) if p.projection.is_empty() => {
+                            known[p.local.as_usize()].map(|b| !b)
+                        }
+                        _ => None,
+                    };
+                    known[dst.local.as_usize()] = val;
+                }
+            }
+        }
+        let term = data.terminator();
+        match &term.kind {
+            TerminatorKind::Call { func, destination, target, .. } => {
+                let ty = match func {
+                    Operand::Copy(p) | Operand::Move(p) => place_ty(tcx, body, p),
+                    Operand::Constant(c) => c.ty,
+                };
+                if matches!(*ty.kind(), TyKind::FnDef(d, _) if d == flag_def) && destination.projection.is_empty() {
+                    known[destination.local.as_usize()] = Some(is_cpu);
+                }
+                if let Some(t) = *target {
+                    let ti = t.as_usize();
+                    if !reachable[ti] {
+                        reachable[ti] = true;
+                        queue.push_back(t);
+                    }
+                }
+            }
+            TerminatorKind::SwitchInt { discr, targets } => {
+                let known_val = match discr {
+                    Operand::Copy(p) | Operand::Move(p) if p.projection.is_empty() => known[p.local.as_usize()],
+                    _ => None,
+                };
+                if let Some(b) = known_val {
+                    let want = u128::from(b);
+                    let live = targets
+                        .values
+                        .iter()
+                        .find(|&&(v, _)| v == want)
+                        .map(|&(_, t)| t)
+                        .unwrap_or(targets.otherwise);
+                    folded_switch[bb.as_usize()] = Some(live);
+                    let ti = live.as_usize();
+                    if !reachable[ti] {
+                        reachable[ti] = true;
+                        queue.push_back(live);
+                    }
+                } else {
+                    for t in targets.all_targets() {
+                        let ti = t.as_usize();
+                        if !reachable[ti] {
+                            reachable[ti] = true;
+                            queue.push_back(t);
+                        }
+                    }
+                }
+            }
+            _ => {
+                for t in term.kind.successors() {
+                    let ti = t.as_usize();
+                    if !reachable[ti] {
+                        reachable[ti] = true;
+                        queue.push_back(t);
+                    }
+                }
+            }
+        }
+    }
+    GpuBackendReach { reachable, folded_switch }
+}
+
 /// Checks every `kernel func` in the crate, when building for a GPU.
 pub fn check_kernels(tcx: TyCtxt<'_>) {
     let Some(_) = caps(tcx.target.arch) else { return };
@@ -210,15 +340,41 @@ impl<'tcx> Walk<'tcx> {
             }
         }
 
+        let reach = gpu_backend_reach(tcx, body, false);
+        let mut used_locals = vec![false; body.local_decls.len()];
+        for i in 0..=body.arg_count {
+            if i < used_locals.len() {
+                used_locals[i] = true;
+            }
+        }
+        for (bb, data) in body.basic_blocks.iter_enumerated() {
+            if !reach.reachable[bb.as_usize()] {
+                continue;
+            }
+            for stmt in &data.statements {
+                if let StatementKind::Assign(pair) = &stmt.kind {
+                    used_locals[pair.0.local.as_usize()] = true;
+                    mark_rvalue_locals(&pair.1, &mut used_locals);
+                }
+            }
+            mark_term_locals(&data.terminator().kind, &mut used_locals);
+        }
+
         if !self.caps.float64
-            && let Some(decl) = body.local_decls.iter().find(|d| contains_f64(tcx, inst.instantiate_ty(tcx, d.ty), 0))
+            && let Some((_, decl)) = body
+                .local_decls
+                .iter_enumerated()
+                .find(|(l, d)| used_locals[l.as_usize()] && contains_f64(tcx, inst.instantiate_ty(tcx, d.ty), 0))
         {
             let msg = format!("uses `float64`, which {} doesn't have", self.caps.name);
             self.report(inst, "float64", decl.span, &msg, Some("use `float32`, or build this kernel for a GPU with `float64` (nvptx64)"));
         }
 
         let mut callees = Vec::new();
-        for data in &body.basic_blocks {
+        for (bb, data) in body.basic_blocks.iter_enumerated() {
+            if !reach.reachable[bb.as_usize()] {
+                continue;
+            }
             for stmt in &data.statements {
                 if let StatementKind::Assign(pair) = &stmt.kind {
                     self.visit_rvalue(inst, &pair.1, stmt.span, &mut callees);
@@ -434,5 +590,56 @@ fn is_plain_ty<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, depth: u32) -> bool {
                 .all(|f| is_plain_ty(tcx, f.ty(tcx, args), depth + 1))
         }
         _ => false,
+    }
+}
+
+fn mark_op_local(op: &Operand<'_>, used: &mut [bool]) {
+    if let Operand::Copy(p) | Operand::Move(p) = op {
+        used[p.local.as_usize()] = true;
+    }
+}
+
+fn mark_rvalue_locals(rv: &Rvalue<'_>, used: &mut [bool]) {
+    match rv {
+        Rvalue::Use(op) | Rvalue::Repeat(op, _) | Rvalue::Cast(_, op, _) | Rvalue::UnaryOp(_, op) | Rvalue::ClassNew(op) => {
+            mark_op_local(op, used);
+        }
+        Rvalue::Ref(_, p) | Rvalue::RawPtr(_, p) | Rvalue::Len(p) | Rvalue::Discriminant(p) => {
+            used[p.local.as_usize()] = true;
+        }
+        Rvalue::BinaryOp(_, pair) | Rvalue::CheckedBinaryOp(_, pair) => {
+            mark_op_local(&pair.0, used);
+            mark_op_local(&pair.1, used);
+        }
+        Rvalue::Aggregate(_, ops) => {
+            for op in ops {
+                mark_op_local(op, used);
+            }
+        }
+    }
+}
+
+fn mark_term_locals(kind: &TerminatorKind<'_>, used: &mut [bool]) {
+    match kind {
+        TerminatorKind::SwitchInt { discr, .. } => mark_op_local(discr, used),
+        TerminatorKind::Call { func, args, destination, .. } => {
+            mark_op_local(func, used);
+            for a in args {
+                mark_op_local(a, used);
+            }
+            used[destination.local.as_usize()] = true;
+        }
+        TerminatorKind::Assert { cond, .. } => mark_op_local(cond, used),
+        TerminatorKind::Drop { place, .. } => used[place.local.as_usize()] = true,
+        TerminatorKind::Yield { value, resume_arg, .. } => {
+            mark_op_local(value, used);
+            used[resume_arg.local.as_usize()] = true;
+        }
+        TerminatorKind::InlineAsm { operands, .. } => {
+            for op in operands {
+                mark_op_local(op, used);
+            }
+        }
+        _ => {}
     }
 }

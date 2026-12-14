@@ -105,10 +105,11 @@ impl CodegenBackend for ObsidianCodegenBackend {
             .downcast::<OngoingCodegen>()
             .expect("expected OngoingCodegen from ObsidianCodegenBackend::codegen_crate");
 
+        let multiple_modules = ongoing.modules.len() > 1;
         let mut compiled_modules = Vec::with_capacity(ongoing.modules.len());
         sess.time("Obsidian: optimize, select instructions, write objects", || {
             for module in ongoing.modules {
-                let compiled = back::write::codegen_and_write_module(sess, outputs, module, in_memory);
+                let compiled = back::write::codegen_and_write_module(sess, outputs, module, in_memory, multiple_modules);
                 compiled_modules.push(compiled);
             }
         });

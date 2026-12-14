@@ -117,8 +117,20 @@ pub fn codegen_fn<'tcx>(
         bx.ret_void();
     }
 
+    let gpu_reach = if cx.target.arch.is_gpu() || cx.cpu_kernel_mode {
+        Some(vsc_monomorphize::device_check::gpu_backend_reach(cx.tcx, body, cx.cpu_kernel_mode))
+    } else {
+        None
+    };
+
     for (bb, bb_data) in body.basic_blocks.iter_enumerated() {
         bx.position_at_end(block_bbs[bb.as_usize()]);
+        if let Some(ref r) = gpu_reach
+            && !r.reachable[bb.as_usize()]
+        {
+            bx.unreachable();
+            continue;
+        }
         for stmt in &bb_data.statements {
             bx.codegen_statement(body, &locals, instance, &stmt.kind);
         }
@@ -128,6 +140,12 @@ pub fn codegen_fn<'tcx>(
             vsc_middle::mir::TerminatorKind::Call { fn_span, .. } => *fn_span,
             _ => bb_data.terminator().span,
         });
+        if let Some(ref r) = gpu_reach
+            && let Some(live) = r.folded_switch[bb.as_usize()]
+        {
+            bx.br(block_bbs[live.as_usize()]);
+            continue;
+        }
         bx.codegen_terminator(
             body,
             &locals,

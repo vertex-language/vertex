@@ -24,6 +24,7 @@ pub fn codegen_and_write_module(
     outputs: &OutputFilenames,
     mut module: ModuleCodegen<OwnedObsModule>,
     in_memory: Option<&std::sync::Mutex<Vec<obsidian::obj::Artifact>>>,
+    multiple_modules: bool,
 ) -> CompiledModule {
     let needs_link = sess.opts.effective_crate_types().iter().any(|ct| {
         matches!(
@@ -59,7 +60,7 @@ pub fn codegen_and_write_module(
             // Only a module that is the whole program can hide everything but
             // `main` (and on Windows the image's entry point, which calls
             // `main`): with several codegen units, the others call into this one.
-            let whole_program = is_exe_only && sess.codegen_units() == 1;
+            let whole_program = is_exe_only && !multiple_modules && sess.codegen_units() == 1;
             let mut roots = Vec::new();
             if whole_program {
                 roots.push("main".to_string());

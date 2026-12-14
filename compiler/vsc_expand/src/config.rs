@@ -4,14 +4,14 @@
 //! `any(…)`, `not(…)`, `true`, `false`. Configuration names keep Rust's
 //! spelling (`target_os`); only the attribute names use Go casing.
 
-use vsc_ast::mut_visit::MutVisitor;
-use vsc_ast::token::{Delimiter, IdentIsRaw, Lit, LitKind, TokenKind};
+use vsc_ast::mut_visit::{MutVisitor, walk_block};
+use vsc_ast::token::{AttrStyle, Delimiter, IdentIsRaw, Lit, LitKind, TokenKind};
 use vsc_ast::tokenstream::TokenTree;
-use vsc_ast::{AttrArgs, AttrKind, AttrVec, Attribute};
+use vsc_ast::{AttrArgs, AttrKind, AttrVec, Attribute, Block, NormalAttr, Path, Safety, StmtKind};
 use vsc_errors::ErrorGuaranteed;
 use vsc_session::ParseSess;
 use vsc_session::config::Cfg;
-use vsc_span::{Span, Symbol, kw, sym};
+use vsc_span::{Ident, Span, Symbol, kw, sym};
 
 /// A parsed configuration predicate.
 #[derive(Clone, Debug, PartialEq)]
@@ -116,6 +116,49 @@ fn cfg_attr_pred(psess: &ParseSess, attr: &Attribute) -> Option<CfgPred> {
     }
 }
 
+fn pred_mentions_gpu(pred: &CfgPred) -> bool {
+    match pred {
+        CfgPred::Option(name, _, _) => matches!(name.as_str(), "gpu" | "gpuArch"),
+        CfgPred::All(ps) | CfgPred::Any(ps) => ps.iter().any(pred_mentions_gpu),
+        CfgPred::Not(p) => pred_mentions_gpu(p),
+        CfgPred::Bool(_) => false,
+    }
+}
+
+fn host_gpu_cfgs(cfg: &Cfg) -> (Option<Cfg>, Cfg) {
+    let mut cpu_cfg = cfg.clone();
+    cpu_cfg.insert("gpu", Some("cpu"));
+    let os_sym = Symbol::intern("target_os");
+    let hw_cfg = if cfg.contains(os_sym, Some(Symbol::intern("macos")))
+        || cfg.contains(os_sym, Some(Symbol::intern("ios")))
+    {
+        let mut c = cfg.clone();
+        c.insert("gpu", Some("metal"));
+        c.insert("gpuArch", Some("apple7"));
+        Some(c)
+    } else if cfg.contains(os_sym, Some(Symbol::intern("linux"))) {
+        let mut c = cfg.clone();
+        c.insert("gpu", Some("cuda"));
+        c.insert("gpuArch", Some("sm_75"));
+        Some(c)
+    } else {
+        None
+    };
+    (hw_cfg, cpu_cfg)
+}
+
+fn make_marker_attr(name: &str, span: Span) -> Attribute {
+    Attribute {
+        kind: AttrKind::Normal(Box::new(NormalAttr {
+            unsafety: Safety::Default,
+            path: Path::from_ident(Ident::new(Symbol::intern(name), span)),
+            args: AttrArgs::Empty,
+        })),
+        style: AttrStyle::Outer,
+        span,
+    }
+}
+
 /// Removes what `@cfg` turns off and expands `@cfgAttr`.
 pub struct StripUnconfigured<'a> {
     pub psess: &'a ParseSess,
@@ -123,6 +166,45 @@ pub struct StripUnconfigured<'a> {
 }
 
 impl StripUnconfigured<'_> {
+    fn is_host_build(&self) -> bool {
+        !self.cfg.contains(Symbol::intern("target_family"), Some(Symbol::intern("gpu")))
+    }
+
+    /// Evaluates `@cfg` attributes on a node in a host build for both the host's
+    /// hardware GPU target and the CPU fallback target. Returns `(any_gpu_pred, keep_hw, keep_cpu)`.
+    fn eval_host_gpu_attrs(&self, attrs: &AttrVec) -> (bool, bool, bool) {
+        let mut any_gpu = false;
+        let mut preds = Vec::new();
+        for attr in attrs.iter() {
+            if attr.name() == Some(sym::cfg)
+                && let Some(pred) = cfg_attr_pred(self.psess, attr)
+            {
+                if pred_mentions_gpu(&pred) {
+                    any_gpu = true;
+                }
+                preds.push(pred);
+            }
+        }
+        if !any_gpu {
+            let ok = preds.iter().all(|p| p.eval(self.cfg));
+            return (false, ok, ok);
+        }
+        let (hw_cfg, cpu_cfg) = host_gpu_cfgs(self.cfg);
+        let mut keep_hw = hw_cfg.is_some();
+        let mut keep_cpu = true;
+        for pred in &preds {
+            if pred_mentions_gpu(pred) {
+                keep_hw &= hw_cfg.as_ref().is_some_and(|c| pred.eval(c));
+                keep_cpu &= pred.eval(&cpu_cfg);
+            } else {
+                let ok = pred.eval(self.cfg);
+                keep_hw &= ok;
+                keep_cpu &= ok;
+            }
+        }
+        (true, keep_hw, keep_cpu)
+    }
+
     /// Expands `@cfgAttr(pred, a, b)` into `@a @b` where `pred` holds.
     fn expand_cfg_attrs(&self, attrs: &mut AttrVec) {
         let mut out = AttrVec::with_capacity(attrs.len());
@@ -159,6 +241,16 @@ impl StripUnconfigured<'_> {
 impl MutVisitor for StripUnconfigured<'_> {
     fn keep(&mut self, attrs: &mut AttrVec) -> bool {
         self.expand_cfg_attrs(attrs);
+        if self.is_host_build() {
+            let (any_gpu, keep_hw, keep_cpu) = self.eval_host_gpu_attrs(attrs);
+            if any_gpu {
+                if !keep_hw && !keep_cpu {
+                    return false;
+                }
+                attrs.retain(|a| a.name() != Some(sym::cfg));
+                return true;
+            }
+        }
         for attr in attrs.iter() {
             if attr.name() == Some(sym::cfg) {
                 match cfg_attr_pred(self.psess, attr) {
@@ -170,5 +262,33 @@ impl MutVisitor for StripUnconfigured<'_> {
         // `@cfg` has done its job.
         attrs.retain(|a| a.name() != Some(sym::cfg));
         true
+    }
+
+    fn visit_block(&mut self, b: &mut Block) {
+        if self.is_host_build() {
+            b.stmts.retain_mut(|stmt| {
+                let span = stmt.span;
+                let (is_expr, attrs) = match &mut stmt.kind {
+                    StmtKind::Let(l) => (false, &mut l.attrs),
+                    StmtKind::Item(i) => (false, &mut i.attrs),
+                    StmtKind::Expr(e) => (true, &mut e.attrs),
+                };
+                self.expand_cfg_attrs(attrs);
+                let (any_gpu, keep_hw, keep_cpu) = self.eval_host_gpu_attrs(attrs);
+                if !any_gpu {
+                    return true;
+                }
+                attrs.retain(|a| a.name() != Some(sym::cfg));
+                if !keep_hw && !keep_cpu {
+                    return false;
+                }
+                if is_expr && keep_hw != keep_cpu {
+                    let marker = if keep_hw { "__vscGpuCfgHw" } else { "__vscGpuCfgCpu" };
+                    attrs.push(make_marker_attr(marker, span));
+                }
+                true
+            });
+        }
+        walk_block(self, b);
     }
 }

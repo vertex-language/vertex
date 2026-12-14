@@ -16,6 +16,9 @@ thread_local! {
     /// Collecting a device module: panics trap there, so the collection
     /// stops at `core`'s panic entry points (`TyCtxt::is_panic_entry`).
     static DEVICE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// When collecting a device module, whether it is the CPU fallback (`Some(true)`)
+    /// or a hardware GPU module (`Some(false)`). `None` during host collection.
+    static DEVICE_CPU_FALLBACK: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// Whether `def` is a GPU entry point: a `kernel func`, or a vertex or
@@ -29,13 +32,25 @@ pub fn is_gpu_entry(tcx: TyCtxt<'_>, def_id: vsc_span::def_id::DefId) -> bool {
 
 /// Everything a device module needs: `kernels` and what they reach.
 pub fn collect_device_mono_items<'tcx>(tcx: TyCtxt<'tcx>, kernels: &[Instance<'tcx>]) -> FxHashSet<MonoItem<'tcx>> {
+    collect_device_mono_items_for_backend(tcx, kernels, false)
+}
+
+/// Everything a device module (`is_cpu = false`) or CPU fallback module
+/// (`is_cpu = true`) needs: `kernels` and what they reach on that backend.
+pub fn collect_device_mono_items_for_backend<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    kernels: &[Instance<'tcx>],
+    is_cpu: bool,
+) -> FxHashSet<MonoItem<'tcx>> {
     DEVICE.with(|d| d.set(true));
+    DEVICE_CPU_FALLBACK.with(|c| c.set(Some(is_cpu)));
     let mut visited = FxHashSet::default();
     let mut worklist = VecDeque::new();
     for &k in kernels {
         enqueue(tcx, MonoItem::Fn(k), &mut visited, &mut worklist);
     }
     drain(tcx, &mut visited, &mut worklist);
+    DEVICE_CPU_FALLBACK.with(|c| c.set(None));
     DEVICE.with(|d| d.set(false));
     visited
 }
@@ -370,7 +385,15 @@ fn collect_body<'tcx>(
     visited: &mut FxHashSet<MonoItem<'tcx>>,
     worklist: &mut VecDeque<MonoItem<'tcx>>,
 ) {
-    for data in &body.basic_blocks {
+    let reach = DEVICE_CPU_FALLBACK
+        .with(|c| c.get())
+        .map(|is_cpu| crate::device_check::gpu_backend_reach(tcx, body, is_cpu));
+    for (bb, data) in body.basic_blocks.iter_enumerated() {
+        if let Some(ref r) = reach
+            && !r.reachable[bb.as_usize()]
+        {
+            continue;
+        }
         for stmt in &data.statements {
             if let StatementKind::Assign(box_pair) = &stmt.kind {
                 let (_, rv) = &**box_pair;

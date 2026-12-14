@@ -185,14 +185,14 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, kernels: &[vsc_middle::ty::Instance<'tcx>], ta
     // As for a GPU target: at least the basic passes, so parameter slots
     // become SSA values and pointer address spaces stay clean.
     let level = match tcx.options.cg.opt_level {
-        vsc_session::config::OptLevel::No | vsc_session::config::OptLevel::Less => obsidian::opt::OptLevel::Basic,
+        vsc_session::config::OptLevel::No => obsidian::opt::OptLevel::Basic,
         _ => obsidian::opt::OptLevel::Default,
     };
     obsidian::opt::optimize_module(&mut module, level);
-    // On Metal (AIR), there is no thread-exit instruction inside a helper
-    // function; inlining helpers into their kernels turns `trap thread_exit`
-    // into a kernel `ret`, ending the thread right away even at `-O0`.
-    if target.arch == ir::Arch::Air64 {
+    // Inline small GPU helpers (e.g. `gpu.index`, `simd` lane indexing, pointer
+    // helpers, and `air64` panic-exit paths) into kernels so GPU inner loops
+    // keep accumulators in registers without device calls or `.local` spills.
+    if matches!(target.arch, ir::Arch::Air64 | ir::Arch::NvPtx64) {
         for _ in 0..4 {
             if obsidian::opt::inline::inline_small_functions(&mut module, 256) == 0 {
                 break;

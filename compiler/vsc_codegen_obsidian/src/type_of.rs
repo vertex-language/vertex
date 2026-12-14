@@ -105,7 +105,9 @@ impl<'tcx> CodegenCx<'tcx> {
         if let Some(&cached) = self.scalar_type_lowering.borrow().get(&layout.ty) {
             return cached;
         }
-        let ty_val = if layout_is_bool(layout) {
+        let ty_val = if layout_is_air_handle(self, layout) {
+            ObsType::Prim(obsidian::ir::Type::Handle)
+        } else if layout_is_bool(layout) {
             self.type_i1()
         } else {
             match layout.backend_repr {
@@ -123,7 +125,21 @@ impl<'tcx> CodegenCx<'tcx> {
     }
 }
 
+fn layout_is_air_handle<'tcx>(cx: &CodegenCx<'tcx>, layout: TyAndLayout<'tcx>) -> bool {
+    if cx.target.arch != obsidian::ir::Arch::Air64 {
+        return false;
+    }
+    if let TyKind::Adt(adt, _) = *layout.ty.kind() {
+        return cx.tcx.is_lang_item(adt.did(), vsc_hir::LangItem::GpuMetalMatrix8x8F32)
+            || cx.tcx.is_lang_item(adt.did(), vsc_hir::LangItem::GpuMetalMatrix8x8F16);
+    }
+    false
+}
+
 fn compute_layout_obs_type<'tcx>(cx: &CodegenCx<'tcx>, layout: TyAndLayout<'tcx>) -> ObsType {
+    if layout_is_air_handle(cx, layout) {
+        return ObsType::Prim(obsidian::ir::Type::Handle);
+    }
     if layout.is_zst() {
         return cx.type_struct(&[], false);
     }

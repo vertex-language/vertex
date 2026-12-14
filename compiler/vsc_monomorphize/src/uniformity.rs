@@ -475,6 +475,22 @@ fn required_cf_uniformity(intr: &str) -> Option<(Uniformity, &'static str)> {
         "gpu_any" => Some((Uniformity::SubgroupUniform, "subgroup.any")),
         "gpu_all" => Some((Uniformity::SubgroupUniform, "subgroup.all")),
         "gpu_is_first" => Some((Uniformity::SubgroupUniform, "subgroup.isFirst()")),
+        "gpu_cuda_mma_m16n8k8_f32_f16"
+        | "gpu_cuda_mma_m16n8k8_f16_f16"
+        | "gpu_cuda_mma_m16n8k16_f32_f16" => Some((Uniformity::SubgroupUniform, "cuda.mma")),
+        "gpu_cuda_ldmatrix_x1"
+        | "gpu_cuda_ldmatrix_x1_trans"
+        | "gpu_cuda_ldmatrix_x2"
+        | "gpu_cuda_ldmatrix_x2_trans"
+        | "gpu_cuda_ldmatrix_x4"
+        | "gpu_cuda_ldmatrix_x4_trans" => Some((Uniformity::SubgroupUniform, "cuda.ldmatrix")),
+        "gpu_metal_matrix8x8_load_f32"
+        | "gpu_metal_matrix8x8_load_f16"
+        | "gpu_metal_matrix8x8_mma_f32"
+        | "gpu_metal_matrix8x8_mma_f16"
+        | "gpu_metal_matrix8x8_mma_f16_f32"
+        | "gpu_metal_matrix8x8_store_f32"
+        | "gpu_metal_matrix8x8_store_f16" => Some((Uniformity::SubgroupUniform, "metal.simdgroupMatrix")),
         _ => None,
     }
 }
@@ -502,7 +518,8 @@ fn eval_intrinsic_uniformity(
         | "gpu_grid_size_y"
         | "gpu_grid_size_z"
         | "gpu_subgroup_size"
-        | "gpu_subgroups" => (Uniformity::GroupUniform, Uniformity::GroupUniform, no_writes),
+        | "gpu_subgroups"
+        | "gpu_is_cpu_backend" => (Uniformity::GroupUniform, Uniformity::GroupUniform, no_writes),
 
         // `group var` allocation: same pointer for the group, shared group memory behind it.
         "gpu_group_alloc" => (Uniformity::GroupUniform, Uniformity::NonUniform, no_writes),

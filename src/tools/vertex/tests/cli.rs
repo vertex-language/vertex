@@ -807,7 +807,7 @@ func runsOnCpuFallback() {
 #[test]
 fn kernels_in_host_programs_are_checked() {
     let root = temp_dir("kernels_in_host");
-    let kernel = "package main\n\nimport \"gpu\"\nimport \"gpu/subgroup\"\n\nkernel func saxpy(a: float32, x: &[float32], y: &mut [float32]) {\n    let i = gpu.index()\n    if i < y.len() {\n        y[i] = a * x[i] + y[i]\n    }\n}\n\n";
+    let kernel = "package main\n\nimport \"gpu\"\nimport \"gpu/subgroup\"\n@cfg(gpu = \"cuda\")\nimport cuda from \"gpu/cuda\"\n@cfg(gpu = \"metal\")\nimport metal from \"gpu/metal\"\n\nkernel func saxpy(a: float32, x: &[float32], y: &mut [float32]) {\n    let i = gpu.index()\n    if i < y.len() {\n        y[i] = a * x[i] + y[i]\n    }\n}\n\n";
     let cases = [
         (
             "called",
@@ -883,6 +883,11 @@ fn kernels_in_host_programs_are_checked() {
             "mut-enum-not-plain",
             "enum Mode { A; B }\nimplement Copy for Mode {}\nkernel func badEnum(xs: &mut [Mode]) {\n    let i = gpu.index()\n    if i < xs.len() { xs[i] = Mode.A }\n}\n\nfunc main() {}\n",
             vec!["kernel `badEnum` has `&mut` parameter element type `Mode`, which is not `gpu.Plain`"],
+        ),
+        (
+            "backend-mma-nonuniform",
+            "kernel func badMma(xs: &mut [float32]) {\n    if gpu.localIndex() == 0 {\n        @cfg(gpu = \"metal\")\n        {\n            let m = metal.zero8x8F32()\n            unsafe { metal.store8x8F32(m, xs.asMutPtr(), 8) }\n        }\n        @cfg(gpu = \"cuda\")\n        {\n            let d = cuda.mmaM16n8k8F32F16(uint32x2.splat(0), 0, float32x4.splat(0.0))\n            xs[0] = d[0]\n        }\n    }\n}\n\nfunc main() {}\n",
+            vec!["cannot be called in non-uniform control flow"],
         ),
     ];
     for (name, main, wanted) in cases {

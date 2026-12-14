@@ -19,11 +19,53 @@ impl LoweringContext<'_> {
             let kind = match &s.kind {
                 ast::StmtKind::Let(l) => hir::StmtKind::Let(Box::new(self.lower_local(l))),
                 ast::StmtKind::Item(item) => hir::StmtKind::Item(self.lower_item(item)),
-                ast::StmtKind::Expr(e) if i == last => {
-                    expr = Some(Box::new(self.lower_expr(e)));
-                    continue;
+                ast::StmtKind::Expr(e) => {
+                    let gpu_cfg_mode = e.attrs.iter().find_map(|a| {
+                        let n = a.name()?;
+                        if n.as_str() == "__vscGpuCfgHw" {
+                            Some(false)
+                        } else if n.as_str() == "__vscGpuCfgCpu" {
+                            Some(true)
+                        } else {
+                            None
+                        }
+                    });
+                    let mut lowered = self.lower_expr(e);
+                    if let Some(wants_cpu) = gpu_cfg_mode {
+                        let call = self.expr_call_lang_item_fn(s.span, LangItem::GpuIsCpuBackend, Vec::new());
+                        let cond = if wants_cpu {
+                            call
+                        } else {
+                            hir::Expr {
+                                hir_id: self.next_id(),
+                                kind: hir::ExprKind::Unary(hir::UnOp::Not, Box::new(call)),
+                                span: s.span,
+                            }
+                        };
+                        let then_block = hir::Block {
+                            hir_id: self.next_id(),
+                            stmts: vec![hir::Stmt {
+                                hir_id: self.next_id(),
+                                kind: hir::StmtKind::Semi(lowered),
+                                span: s.span,
+                            }],
+                            expr: None,
+                            rules: hir::BlockCheckMode::Default,
+                            span: s.span,
+                        };
+                        let then_expr = self.expr_block(then_block);
+                        lowered = hir::Expr {
+                            hir_id: self.next_id(),
+                            kind: hir::ExprKind::If(Box::new(cond), Box::new(then_expr), None),
+                            span: s.span,
+                        };
+                    }
+                    if i == last {
+                        expr = Some(Box::new(lowered));
+                        continue;
+                    }
+                    hir::StmtKind::Semi(lowered)
                 }
-                ast::StmtKind::Expr(e) => hir::StmtKind::Semi(self.lower_expr(e)),
             };
             stmts.push(hir::Stmt { hir_id: self.lower_node_id(s.id), kind, span: s.span });
         }

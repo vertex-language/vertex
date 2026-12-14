@@ -177,9 +177,29 @@ pub fn default_configuration_with_panic(
     cfg.insert("target_family", Some(target.family));
     cfg.insert(target.family, None);
     if target.family == "gpu" {
-        // `@cfg(gpu = "apple")`, `@cfg(gpu = "nvidia")`: the GPU's maker,
-        // for vendor code beside a portable path (proposed_vertex_gpu.md §4.7).
-        cfg.insert("gpu", Some(target.vendor));
+        // `@cfg(gpu = "metal")`, `@cfg(gpu = "cuda")`, ... and `@cfg(gpuArch = "sm_75")`:
+        // backend-specific code beside a portable path (proposed_vertex_gpu.md §4.7).
+        let backend = match target.arch {
+            "air64" => "metal",
+            "nvptx64" => "cuda",
+            _ => target.vendor,
+        };
+        cfg.insert("gpu", Some(backend));
+        let gpu_arch = if target.arch == "nvptx64" {
+            target
+                .triple
+                .split('-')
+                .find_map(|part| part.strip_prefix("sm").filter(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_alphanumeric())))
+                .map(|d| format!("sm_{d}"))
+                .unwrap_or_else(|| "sm_75".to_string())
+        } else if target.arch == "air64" {
+            "apple7".to_string()
+        } else {
+            String::new()
+        };
+        if !gpu_arch.is_empty() {
+            cfg.insert("gpuArch", Some(&gpu_arch));
+        }
     }
     cfg.insert("target_env", Some(target.env));
     cfg.insert("target_vendor", Some(target.vendor));

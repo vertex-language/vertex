@@ -1,0 +1,2 @@
+cfgBackend=ok
+gemm maxDiff=0 c00=255 cLast=-128

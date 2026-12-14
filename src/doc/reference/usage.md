@@ -2356,8 +2356,18 @@ Notes:
     = note: the path: `k` → `scaled` → `half`
   ```
 - A GPU target builds against `core` only, as if the package said `@noStd`:
-  no heap, no I/O. `@cfg(gpu = "apple")` and `@cfg(gpu = "nvidia")` choose
-  vendor code.
+  no heap, no I/O. `@cfg(gpu = "cuda" | "metal" | "hip" | "vulkan" | "cpu")`
+  and `@cfg(gpuArch = ...)` choose backend-specific code, both in standalone
+  GPU builds and inside single-source host+device kernels.
+- Backend drop-down packages in `core` expose hardware matrix and async-copy
+  instructions (every matrix/ldmatrix op requires subgroup-uniform control
+  flow):
+  - `import "gpu/cuda"`: `packF16x2`, `mmaM16n8k8F32F16`, `mmaM16n8k8F16F16`,
+    `mmaM16n8k16F32F16` (`sm_80+`), `ldmatrixX1`/`X2`/`X4` (and `Trans`),
+    `cpAsyncCa16`, `cpAsyncCg16`, `cpAsyncCommit`, `cpAsyncWaitAll`,
+    `cpAsyncWait0`, `cpAsyncWait1` (`sm_80+`).
+  - `import "gpu/metal"`: `Matrix8x8F32`, `Matrix8x8F16`, `zero8x8F32`/`F16`,
+    `load8x8F32`/`F16`, `mma8x8F32`/`F16`/`F16F32`, `store8x8F32`/`F16`.
 - `gpu.Error` says why a launch or GPU operation failed: `NoDevice`,
   `OutOfMemory`, `Unsupported(why)`, `Driver(step)`, `Failed` (a hardware
   or driver fault), or
@@ -2365,10 +2375,12 @@ Notes:
   check, integer division by zero, overflow, `Option.unwrap()` on `None`,
   or `assert(...)` inside a kernel ends only that thread, claims a
   per-launch error record with an atomic exchange, and returns
-  `Err(gpu.Error.Panic { ... })` on both Metal and CUDA without poisoning
-  the GPU for later launches.
-- The CPU fallback (`--gpu-check`) and vendor tensor-core intrinsics are
-  planned next; see the GPU proposal in the `todo` repository.
+  `Err(gpu.Error.Panic { ... })` on Metal, CUDA, and the CPU fallback without
+  poisoning the GPU for later launches.
+- Every host binary also compiles its kernels for the CPU fallback
+  (`VERTEX_GPU=cpu`, or automatically when no hardware GPU is available).
+  `vertex run --gpu-check` and `vertex test --gpu-check` run on the CPU
+  fallback with shadow-memory data-race and uniformity checking.
 
 ---
 

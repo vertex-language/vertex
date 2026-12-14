@@ -188,3 +188,9 @@ public func subgroups() -> uint {
 public func barrier() {
     barrierAll()
 }
+
+/// Compile-time backend selector lowered per codegen target (`false` on
+/// hardware GPU targets like Metal/CUDA, `true` on the CPU fallback).
+@lang("gpuIsCpuBackend")
+@intrinsic("gpu_is_cpu_backend")
+func gpuIsCpuBackend() -> bool { false }
