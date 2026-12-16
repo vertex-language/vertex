@@ -5,6 +5,7 @@
 pub mod builder;
 mod check_match;
 mod check_unsafety;
+mod promote_consts;
 pub mod thir;
 pub mod validate;
 

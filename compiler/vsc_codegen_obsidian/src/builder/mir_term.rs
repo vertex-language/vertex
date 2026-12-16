@@ -346,6 +346,7 @@ fn extract_str_from_mir_operand<'tcx>(
     match op {
         Operand::Constant(c) => match c.value {
             ConstValue::Str(sym) => Some(vsc_middle::thir::unescape_str(sym.as_str())),
+            ConstValue::Promoted(p) => extract_str_from_mir_operand(p.0, &Operand::Copy(vsc_middle::mir::Place::from_local(vsc_middle::mir::RETURN_PLACE)), depth + 1),
             _ => None,
         },
         Operand::Copy(p) | Operand::Move(p) if p.projection.is_empty() => {

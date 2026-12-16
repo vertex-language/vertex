@@ -57,6 +57,7 @@ fn run(src: &str, step_limit: Option<u64>) -> (RunResult, Captured, String) {
     vsc_hir_analysis::provide(&mut providers);
     vsc_hir_typeck::provide(&mut providers);
     vsc_mir_build::provide(&mut providers);
+    vsc_ty_utils::provide(&mut providers);
     let arena = Arena::default();
     let gcx = OnceCell::new();
     let tcx = TyCtxt::create(&arena, &gcx, CtxtInputs { sess: &psess, target: &target, hir: &hir, defs, crate_name: outputs.crate_name, providers });

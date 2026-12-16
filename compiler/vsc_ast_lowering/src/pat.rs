@@ -31,16 +31,22 @@ impl LoweringContext<'_> {
                         hir::PatKind::Path(hir::QPath::Resolved(None, path))
                     }
                     Some(Res::Err) => hir::PatKind::Err,
-                    _ => {
+                    res => {
                         let ast::BindingMode(by_ref, mut mutbl) = *mode;
                         if self.pat_var && by_ref == ast::ByRef::No {
                             mutbl = ast::Mutability::Mut;
                         }
                         let hir_id = self.lower_node_id(p.id);
+                        // Every alternative of an or-pattern binds the first
+                        // one's variable.
+                        let var = match res {
+                            Some(Res::Local(first)) => self.lower_node_id(first),
+                            _ => hir_id,
+                        };
                         let sub = sub.as_ref().map(|s| Box::new(self.lower_pat(s)));
                         return hir::Pat {
                             hir_id,
-                            kind: hir::PatKind::Binding(hir::BindingMode(by_ref, mutbl), hir_id, *ident, sub),
+                            kind: hir::PatKind::Binding(hir::BindingMode(by_ref, mutbl), var, *ident, sub),
                             span: p.span,
                         };
                     }

@@ -562,7 +562,8 @@ pub struct BindingMode(pub ByRef, pub Mutability);
 #[derive(Debug)]
 pub enum PatKind {
     Wild,
-    /// A new binding. The `HirId` is the binding's own.
+    /// A binding. The `HirId` is the variable's: the pattern's own, or in an
+    /// or-pattern (`A(x) | B(x)`), the first alternative's for all of them.
     Binding(BindingMode, HirId, Ident, Option<Box<Pat>>),
     Struct(QPath, Vec<PatField>, bool),
     /// `Path(a, .., b)`: the `Option` is where `..` is.

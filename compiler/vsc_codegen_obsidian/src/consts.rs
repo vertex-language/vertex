@@ -72,6 +72,7 @@ pub fn codegen_const<'tcx>(
                 layout,
             },
         },
+        ConstValue::Promoted(_) => unreachable!("evaluated with its instance's arguments by `codegen_promoted`"),
         ConstValue::Unevaluated(def_id, args) => {
             eval_const_item_to_operand(cx, def_id, args, layout)
         }
@@ -198,6 +199,23 @@ pub fn eval_const_item_to_operand<'tcx>(
         }
     };
     interp_value_to_operand(cx, &interp, &val, layout)
+}
+
+/// Emits the static memory a promoted constant refers to, in the function
+/// instantiated with `args`.
+pub fn codegen_promoted<'tcx>(
+    cx: &CodegenCx<'tcx>,
+    promoted: vsc_middle::mir::Promoted<'tcx>,
+    args: GenericArgsRef<'tcx>,
+    ty: Ty<'tcx>,
+) -> OperandRef<'tcx, ObsVal> {
+    let mut out = NullOutput;
+    let mut interp = Interpreter::new(cx.tcx, &mut out);
+    let val = match interp.eval_promoted(promoted, args) {
+        Ok(v) => v,
+        Err(err) => cx.tcx.dcx().fatal(format!("failed to evaluate a constant in `{}`: {err:?}", cx.tcx.def_path_str(promoted.0.source))),
+    };
+    interp_value_to_operand(cx, &interp, &val, cx.layout_of(ty))
 }
 
 /// Maps a trait's associated const to the impl's const that provides it, for

@@ -2,6 +2,8 @@
 
 package num
 
+import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Hash, Hasher } from "core/hash"
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { Ordering, PartialEq, Eq, PartialOrd, Ord } from "core/cmp"
@@ -237,4 +239,100 @@ implement NonZeroInt {
         NonZeroInt { inner: n }
     }
     public func get(self) -> int { self.inner }
+}
+
+implement Hash for NonZeroUint8 {
+    func hash<H: Hasher>(&self, state: &mut H) { self.inner.hash(state) }
+}
+
+implement Debug for NonZeroUint8 {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { Debug.fmt(&self.inner, f) }
+}
+
+implement Display for NonZeroUint8 {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { Display.fmt(&self.inner, f) }
+}
+
+implement Hash for NonZeroUint16 {
+    func hash<H: Hasher>(&self, state: &mut H) { self.inner.hash(state) }
+}
+
+implement Debug for NonZeroUint16 {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { Debug.fmt(&self.inner, f) }
+}
+
+implement Display for NonZeroUint16 {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { Display.fmt(&self.inner, f) }
+}
+
+implement Hash for NonZeroUint32 {
+    func hash<H: Hasher>(&self, state: &mut H) { self.inner.hash(state) }
+}
+
+implement Debug for NonZeroUint32 {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { Debug.fmt(&self.inner, f) }
+}
+
+implement Display for NonZeroUint32 {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { Display.fmt(&self.inner, f) }
+}
+
+implement Hash for NonZeroUint64 {
+    func hash<H: Hasher>(&self, state: &mut H) { self.inner.hash(state) }
+}
+
+implement Debug for NonZeroUint64 {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { Debug.fmt(&self.inner, f) }
+}
+
+implement Display for NonZeroUint64 {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { Display.fmt(&self.inner, f) }
+}
+
+implement Hash for NonZeroUint {
+    func hash<H: Hasher>(&self, state: &mut H) { self.inner.hash(state) }
+}
+
+implement Debug for NonZeroUint {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { Debug.fmt(&self.inner, f) }
+}
+
+implement Display for NonZeroUint {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { Display.fmt(&self.inner, f) }
+}
+
+implement Hash for NonZeroInt32 {
+    func hash<H: Hasher>(&self, state: &mut H) { self.inner.hash(state) }
+}
+
+implement Debug for NonZeroInt32 {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { Debug.fmt(&self.inner, f) }
+}
+
+implement Display for NonZeroInt32 {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { Display.fmt(&self.inner, f) }
+}
+
+implement Hash for NonZeroInt64 {
+    func hash<H: Hasher>(&self, state: &mut H) { self.inner.hash(state) }
+}
+
+implement Debug for NonZeroInt64 {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { Debug.fmt(&self.inner, f) }
+}
+
+implement Display for NonZeroInt64 {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { Display.fmt(&self.inner, f) }
+}
+
+implement Hash for NonZeroInt {
+    func hash<H: Hasher>(&self, state: &mut H) { self.inner.hash(state) }
+}
+
+implement Debug for NonZeroInt {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { Debug.fmt(&self.inner, f) }
+}
+
+implement Display for NonZeroInt {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { Display.fmt(&self.inner, f) }
 }

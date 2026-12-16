@@ -26,7 +26,38 @@ use vsc_span::def_id::DefId;
 use vsc_span::{Span, Symbol};
 use expr::{is_class_handle, is_copy};
 
+/// The body of a tuple struct's or variant's constructor, which only runs
+/// when it's used as a function value: calls build the value in place.
+/// Each argument moves into its field (rustc's `build_adt_ctor`).
+fn ctor_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
+    let span = tcx.def_span(def);
+    let sig = tcx.fn_sig(def).skip_binder();
+    let parent = tcx.parent(def);
+    let adt_def = if tcx.def_kind(parent) == DefKind::Variant { tcx.parent(parent) } else { parent };
+    let variant_index = tcx.adt_def(adt_def).variants().iter().position(|v| v.def_id == parent).unwrap_or(0);
+    let mut local_decls = IndexVec::new();
+    let local = |mutability, ty, kind| LocalDecl { mutability, ty, span, kind };
+    local_decls.push(local(Mutability::Mut, sig.output(), LocalKind::ReturnPointer));
+    for &ty in sig.inputs() {
+        local_decls.push(local(Mutability::Not, ty, LocalKind::Arg));
+    }
+    let arg_count = sig.inputs().len();
+    let fields = (1..=arg_count).map(|i| Operand::Move(Place::from_local(Local::from_usize(i)))).collect();
+    let TyKind::Adt(_, args) = *sig.output().kind() else { panic!("a constructor returns its type") };
+    let kind = AggregateKind::Adt { def_id: adt_def, variant_index, args, active_field: None };
+    let block = BasicBlockData {
+        statements: vec![Statement { kind: StatementKind::Assign(Box::new((Place::from_local(RETURN_PLACE), Rvalue::Aggregate(Box::new(kind), fields)))), span }],
+        terminator: Some(Terminator { kind: TerminatorKind::Return, span }),
+    };
+    let mut basic_blocks = IndexVec::new();
+    basic_blocks.push(block);
+    Body { source: def, basic_blocks, local_decls, arg_count, var_debug_info: Vec::new(), span }
+}
+
 pub fn mir_built<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
+    if tcx.is_ctor_fn(def) {
+        return ctor_body(tcx, def);
+    }
     let thir = tcx.thir_body(def);
     let span = tcx.def_span(def);
     let mut b = Builder {
@@ -146,7 +177,9 @@ pub fn mir_built<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
             data.terminator = Some(Terminator { span, kind: TerminatorKind::Unreachable });
         }
     }
-    Body { source: def, basic_blocks: b.blocks, local_decls: b.locals, arg_count, var_debug_info: b.var_debug_info, span }
+    let mut body = Body { source: def, basic_blocks: b.blocks, local_decls: b.locals, arg_count, var_debug_info: b.var_debug_info, span };
+    crate::promote_consts::run(tcx, &mut body);
+    body
 }
 
 /// A variable a function literal captures.

@@ -175,8 +175,9 @@ impl<'hir> Visitor<'hir> for Validator<'hir> {
 
     fn visit_pat(&mut self, p: &'hir Pat) {
         if let PatKind::Binding(_, id, ..) = p.kind {
-            if id != p.hir_id {
-                self.errors.push(format!("binding {id:?} isn't its pattern's id {:?}", p.hir_id));
+            // In an or-pattern, it's the first alternative's.
+            if id != p.hir_id && !self.bindings.contains(&id) {
+                self.errors.push(format!("binding {id:?} is neither its pattern's id {:?} nor an earlier one's", p.hir_id));
             }
             self.bindings.insert(id);
         }

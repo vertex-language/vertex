@@ -145,6 +145,41 @@ public trait BlockingWriter {
     }
 }
 
+implement<a, R: BlockingReader + ?Sized> BlockingReader for &a mut R {
+    func readBlocking(&mut self, buf: &mut [uint8]) -> Result<uint> { (**self).readBlocking(buf) }
+}
+
+implement<a, W: BlockingWriter + ?Sized> BlockingWriter for &a mut W {
+    func writeBlocking(&mut self, buf: &[uint8]) -> Result<uint> { (**self).writeBlocking(buf) }
+    func flushBlocking(&mut self) -> Result<()> { (**self).flushBlocking() }
+    func writeAllBlocking(&mut self, buf: &[uint8]) -> Result<()> { (**self).writeAllBlocking(buf) }
+}
+
+/// Reading a byte slice takes bytes off its front (Rust's `Read for &[u8]`).
+implement<a> BlockingReader for &a [uint8] {
+    func readBlocking(&mut self, buf: &mut [uint8]) -> Result<uint> {
+        let n = if buf.len() < self.len() { buf.len() } else { self.len() }
+        buf[..n].copyFromSlice(&self[..n])
+        *self = &self[n..]
+        CoreResult.Ok(n)
+    }
+}
+
+/// Writing to a `Vec` appends to it (Rust's `Write for Vec<u8>`).
+implement BlockingWriter for Vec<uint8> {
+    func writeBlocking(&mut self, buf: &[uint8]) -> Result<uint> {
+        self.extendFromSlice(buf)
+        CoreResult.Ok(buf.len())
+    }
+
+    func flushBlocking(&mut self) -> Result<()> { CoreResult.Ok(()) }
+
+    func writeAllBlocking(&mut self, buf: &[uint8]) -> Result<()> {
+        self.extendFromSlice(buf)
+        CoreResult.Ok(())
+    }
+}
+
 /// Copies the entire contents of `reader` into `writer`.
 public func copyBlocking<R: BlockingReader, W: BlockingWriter>(reader: &mut R, writer: &mut W) -> Result<uint64> {
     var total: uint64 = 0

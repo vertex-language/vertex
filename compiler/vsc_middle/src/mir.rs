@@ -300,9 +300,22 @@ pub enum ConstValue<'tcx> {
     Unevaluated(DefId, GenericArgsRef<'tcx>),
     /// The address of a static.
     StaticRef(DefId),
+    /// A borrow of a constant temporary, moved to static memory. Its types are
+    /// in terms of the enclosing body's generics.
+    Promoted(Promoted<'tcx>),
     /// A constant whose value isn't known yet (a const parameter, an array
     /// length expression).
     Ty(Const<'tcx>),
+}
+
+/// The body that computes a promoted constant.
+#[derive(Clone, Copy, Debug)]
+pub struct Promoted<'tcx>(pub &'tcx Body<'tcx>);
+
+impl PartialEq for Promoted<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.0, other.0)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

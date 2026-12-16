@@ -69,6 +69,7 @@ pub struct Interpreter<'a, 'tcx> {
     stack: Vec<Frame<'tcx>>,
     statics: FxHashMap<DefId, AllocId>,
     strings: FxHashMap<Symbol, AllocId>,
+    promoted: FxHashMap<(*const Body<'tcx>, GenericArgsRef<'tcx>), Value<'tcx>>,
     intrinsic_names: FxHashMap<DefId, Option<Symbol>>,
     steps: u64,
     pub step_limit: u64,
@@ -83,6 +84,7 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
             stack: Vec::new(),
             statics: FxHashMap::default(),
             strings: FxHashMap::default(),
+            promoted: FxHashMap::default(),
             intrinsic_names: FxHashMap::default(),
             steps: 0,
             step_limit: 200_000_000,
@@ -435,6 +437,10 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                 let args = self.tcx.erase_regions_args(self.tcx.instantiate_args(args, self.frame().args));
                 self.eval_const_item(d, args)
             }
+            ConstValue::Promoted(p) => {
+                let args = self.tcx.erase_regions_args(self.frame().args);
+                self.eval_promoted(p, args)
+            }
             ConstValue::StaticRef(d) => {
                 let a = self.static_alloc(d)?;
                 Ok(Value::Ptr(Pointer { alloc: a, path: Vec::new() }))
@@ -509,6 +515,18 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
         }
         let body = self.tcx.mir_for_ctfe(d);
         self.call_body(body, args, Vec::new(), Vec::new())
+    }
+
+    /// A reference to a promoted constant. Evaluating it again gives the same
+    /// address.
+    pub fn eval_promoted(&mut self, p: Promoted<'tcx>, args: GenericArgsRef<'tcx>) -> InterpResult<Value<'tcx>> {
+        let key = (p.0 as *const Body<'tcx>, args);
+        if let Some(v) = self.promoted.get(&key) {
+            return Ok(v.clone());
+        }
+        let v = self.call_body(p.0, args, Vec::new(), Vec::new())?;
+        self.promoted.insert(key, v.clone());
+        Ok(v)
     }
 
     fn static_alloc(&mut self, d: DefId) -> InterpResult<AllocId> {
@@ -730,8 +748,11 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
             TerminatorKind::Return => {
                 let frame = self.stack.pop().unwrap();
                 let v = self.read(&Location::of(frame.locals[0])).unwrap_or(Value::unit());
-                for a in frame.locals.iter().chain(frame.extra.iter()) {
-                    self.free(*a);
+                // What a constant or static refers to outlives its body.
+                if frame.ret.is_some() {
+                    for a in frame.locals.iter().chain(frame.extra.iter()) {
+                        self.free(*a);
+                    }
                 }
                 match frame.ret {
                     Some((dest, target)) => {

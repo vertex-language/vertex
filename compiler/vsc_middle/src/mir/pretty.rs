@@ -107,9 +107,20 @@ impl<'tcx> TyCtxt<'tcx> {
             ConstValue::Str(sym) => format!("\"{sym}\""),
             ConstValue::ByteStr(bytes) => format!("b\"{}\"", bytes.escape_ascii()),
             ConstValue::Unevaluated(d, _) => self.def_path_str(d),
+            ConstValue::Promoted(p) => format!("promoted({})", self.promoted_str(p.0)),
             ConstValue::StaticRef(d) => format!("{{&{}}}", self.def_path_str(d)),
             ConstValue::Ty(k) => self.const_to_string(k),
         }
+    }
+
+    fn promoted_str(self, body: &Body<'tcx>) -> String {
+        let mut parts = Vec::new();
+        for s in body.basic_blocks.iter().flat_map(|b| &b.statements) {
+            if let StatementKind::Assign(a) = &s.kind {
+                parts.push(format!("{} = {}", self.place_str(&a.0), self.rvalue_str(&a.1)));
+            }
+        }
+        parts.join("; ")
     }
 
     pub fn rvalue_str(self, r: &Rvalue<'tcx>) -> String {

@@ -1,6 +1,7 @@
 /// A module for working with borrowed and owned data (`alloc/borrow`, merged with `core/borrow`).
 package borrow
 
+import { From } from "core/convert"
 import { Borrow } from "core/borrow"
 import { Clone } from "core/clone"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
@@ -169,4 +170,20 @@ implement<a, B: ?Sized + ToOwned + Display> Display for Cow<a, B> {
     func fmt(&self, f: &mut Formatter) -> FmtResult {
         Display.fmt(&**self, f)
     }
+}
+
+implement<a> From<&a string> for Cow<a, Str> {
+    func from(s: &a string) -> Cow<a, Str> { Cow.Borrowed(s) }
+}
+
+implement<a> From<String> for Cow<a, Str> {
+    func from(s: String) -> Cow<a, Str> { Cow.Owned(s) }
+}
+
+implement<a, T: Clone> From<&a [T]> for Cow<a, [T]> {
+    func from(items: &a [T]) -> Cow<a, [T]> { Cow.Borrowed(items) }
+}
+
+implement<a, T: Clone> From<Vec<T>> for Cow<a, [T]> {
+    func from(items: Vec<T>) -> Cow<a, [T]> { Cow.Owned(items) }
 }

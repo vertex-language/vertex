@@ -6,6 +6,8 @@ import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { Ordering, PartialEq, Eq, PartialOrd, Ord } from "core/cmp"
 import { Option } from "core/option"
+import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Hash, Hasher } from "core/hash"
 
 /// The error type for errors that can never happen.
 public enum Infallible {}
@@ -34,6 +36,24 @@ implement PartialOrd<Infallible> for Infallible {
 
 implement Ord for Infallible {
     func cmp(&self, _other: &Infallible) -> Ordering {
+        match *self {}
+    }
+}
+
+implement Debug for Infallible {
+    func fmt(&self, _f: &mut Formatter) -> FmtResult {
+        match *self {}
+    }
+}
+
+implement Display for Infallible {
+    func fmt(&self, _f: &mut Formatter) -> FmtResult {
+        match *self {}
+    }
+}
+
+implement Hash for Infallible {
+    func hash<H: Hasher>(&self, _state: &mut H) {
         match *self {}
     }
 }

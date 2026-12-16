@@ -126,7 +126,7 @@ impl<'ast> Visitor<'ast> for LateResolutionVisitor<'_, '_> {
         // `a: [b]`: a lifetime outliving another (Rust's `'a: 'b`).
         if let TyKind::Path(None, p) = &bounded_ty.kind {
             if let Some(ident) = p.as_ident() {
-                if self.lookup(ident, Namespace::TypeNS, true).is_none() && self.lookup_lifetime(ident).is_some() {
+                if !self.names_type(ident) && self.lookup_lifetime(ident).is_some() {
                     self.resolve_lifetime(ident);
                     for b in bounds {
                         self.visit_param_bound(b);

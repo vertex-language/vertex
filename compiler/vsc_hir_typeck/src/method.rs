@@ -268,9 +268,11 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                     let args = self.try_candidate(first, self_ty, Some(adjusted), explicit)?;
                     // A `U` method matched at step `&U` is a reborrow,
                     // `&*r` or `&mut *r`, as rustc does, so a `&mut`
-                    // receiver isn't moved into the call.
+                    // receiver isn't moved into the call. So is a `&mut U`
+                    // method taking `self`, which would move it otherwise.
                     let (last, autoref) = match (self_ty == step, step.kind()) {
                         (false, &TyKind::Ref(_, _, m)) if i + 1 < steps.len() => (i + 1, Some(m)),
+                        (true, &TyKind::Ref(_, _, m @ Mutability::Mut)) if autoref.is_none() && i + 1 < steps.len() => (i + 1, Some(m)),
                         _ => (i, autoref),
                     };
                     let derefs: Vec<_> = steps[1..=last]

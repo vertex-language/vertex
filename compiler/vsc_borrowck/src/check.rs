@@ -3,10 +3,11 @@
 use vsc_data_structures::{FxHashMap, FxHashSet};
 use vsc_errors::ErrCode;
 use vsc_hir::LangItem;
+use vsc_hir::def::DefKind;
 use vsc_index::{DenseBitSet, Idx, IndexVec};
 use vsc_middle::mir::*;
 use vsc_middle::thir::ExprKind as ThirExprKind;
-use vsc_middle::ty::{Mutability, TyCtxt, TyKind};
+use vsc_middle::ty::{Mutability, Ty, TyCtxt, TyKind};
 use vsc_mir_dataflow::framework::{
     Location, Results, ResultsCursor, iterate_to_fixpoint, predecessors,
 };
@@ -644,12 +645,16 @@ impl<'mir, 'tcx> BorrowckCtxt<'mir, 'tcx> {
         self.borrows_cursor.seek_before_primary_effect(loc);
         let active_set = self.borrows_cursor.get().clone();
         let ret_borrows = &self.borrow_set.local_held_borrows[RETURN_PLACE];
+        let extended = static_temporaries(self.tcx, self.body);
 
         for b_idx in self.borrow_set.borrows.indices() {
             if !active_set.contains(b_idx) || !ret_borrows.contains(b_idx) {
                 continue;
             }
             let b = &self.borrow_set.borrows[b_idx];
+            if extended.contains(&b.borrowed_place.local) && !has_deref(&b.borrowed_place) {
+                continue;
+            }
             if self.borrow_originates_from_local_frame(b, &active_set) {
                 let name = self.place_name(&b.borrowed_place);
                 let is_arg = matches!(self.body.local_decls[b.borrowed_place.local].kind, LocalKind::Arg);
@@ -913,4 +918,63 @@ fn collect_natural_loop(
 
 fn span_contains(outer: Span, inner: Span) -> bool {
     outer.lo() <= inner.lo() && inner.hi() <= outer.hi()
+}
+
+/// The temporaries of a constant's or static's initializer that live forever,
+/// because its value borrows them directly: `const a: &static Foo = &Foo.new()`.
+/// One passed to a function, as in `first(&Foo.new())`, isn't among them.
+fn static_temporaries<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>) -> FxHashSet<Local> {
+    let mut extended = FxHashSet::default();
+    if !matches!(tcx.def_kind(body.source), DefKind::Const | DefKind::AssocConst | DefKind::Static { .. }) {
+        return extended;
+    }
+    let is_temp = |l: Local| matches!(body.local_decls[l].kind, LocalKind::Temp);
+    let mut seen = FxHashSet::default();
+    let mut work = vec![RETURN_PLACE];
+    while let Some(local) = work.pop() {
+        if !seen.insert(local) {
+            continue;
+        }
+        for s in body.basic_blocks.iter().flat_map(|b| &b.statements) {
+            let StatementKind::Assign(a) = &s.kind else { continue };
+            if a.0.local != local {
+                continue;
+            }
+            let mut add = |o: &Operand<'tcx>| work.extend(o.place().map(|p| p.local).filter(|l| is_temp(*l)));
+            match &a.1 {
+                // Shared memory can't hold a value that changes, so a borrow
+                // of one is still an error.
+                Rvalue::Ref(BorrowKind::Shared, p)
+                    if is_temp(p.local) && !has_deref(p) && !has_interior_mutability(tcx, body.local_decls[p.local].ty) =>
+                {
+                    extended.insert(p.local);
+                    work.push(p.local);
+                }
+                Rvalue::Use(o) | Rvalue::Repeat(o, _) | Rvalue::Cast(_, o, _) => add(o),
+                Rvalue::Aggregate(_, ops) => ops.iter().for_each(&mut add),
+                _ => {}
+            }
+        }
+    }
+    extended
+}
+
+fn has_interior_mutability<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
+    fn visit<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>, visited: &mut FxHashSet<Ty<'tcx>>) -> bool {
+        if !visited.insert(ty) {
+            return false;
+        }
+        match *ty.kind() {
+            TyKind::Adt(adt, args) => {
+                adt.is_class()
+                    || tcx.is_lang_item(adt.did(), LangItem::UnsafeCell)
+                    || adt.variants().iter().any(|v| v.fields.iter().any(|f| visit(tcx, f.ty(tcx, args), visited)))
+            }
+            TyKind::Tuple(tys) => tys.iter().any(|t| visit(tcx, *t, visited)),
+            TyKind::Array(t, _) | TyKind::Slice(t) => visit(tcx, t, visited),
+            TyKind::Param(_) | TyKind::Alias(_) | TyKind::Opaque(..) => true,
+            _ => false,
+        }
+    }
+    visit(tcx, ty, &mut FxHashSet::default())
 }

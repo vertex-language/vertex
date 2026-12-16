@@ -253,3 +253,30 @@ func bad_two_phase_mut_arg(b: &mut Buf) {
     assert!(bad_errs >= 1, "expected E0499 for mutable borrow during two-phase arg:\n{bad_out}");
     assert!(bad_out.contains("E0499"), "missing E0499:\n{bad_out}");
 }
+
+#[test]
+fn only_constant_temporaries_are_promoted() {
+    let good = r#"
+struct P { x: int32 }
+const func make() -> P { P { x: 1 } }
+const a: &static [int32] = &[1, 2]
+const b: &static P = &make()
+static c: &static [&static [int32]] = &[&[1], &[]]
+func f() -> &static [int32] { &[1, 2] }
+func g() -> &static mut [int32] { &mut [] }
+"#;
+    let (errs, out) = run_borrowck(good);
+    assert_eq!(errs, 0, "{out}");
+
+    for bad in [
+        "func f(n: int32) -> &static [int32] { &[1, n] }",
+        "func n() -> int32 { 1 }\nfunc f() -> &static int32 { &n() }",
+        "func f() -> &static int32 { let x = 1\n &x }",
+        "func f() -> &static mut [int32] { &mut [1] }",
+        "func f(n: int32) -> &static int32 { &(1 / n) }",
+        "const a: &static int32 = { let x = 1\n &x }",
+    ] {
+        let (errs, out) = run_borrowck(bad);
+        assert!(errs >= 1 && out.contains("E0515"), "`{bad}` should be E0515:\n{out}");
+    }
+}

@@ -2,6 +2,7 @@
 
 package rc
 
+import { From } from "core/convert"
 import { Send, Sync, PhantomData } from "core/marker"
 import { Clone } from "core/clone"
 import { Default } from "core/default"
@@ -118,4 +119,8 @@ implement<T: Display> Display for Rc<T> {
 
 implement<T: Debug> Debug for Rc<T> {
     func fmt(&self, f: &mut Formatter) -> FmtResult { Debug.fmt(self.deref(), f) }
+}
+
+implement<T> From<T> for Rc<T> {
+    func from(value: T) -> Rc<T> { Rc.new(value) }
 }

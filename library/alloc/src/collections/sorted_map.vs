@@ -2,15 +2,19 @@
 
 package collections
 
-import { Vec } from "alloc/vec"
+import { Vec, IntoIter as VecIntoIter } from "alloc/vec"
+import { Borrow } from "core/borrow"
 import { Clone } from "core/clone"
-import { PartialEq, Eq, Ord, Ordering } from "core/cmp"
+import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
 import { Default } from "core/default"
 import { Debug, Formatter, Result as FmtResult } from "core/fmt"
-import { Iterator, IntoIterator, DoubleEndedIterator, ExactSizeIterator, FromIterator } from "core/iter"
+import { Hash, Hasher } from "core/hash"
+import { Iterator, IntoIterator, DoubleEndedIterator, ExactSizeIterator, FromIterator, Extend } from "core/iter"
 import { Option } from "core/option"
 import { Result } from "core/result"
-import { replace } from "core/mem"
+import { replace, swap } from "core/mem"
+import { FnMut, FnOnce, Index } from "core/ops"
+import { IterMut as SliceIterMut } from "core/slice"
 
 /// An ordered map storing key-value pairs sorted by key.
 public struct SortedMap<K, V> {
@@ -57,15 +61,42 @@ implement<K, V> SortedMap<K, V> {
     public func iter<a>(&a self) -> SortedMapIter<a, K, V> {
         SortedMapIter { entries: &self.entries, start: 0, end: self.entries.len() }
     }
+
+    /// The entries in key order, with the values open to change.
+    public func iterMut<a>(&a mut self) -> SortedMapIterMut<a, K, V> {
+        SortedMapIterMut { inner: self.entries.iterMut() }
+    }
+
+    /// The values in key order, open to change.
+    public func valuesMut<a>(&a mut self) -> SortedMapValuesMut<a, K, V> {
+        SortedMapValuesMut { inner: self.iterMut() }
+    }
+
+    /// Removes the first entry, the one with the least key.
+    public func popFirst(&mut self) -> Option<(K, V)> {
+        if self.entries.isEmpty() { Option.None } else { Option.Some(self.entries.remove(0)) }
+    }
+
+    /// Removes the last entry, the one with the greatest key.
+    public func popLast(&mut self) -> Option<(K, V)> {
+        self.entries.pop()
+    }
+
+    /// Keeps only the entries `f` returns true for.
+    public func retain<F: for<a> FnMut(&a K, &a mut V) -> bool>(&mut self, var f: F) {
+        self.entries.retainMut(func(e) { f(&e.0, &mut e.1) })
+    }
 }
 
 implement<K: Ord, V> SortedMap<K, V> {
-    func search(&self, key: &K) -> Result<uint, uint> {
+    /// The index of `key`, or where it would go.
+    func search<Q: ?Sized + Ord>(&self, key: &Q) -> Result<uint, uint> where K: Borrow<Q> {
         var lo: uint = 0
         var hi = self.entries.len()
         while lo < hi {
             let mid = lo + (hi - lo) / 2
-            match self.entries[mid].0.cmp(key) {
+            let found: &Q = self.entries[mid].0.borrow()
+            match found.cmp(key) {
                 Ordering.Equal => return Result.Ok(mid)
                 Ordering.Less => { lo = mid + 1 }
                 Ordering.Greater => { hi = mid }
@@ -74,9 +105,25 @@ implement<K: Ord, V> SortedMap<K, V> {
         Result.Err(lo)
     }
 
+    /// A map of `entries` in any order. Of entries with the same key, the
+    /// last one wins, as if each had been inserted in turn. Sorting once is
+    /// much faster than inserting into the middle for every entry.
+    func fromEntries(var entries: Vec<(K, V)>) -> SortedMap<K, V> {
+        entries.sortBy(func(a, b) { a.0.cmp(&b.0) })
+        entries.dedupBy(func(later, kept) {
+            if later.0.cmp(&kept.0) == Ordering.Equal {
+                swap(later, kept)
+                true
+            } else {
+                false
+            }
+        })
+        SortedMap { entries }
+    }
+
     /// Inserts a key-value pair, returning the previous value if the key existed.
     public func insert(&mut self, key: K, value: V) -> Option<V> {
-        match self.search(&key) {
+        match self.search<K>(&key) {
             Result.Ok(idx) => Option.Some(replace(&mut self.entries[idx].1, value))
             Result.Err(pos) => {
                 self.entries.insert(pos, (key, value))
@@ -85,21 +132,29 @@ implement<K: Ord, V> SortedMap<K, V> {
         }
     }
 
-    public func get<a>(&a self, key: &K) -> Option<&a V> {
+    public func get<a, Q: ?Sized + Ord>(&a self, key: &Q) -> Option<&a V> where K: Borrow<Q> {
         match self.search(key) {
             Result.Ok(idx) => Option.Some(&self.entries[idx].1)
             Result.Err(_) => Option.None
         }
     }
 
-    public func getMut<a>(&a mut self, key: &K) -> Option<&a mut V> {
+    public func getMut<a, Q: ?Sized + Ord>(&a mut self, key: &Q) -> Option<&a mut V> where K: Borrow<Q> {
         match self.search(key) {
             Result.Ok(idx) => Option.Some(&mut self.entries[idx].1)
             Result.Err(_) => Option.None
         }
     }
 
-    public func containsKey(&self, key: &K) -> bool {
+    /// The stored key and its value.
+    public func getKeyValue<a, Q: ?Sized + Ord>(&a self, key: &Q) -> Option<(&a K, &a V)> where K: Borrow<Q> {
+        match self.search(key) {
+            Result.Ok(idx) => Option.Some((&self.entries[idx].0, &self.entries[idx].1))
+            Result.Err(_) => Option.None
+        }
+    }
+
+    public func containsKey<Q: ?Sized + Ord>(&self, key: &Q) -> bool where K: Borrow<Q> {
         self.search(key).isOk()
     }
 
@@ -111,12 +166,41 @@ implement<K: Ord, V> SortedMap<K, V> {
         SortedMapValues { inner: self.iter() }
     }
 
-    public func remove(&mut self, key: &K) -> Option<V> {
+    public func remove<Q: ?Sized + Ord>(&mut self, key: &Q) -> Option<V> where K: Borrow<Q> {
+        match self.removeEntry(key) {
+            Option.Some((_, v)) => Option.Some(v)
+            Option.None => Option.None
+        }
+    }
+
+    /// Removes a key, returning the stored key with its value.
+    public func removeEntry<Q: ?Sized + Ord>(&mut self, key: &Q) -> Option<(K, V)> where K: Borrow<Q> {
         match self.search(key) {
-            Result.Ok(idx) => Option.Some(self.entries.remove(idx).1)
+            Result.Ok(idx) => Option.Some(self.entries.remove(idx))
             Result.Err(_) => Option.None
         }
     }
+
+    /// Moves every entry of `other` into this map, leaving `other` empty.
+    public func append(&mut self, other: &mut SortedMap<K, V>) {
+        let moved = replace(other, SortedMap.new())
+        self.extend(moved)
+    }
+
+    /// The place of `key` in the map, to read, change or fill in one lookup.
+    public func entry<a>(&a mut self, key: K) -> SortedMapEntry<a, K, V> {
+        match self.search<K>(&key) {
+            Result.Ok(idx) => SortedMapEntry.Occupied(SortedMapOccupiedEntry { map: self, idx })
+            Result.Err(idx) => SortedMapEntry.Vacant(SortedMapVacantEntry { map: self, idx, key })
+        }
+    }
+}
+
+/// The value of a key that's known to be there. Panics if it isn't.
+implement<a, K: Ord + Borrow<Q>, Q: ?Sized + Ord, V> Index<&a Q> for SortedMap<K, V> {
+    type Output = V
+    @trackCaller
+    func index(&self, key: &a Q) -> &V { self.get(key).expect("no entry found for key") }
 }
 
 implement<K, V> Default for SortedMap<K, V> {
@@ -147,20 +231,25 @@ implement<K: PartialEq, V: PartialEq> PartialEq for SortedMap<K, V> {
 
 implement<K: Eq, V: Eq> Eq for SortedMap<K, V> {}
 
+implement<K: PartialOrd, V: PartialOrd> PartialOrd for SortedMap<K, V> {
+    func partialCmp(&self, other: &SortedMap<K, V>) -> Option<Ordering> { self.entries.partialCmp(&other.entries) }
+}
+
+implement<K: Ord, V: Ord> Ord for SortedMap<K, V> {
+    func cmp(&self, other: &SortedMap<K, V>) -> Ordering { self.entries.cmp(&other.entries) }
+}
+
+implement<K: Hash, V: Hash> Hash for SortedMap<K, V> {
+    func hash<H: Hasher>(&self, state: &mut H) { self.entries.hash(state) }
+}
+
 implement<K: Debug, V: Debug> Debug for SortedMap<K, V> {
     func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeChar('{')?
-        var i: uint = 0
-        while i < self.entries.len() {
-            if i > 0 {
-                f.writeStr(", ")?
-            }
-            Debug.fmt(&self.entries[i].0, f)?
-            f.writeStr(": ")?
-            Debug.fmt(&self.entries[i].1, f)?
-            i += 1
+        var map = f.debugMap()
+        for (k, v) in self.iter() {
+            map.entry(k, v)
         }
-        f.writeChar('}')
+        map.finish()
     }
 }
 
@@ -257,15 +346,189 @@ implement<K: Ord, V> FromIterator<(K, V)> for SortedMap<K, V> {
     where
         <I as IntoIterator>.IntoIter: Iterator<Item = (K, V)>
     {
-        var m: SortedMap<K, V> = SortedMap.new()
+        var entries: Vec<(K, V)> = Vec.new()
         var it = iter.intoIter()
         loop {
             match it.next() {
-                Option.Some((k, v)) => { let _ = m.insert(k, v) }
+                Option.Some(e) => entries.push(e)
                 Option.None => break
             }
         }
-        m
+        SortedMap.fromEntries(entries)
+    }
+}
+
+implement<K: Ord, V> Extend<(K, V)> for SortedMap<K, V> {
+    func extend<I: IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
+        var entries = replace(&mut self.entries, Vec.new())
+        for e in iter {
+            entries.push(e)
+        }
+        *self = SortedMap.fromEntries(entries)
+    }
+}
+
+/// Entries by value, in key order.
+public struct SortedMapIntoIter<K, V> {
+    inner: VecIntoIter<(K, V)>
+}
+
+implement<K, V> Iterator for SortedMapIntoIter<K, V> {
+    type Item = (K, V)
+    func next(&mut self) -> Option<(K, V)> { self.inner.next() }
+    func sizeHint(&self) -> (uint, Option<uint>) { self.inner.sizeHint() }
+}
+
+implement<K, V> DoubleEndedIterator for SortedMapIntoIter<K, V> {
+    func nextBack(&mut self) -> Option<(K, V)> { self.inner.nextBack() }
+}
+
+implement<K, V> ExactSizeIterator for SortedMapIntoIter<K, V> {
+    func len(&self) -> uint { self.inner.len() }
+}
+
+implement<K, V> IntoIterator for SortedMap<K, V> {
+    type Item = (K, V)
+    type IntoIter = SortedMapIntoIter<K, V>
+
+    func intoIter(self) -> SortedMapIntoIter<K, V> {
+        SortedMapIntoIter { inner: self.entries.intoIter() }
+    }
+}
+
+/// Entries with their values open to change, in key order. The keys stay
+/// shared: changing one could break the order.
+public struct SortedMapIterMut<a, K, V> {
+    inner: SliceIterMut<a, (K, V)>
+}
+
+implement<a, K, V> Iterator for SortedMapIterMut<a, K, V> {
+    type Item = (&a K, &a mut V)
+
+    func next(&mut self) -> Option<(&a K, &a mut V)> {
+        match self.inner.next() {
+            Option.Some(e) => Option.Some((&e.0, &mut e.1))
+            Option.None => Option.None
+        }
+    }
+}
+
+implement<a, K, V> DoubleEndedIterator for SortedMapIterMut<a, K, V> {
+    func nextBack(&mut self) -> Option<(&a K, &a mut V)> {
+        match self.inner.nextBack() {
+            Option.Some(e) => Option.Some((&e.0, &mut e.1))
+            Option.None => Option.None
+        }
+    }
+}
+
+implement<a, K, V> IntoIterator for &a mut SortedMap<K, V> {
+    type Item = (&a K, &a mut V)
+    type IntoIter = SortedMapIterMut<a, K, V>
+
+    func intoIter(self) -> SortedMapIterMut<a, K, V> { self.iterMut() }
+}
+
+public struct SortedMapValuesMut<a, K, V> {
+    inner: SortedMapIterMut<a, K, V>
+}
+
+implement<a, K, V> Iterator for SortedMapValuesMut<a, K, V> {
+    type Item = &a mut V
+
+    func next(&mut self) -> Option<&a mut V> {
+        match self.inner.next() {
+            Option.Some((_, v)) => Option.Some(v)
+            Option.None => Option.None
+        }
+    }
+}
+
+/// A key's place in a `SortedMap`, filled or not.
+public enum SortedMapEntry<a, K, V> {
+    Occupied(SortedMapOccupiedEntry<a, K, V>)
+    Vacant(SortedMapVacantEntry<a, K, V>)
+}
+
+/// A key that is in the map.
+public struct SortedMapOccupiedEntry<a, K, V> {
+    map: &a mut SortedMap<K, V>
+    idx: uint
+}
+
+/// A key that isn't in the map, and where it would go.
+public struct SortedMapVacantEntry<a, K, V> {
+    map: &a mut SortedMap<K, V>
+    idx: uint
+    key: K
+}
+
+implement<a, K: Ord, V> SortedMapEntry<a, K, V> {
+    public func key(&self) -> &K {
+        match self {
+            SortedMapEntry.Occupied(e) => e.key()
+            SortedMapEntry.Vacant(e) => e.key()
+        }
+    }
+
+    /// The value, after putting `value` there if there was none.
+    public func orInsert(self, value: V) -> &a mut V {
+        match self {
+            SortedMapEntry.Occupied(e) => e.intoMut()
+            SortedMapEntry.Vacant(e) => e.insert(value)
+        }
+    }
+
+    /// As `orInsert`, calling `f` only when the value is needed.
+    public func orInsertWith<F: FnOnce() -> V>(self, f: F) -> &a mut V {
+        match self {
+            SortedMapEntry.Occupied(e) => e.intoMut()
+            SortedMapEntry.Vacant(e) => e.insert(f())
+        }
+    }
+
+    public func orDefault(self) -> &a mut V where V: Default {
+        match self {
+            SortedMapEntry.Occupied(e) => e.intoMut()
+            SortedMapEntry.Vacant(e) => e.insert(V.default())
+        }
+    }
+
+    /// Changes the value if there is one, and returns the entry.
+    public func andModify<F: for<b> FnOnce(&b mut V)>(self, f: F) -> SortedMapEntry<a, K, V> {
+        match self {
+            SortedMapEntry.Occupied(var e) => {
+                f(e.getMut())
+                SortedMapEntry.Occupied(e)
+            }
+            SortedMapEntry.Vacant(e) => SortedMapEntry.Vacant(e)
+        }
+    }
+}
+
+implement<a, K: Ord, V> SortedMapOccupiedEntry<a, K, V> {
+    public func key(&self) -> &K { &self.map.entries[self.idx].0 }
+    public func get(&self) -> &V { &self.map.entries[self.idx].1 }
+    public func getMut(&mut self) -> &mut V { &mut self.map.entries[self.idx].1 }
+
+    /// The value, for as long as the map is borrowed.
+    public func intoMut(self) -> &a mut V { &mut self.map.entries[self.idx].1 }
+
+    /// Puts `value` in and returns what was there.
+    public func insert(&mut self, value: V) -> V { replace(self.getMut(), value) }
+
+    public func remove(self) -> V { self.removeEntry().1 }
+    public func removeEntry(self) -> (K, V) { self.map.entries.remove(self.idx) }
+}
+
+implement<a, K: Ord, V> SortedMapVacantEntry<a, K, V> {
+    public func key(&self) -> &K { &self.key }
+    public func intoKey(self) -> K { self.key }
+
+    public func insert(self, value: V) -> &a mut V {
+        let SortedMapVacantEntry { map, idx, key } = self
+        map.entries.insert(idx, (key, value))
+        &mut map.entries[idx].1
     }
 }
 
@@ -307,11 +570,11 @@ implement<T: Ord> SortedSet<T> {
         self.map.insert(value, ()).isNone()
     }
 
-    public func contains(&self, value: &T) -> bool {
+    public func contains<Q: ?Sized + Ord>(&self, value: &Q) -> bool where T: Borrow<Q> {
         self.map.containsKey(value)
     }
 
-    public func remove(&mut self, value: &T) -> bool {
+    public func remove<Q: ?Sized + Ord>(&mut self, value: &Q) -> bool where T: Borrow<Q> {
         self.map.remove(value).isSome()
     }
 }
@@ -330,24 +593,25 @@ implement<T: PartialEq> PartialEq for SortedSet<T> {
 
 implement<T: Eq> Eq for SortedSet<T> {}
 
+implement<T: PartialOrd> PartialOrd for SortedSet<T> {
+    func partialCmp(&self, other: &SortedSet<T>) -> Option<Ordering> { self.map.partialCmp(&other.map) }
+}
+
+implement<T: Ord> Ord for SortedSet<T> {
+    func cmp(&self, other: &SortedSet<T>) -> Ordering { self.map.cmp(&other.map) }
+}
+
+implement<T: Hash> Hash for SortedSet<T> {
+    func hash<H: Hasher>(&self, state: &mut H) { self.map.hash(state) }
+}
+
 implement<T: Debug> Debug for SortedSet<T> {
     func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeChar('{')?
-        var first = true
-        var it = self.iter()
-        loop {
-            match it.next() {
-                Option.Some(v) => {
-                    if !first {
-                        f.writeStr(", ")?
-                    }
-                    first = false
-                    Debug.fmt(v, f)?
-                }
-                Option.None => break
-            }
+        var set = f.debugSet()
+        for x in self.iter() {
+            set.entry(x)
         }
-        f.writeChar('}')
+        set.finish()
     }
 }
 
@@ -387,14 +651,39 @@ implement<T: Ord> FromIterator<T> for SortedSet<T> {
     where
         <I as IntoIterator>.IntoIter: Iterator<Item = T>
     {
-        var s: SortedSet<T> = SortedSet.new()
+        var entries: Vec<(T, ())> = Vec.new()
         var it = iter.intoIter()
         loop {
             match it.next() {
-                Option.Some(x) => { let _ = s.insert(x) }
+                Option.Some(x) => entries.push((x, ()))
                 Option.None => break
             }
         }
-        s
+        SortedSet { map: SortedMap.fromEntries(entries) }
+    }
+}
+
+/// Values by value, in order.
+public struct SortedSetIntoIter<T> {
+    inner: SortedMapIntoIter<T, ()>
+}
+
+implement<T> Iterator for SortedSetIntoIter<T> {
+    type Item = T
+
+    func next(&mut self) -> Option<T> {
+        match self.inner.next() {
+            Option.Some((k, _)) => Option.Some(k)
+            Option.None => Option.None
+        }
+    }
+}
+
+implement<T> IntoIterator for SortedSet<T> {
+    type Item = T
+    type IntoIter = SortedSetIntoIter<T>
+
+    func intoIter(self) -> SortedSetIntoIter<T> {
+        SortedSetIntoIter { inner: self.map.intoIter() }
     }
 }

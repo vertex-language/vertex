@@ -63,7 +63,17 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         let args = tcx.mk_args(&args);
         let tr = TraitRef { def_id: trait_def, args };
         let selcx = self.selcx();
-        if self.infcx.probe(|| matches!(selcx.select(tr, span), Selection::NoSolution | Selection::Ambiguous)) {
+        // A literal may fit several implementations (`value == 1`, where
+        // `Value` compares with every integer). The bound waits for it to get
+        // its type, `int32` if nothing else says.
+        let literal = |t: Ty<'tcx>| matches!(t.kind(), TyKind::Infer(InferTy::IntVar(_) | InferTy::FloatVar(_)));
+        let may_wait = !matches!(self_ty.kind(), TyKind::Infer(_)) && rhs.is_some_and(|r| literal(self.infcx.shallow_resolve(r)));
+        let usable = self.infcx.probe(|| match selcx.select(tr, span) {
+            Selection::Selected(..) => true,
+            Selection::Ambiguous => may_wait,
+            Selection::NoSolution => false,
+        });
+        if !usable {
             return None;
         }
         let method = tcx.associated_items(trait_def).iter().find(|i| matches!(i.kind, AssocKind::Fn { .. }) && i.name.as_str() == name)?.def_id;

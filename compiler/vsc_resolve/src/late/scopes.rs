@@ -43,13 +43,19 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
         self.r.lifetime_res_map.insert(ident.span, res);
     }
 
+    /// Whether a bare name is a type, and so can't be a lifetime. A package
+    /// isn't one: with `import "./de"`, the `de` in `Deserializer<de>` is
+    /// still the lifetime, as Rust's `'de` can't be confused with `mod de`.
+    pub(super) fn names_type(&mut self, ident: Ident) -> bool {
+        !matches!(self.lookup(ident, Namespace::TypeNS, true), None | Some(Res::Def(DefKind::Mod, _)))
+    }
+
     /// A generic argument that names a lifetime rather than a type: `src` in
     /// `Highlight<src>`.
     pub(super) fn generic_arg_as_lifetime(&mut self, ty: &Ty) -> bool {
         let TyKind::Path(None, p) = &ty.kind else { return false };
         let Some(ident) = p.as_ident() else { return false };
-        // A bare name that is a type stays a type.
-        if self.lookup(ident, Namespace::TypeNS, true).is_some() {
+        if self.names_type(ident) {
             return false;
         }
         match self.lookup_lifetime(ident) {

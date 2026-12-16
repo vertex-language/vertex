@@ -2,12 +2,11 @@
 //! matching a reference against a non-reference pattern looks through it
 //! and binds by reference.
 
-use vsc_data_structures::FxHashMap;
 use vsc_errors::ErrCode;
 use vsc_hir::def::{CtorKind, DefKind, Res};
 use vsc_hir::{self as hir, ByRef, HirId};
 use vsc_middle::ty::*;
-use vsc_span::{Span, Symbol};
+use vsc_span::Span;
 
 use crate::FnCtxt;
 
@@ -62,13 +61,25 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                 };
                 let hir::PatKind::Binding(hir::BindingMode(_, mutbl), ..) = pat.kind else { unreachable!() };
                 self.results.borrow_mut().pat_binding_modes.insert(pat.hir_id, hir::BindingMode(mode, mutbl));
-                self.declare_local(*id, local);
+                // A later alternative of an or-pattern (`A(x) | B(x)`) binds
+                // the first one's variable, so the types must agree.
+                match self.local_ty(*id).filter(|_| *id != pat.hir_id) {
+                    Some(first) => {
+                        if self.infcx.commit_if_ok(|| self.infcx.unify(first, local)).is_err() {
+                            self.err(pat.span, "mismatched types")
+                                .with_code(ErrCode(308))
+                                .with_span_label(pat.span, format!("expected `{}`, found `{}`", self.ty_str(first), self.ty_str(local)))
+                                .with_note("in the same arm, a binding must have the same type in all alternatives")
+                                .emit();
+                        }
+                    }
+                    None => self.declare_local(*id, local),
+                }
                 if let Some(s) = sub {
                     self.check_pat(s, expected, def_bm);
                 }
                 // The pattern matches `expected`; the variable's type
                 // follows from its binding mode.
-                let _ = local;
                 expected
             }
             hir::PatKind::Struct(q, fields, rest) => {
@@ -208,26 +219,6 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                 for a in alts {
                     self.check_pat(a, expected, def_bm);
                 }
-                // Every alternative binds the same names, of the same types.
-                let mut first: FxHashMap<Symbol, (HirId, Span)> = FxHashMap::default();
-                collect_bindings(&alts[0], &mut first);
-                for a in &alts[1..] {
-                    let mut these = FxHashMap::default();
-                    collect_bindings(a, &mut these);
-                    for (name, (id, span)) in these {
-                        if let (Some(&(fid, _)), Some(t)) = (first.get(&name), self.local_ty(id)) {
-                            if let Some(ft) = self.local_ty(fid) {
-                                if self.infcx.commit_if_ok(|| self.infcx.unify(ft, t)).is_err() {
-                                    self.err(span, "mismatched types")
-                                        .with_code(ErrCode(308))
-                                        .with_span_label(span, format!("expected `{}`, found `{}`", self.ty_str(ft), self.ty_str(t)))
-                                        .with_note("in the same arm, a binding must have the same type in all alternatives")
-                                        .emit();
-                                }
-                            }
-                        }
-                    }
-                }
                 expected
             }
         };
@@ -345,18 +336,4 @@ fn peels_refs(pat: &hir::Pat) -> bool {
             | hir::PatKind::Range(..)
             | hir::PatKind::Path(_)
     ) || matches!(&pat.kind, hir::PatKind::Expr(e) if !matches!(&e.kind, hir::ExprKind::Lit(l) if matches!(l.kind, vsc_ast::token::LitKind::Str | vsc_ast::token::LitKind::StrRaw(_))))
-}
-
-fn collect_bindings(pat: &hir::Pat, out: &mut FxHashMap<Symbol, (HirId, Span)>) {
-    use vsc_hir::intravisit::{self, Visitor};
-    struct C<'a>(&'a mut FxHashMap<Symbol, (HirId, Span)>);
-    impl<'v> Visitor<'v> for C<'_> {
-        fn visit_pat(&mut self, p: &'v hir::Pat) {
-            if let hir::PatKind::Binding(_, id, ident, _) = p.kind {
-                self.0.insert(ident.name, (id, p.span));
-            }
-            intravisit::walk_pat(self, p)
-        }
-    }
-    C(out).visit_pat(pat);
 }

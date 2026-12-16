@@ -226,6 +226,28 @@ fn lifetimes() {
     assert_eq!(errors.matches("error").count(), 1, "only the undeclared lifetime is an error:\n{errors}");
 }
 
+/// A lifetime and a package can share a name: only one can be a generic
+/// argument, and only the other can start a path.
+#[test]
+fn lifetime_named_like_a_package() {
+    let (dump, errors) = resolve(
+        "lifetime-package",
+        &[
+            (
+                "main.vs",
+                "package main\nimport \"./de\"\n\
+                 struct View<de> {\n    text: &de string\n}\n\
+                 implement<de: a, a> View<de> {\n    func get(v: View<de>) -> de.Error { de.fail() }\n}\n",
+            ),
+            ("de/de.vs", "package de\npublic struct Error\npublic func fail() -> Error { Error }\n"),
+        ],
+    );
+    no_errors(&errors);
+    has(&dump, "6:26 lifetime `de` -> lifetime parameter `app.{implementation}.de`");
+    has(&dump, "7:22 lifetime `de` -> lifetime parameter `app.{implementation}.de`");
+    has(&dump, "7:30 type `de.Error` -> struct `app.de.Error`");
+}
+
 #[test]
 fn flat_receivers() {
     let (dump, errors) = one(

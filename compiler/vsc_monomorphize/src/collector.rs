@@ -579,4 +579,11 @@ fn visit_operand<'tcx>(
     if let ConstValue::StaticRef(static_def) = c.value {
         enqueue(tcx, MonoItem::Static(static_def), visited, worklist);
     }
+    if let ConstValue::Promoted(p) = c.value {
+        for s in p.0.basic_blocks.iter().flat_map(|b| &b.statements) {
+            if let StatementKind::Assign(a) = &s.kind {
+                visit_rvalue(tcx, instance, p.0, &a.1, visited, worklist);
+            }
+        }
+    }
 }

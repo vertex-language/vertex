@@ -3,6 +3,7 @@
 /// Vertex writes this type as `string` (borrowed as `&string`, Rust's `&str`).
 package string
 
+import { From, Infallible } from "core/convert"
 import { Vec } from "alloc/vec"
 import { Cow } from "alloc/borrow"
 import { Clone } from "core/clone"
@@ -15,7 +16,7 @@ import { Deref, Add, AddAssign, FnMut } from "core/ops"
 import { Option } from "core/option"
 import { transmute } from "core/mem"
 import { fromRawParts } from "core/slice"
-import { Str, Utf8Error, fromUtf8 as strFromUtf8, fromUtf8Unchecked } from "core/str"
+import { Str, Utf8Error, fromUtf8 as strFromUtf8, fromUtf8Unchecked, FromStr } from "core/str"
 import { Result } from "core/result"
 import { Error } from "core/error"
 import { copy, copyNonoverlapping } from "core/ptr"
@@ -35,13 +36,6 @@ implement String {
     /// Creates a new empty `String` with at least the specified capacity.
     public func withCapacity(capacity: uint) -> String {
         String { vec: Vec.withCapacity(capacity) }
-    }
-
-    /// Creates a `String` from a string slice.
-    public func from(s: &string) -> String {
-        var out = String.withCapacity(s.len())
-        out.pushStr(s)
-        out
     }
 
     /// Converts a vector of bytes to a `String` without checking UTF-8 validity.
@@ -506,4 +500,41 @@ implement<a> Extend<&a string> for String {
             }
         }
     }
+}
+
+implement<a> From<&a string> for String {
+    func from(s: &a string) -> String {
+        var out = String.withCapacity(s.len())
+        out.pushStr(s)
+        out
+    }
+}
+
+implement<a> From<&a String> for String {
+    func from(s: &a String) -> String { s.clone() }
+}
+
+implement From<char> for String {
+    func from(c: char) -> String {
+        var s = String.new()
+        s.push(c)
+        s
+    }
+}
+
+implement<a> From<Cow<a, Str>> for String {
+    func from(s: Cow<a, Str>) -> String { s.intoOwned() }
+}
+
+implement From<String> for Vec<uint8> {
+    func from(s: String) -> Vec<uint8> { s.intoBytes() }
+}
+
+implement<a> From<&a string> for Vec<uint8> {
+    func from(s: &a string) -> Vec<uint8> { s.asBytes().toVec() }
+}
+
+implement FromStr for String {
+    type Err = Infallible
+    func fromStr(s: &string) -> Result<String, Infallible> { Result.Ok(s.toString()) }
 }

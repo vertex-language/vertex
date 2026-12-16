@@ -2,6 +2,8 @@
 
 package num
 
+import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Hash, Hasher } from "core/hash"
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { Default } from "core/default"
@@ -55,4 +57,16 @@ implement<T: Ord> Ord for Wrapping<T> {
     func cmp(&self, other: &Wrapping<T>) -> Ordering {
         self.value.cmp(&other.value)
     }
+}
+
+implement<T: Hash> Hash for Wrapping<T> {
+    func hash<H: Hasher>(&self, state: &mut H) { self.value.hash(state) }
+}
+
+implement<T: Debug> Debug for Wrapping<T> {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { Debug.fmt(&self.value, f) }
+}
+
+implement<T: Display> Display for Wrapping<T> {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { Display.fmt(&self.value, f) }
 }

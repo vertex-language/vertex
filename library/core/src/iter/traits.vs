@@ -632,8 +632,10 @@ public trait Product<A = Self> {
 
 /// Conversion into an `Iterator`.
 public trait IntoIterator {
+    /// The type of the elements being iterated over.
     type Item
-    type IntoIter
+    /// Which kind of iterator this turns into.
+    type IntoIter: Iterator<Item = Self.Item>
 
     @lang("intoIter")
     func intoIter(self) -> Self.IntoIter

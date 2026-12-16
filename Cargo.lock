@@ -468,6 +468,7 @@ dependencies = [
  "vsc_session",
  "vsc_span",
  "vsc_trait_selection",
+ "vsc_ty_utils",
 ]
 
 [[package]]

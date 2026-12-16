@@ -1,6 +1,13 @@
 /// Primitive traits and types representing basic properties of types (`core/marker`).
 package marker
 
+import { Clone } from "core/clone"
+import { Eq, Ord, Ordering, PartialEq, PartialOrd } from "core/cmp"
+import { Default } from "core/default"
+import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Hash, Hasher } from "core/hash"
+import { Option } from "core/option"
+
 /// Types whose values can be duplicated simply by copying bits.
 @lang("copy")
 public trait Copy {}
@@ -26,6 +33,36 @@ public trait Unpin {}
 public struct PhantomData<T>
 
 implement<T> Copy for PhantomData<T> {}
+
+implement<T> Clone for PhantomData<T> {
+    func clone(&self) -> PhantomData<T> { PhantomData }
+}
+
+implement<T> Default for PhantomData<T> {
+    func default() -> PhantomData<T> { PhantomData }
+}
+
+implement<T> PartialEq for PhantomData<T> {
+    func eq(&self, other: &PhantomData<T>) -> bool { true }
+}
+
+implement<T> Eq for PhantomData<T> {}
+
+implement<T> PartialOrd for PhantomData<T> {
+    func partialCmp(&self, other: &PhantomData<T>) -> Option<Ordering> { Option.Some(Ordering.Equal) }
+}
+
+implement<T> Ord for PhantomData<T> {
+    func cmp(&self, other: &PhantomData<T>) -> Ordering { Ordering.Equal }
+}
+
+implement<T> Hash for PhantomData<T> {
+    func hash<H: Hasher>(&self, state: &mut H) {}
+}
+
+implement<T> Debug for PhantomData<T> {
+    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr("PhantomData") }
+}
 
 /// A marker type which does not implement `Unpin`.
 public struct PhantomPinned

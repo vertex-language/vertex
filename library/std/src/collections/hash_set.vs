@@ -2,6 +2,7 @@
 
 package collections
 
+import { Borrow } from "core/borrow"
 import { Clone } from "core/clone"
 import { PartialEq, Eq } from "core/cmp"
 import { Default } from "core/default"
@@ -63,12 +64,12 @@ implement<T: Hash + Eq, S: BuildHasher> HashSet<T, S> {
     }
 
     /// Returns `true` if the set contains `value`.
-    public func contains(&self, value: &T) -> bool {
+    public func contains<Q: ?Sized + Hash + Eq>(&self, value: &Q) -> bool where T: Borrow<Q> {
         self.map.containsKey(value)
     }
 
     /// Removes a value from the set. Returns `true` if it was present.
-    public func remove(&mut self, value: &T) -> bool {
+    public func remove<Q: ?Sized + Hash + Eq>(&mut self, value: &Q) -> bool where T: Borrow<Q> {
         self.map.remove(value).isSome()
     }
 
@@ -133,22 +134,11 @@ implement<T: Hash + Eq, S: BuildHasher> Eq for HashSet<T, S> {}
 
 implement<T: Debug, S> Debug for HashSet<T, S> {
     func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeChar('{')?
-        var first = true
-        var it = self.iter()
-        loop {
-            match it.next() {
-                Option.Some(v) => {
-                    if !first {
-                        f.writeStr(", ")?
-                    }
-                    first = false
-                    Debug.fmt(v, f)?
-                }
-                Option.None => break
-            }
+        var set = f.debugSet()
+        for x in self.iter() {
+            set.entry(x)
         }
-        f.writeChar('}')
+        set.finish()
     }
 }
 

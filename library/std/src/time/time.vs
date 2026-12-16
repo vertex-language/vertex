@@ -10,6 +10,7 @@ import { Clone } from "core/clone"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
 import { Debug, Formatter, Result as FmtResult } from "core/fmt"
 import { Duration, NANOS_PER_SEC } from "core/time"
+import { Add } from "core/ops"
 import { AtomicBool, AtomicInt64, Ordering as AtomicOrder } from "core/sync/atomic"
 import { lastErrno } from "std/io"
 @cfg(target_os = "windows")
@@ -293,6 +294,23 @@ implement Ord for Timestamp {
 }
 
 implement Timestamp {
+    /// 1970-01-01T00:00:00Z, the moment timestamps count from.
+    public const UNIX_EPOCH: Timestamp = Timestamp { secs: 0, nanos: 0 }
+
+    /// The timestamp `dur` later, or `None` past what a `Timestamp` holds.
+    public func checkedAdd(&self, dur: Duration) -> Option<Timestamp> {
+        if dur.asSecs() > int64.MAX as uint64 {
+            return Option.None
+        }
+        var secs = self.secs.checkedAdd(dur.asSecs() as int64)?
+        var nanos = self.nanos + dur.subsecNanos() as int64
+        if nanos >= 1000000000 {
+            nanos -= 1000000000
+            secs = secs.checkedAdd(1)?
+        }
+        Option.Some(Timestamp { secs, nanos })
+    }
+
     /// Returns the current wall-clock timestamp.
     public func now() -> Timestamp {
         var ts = Timespec { tvSec: 0, tvNsec: 0 }
@@ -316,6 +334,12 @@ implement Timestamp {
             Duration.new(self.secs as uint64, self.nanos as uint32)
         }
     }
+}
+
+implement Add<Duration> for Timestamp {
+    type Output = Timestamp
+    @trackCaller
+    func add(self, dur: Duration) -> Timestamp { self.checkedAdd(dur).expect("overflow when adding duration to timestamp") }
 }
 
 implement Debug for Timestamp {

@@ -281,6 +281,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             Operand::Constant(c) => {
                 let ty = instance.instantiate_ty(self.cx.tcx, c.ty);
                 let val = match c.value {
+                    ConstValue::Promoted(p) => return crate::consts::codegen_promoted(self.cx, p, instance.args, ty),
                     ConstValue::Unevaluated(d, args) => {
                         ConstValue::Unevaluated(d, instance.instantiate_args(self.cx.tcx, args))
                     }

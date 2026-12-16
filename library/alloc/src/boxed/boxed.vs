@@ -1,6 +1,7 @@
 /// The `Box<T>` type for heap allocation (`alloc/boxed`, Rust's `alloc::boxed`).
 package boxed
 
+import { From } from "core/convert"
 import { Layout } from "core/alloc"
 import { Send, Sync } from "core/marker"
 import { alloc, dealloc, handleAllocError } from "alloc/alloc"
@@ -145,4 +146,8 @@ implement<T: Hash> Hash for Box<T> {
     func hash<H: Hasher>(&self, state: &mut H) {
         (**self).hash(state)
     }
+}
+
+implement<T> From<T> for Box<T> {
+    func from(value: T) -> Box<T> { Box.new(value) }
 }

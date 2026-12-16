@@ -621,6 +621,18 @@ impl<'a, 'tcx> Dec<'a, 'tcx> for BasicBlock {
     }
 }
 
+impl<'tcx> Enc<'tcx> for Promoted<'tcx> {
+    fn enc(&self, e: &mut EncodeContext<'_, 'tcx>) {
+        self.0.enc(e);
+    }
+}
+impl<'a, 'tcx> Dec<'a, 'tcx> for Promoted<'tcx> {
+    fn dec(d: &mut DecodeContext<'a, 'tcx>) -> Self {
+        let body = Body::dec(d);
+        Promoted(d.tcx().alloc_mir(body))
+    }
+}
+
 fieldless! {
     BinOp { Add, Sub, Mul, Div, Rem, BitXor, BitAnd, BitOr, Shl, Shr, Eq, Lt, Le, Ne, Ge, Gt, Offset }
     UnOp { Not, Neg }
@@ -658,7 +670,7 @@ enums! {
         Subslice { from, to, from_end }, Downcast(v),
     }
     Operand<'tcx> { Copy(p), Move(p), Constant(c) }
-    ConstValue<'tcx> { Scalar(bits), ZeroSized, Str(s), ByteStr(b), Unevaluated(def, args), StaticRef(def), Ty(c) }
+    ConstValue<'tcx> { Scalar(bits), ZeroSized, Str(s), ByteStr(b), Unevaluated(def, args), Promoted(p), StaticRef(def), Ty(c) }
     CastKind {
         IntToInt, IntToFloat, FloatToInt, FloatToFloat, PtrToPtr, PointerExposeProvenance,
         PointerWithExposedProvenance, PointerCoercion(c),

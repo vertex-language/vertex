@@ -274,7 +274,13 @@ impl<'tcx> TyCtxt<'tcx> {
         if let Some(cs) = self.loaded(def) {
             return cs.has_body(def);
         }
-        def.as_local().is_some_and(|l| self.body_owned_by(l).is_some())
+        self.is_ctor_fn(def) || def.as_local().is_some_and(|l| self.body_owned_by(l).is_some())
+    }
+
+    /// Whether `def` is the constructor of a tuple struct or variant, which
+    /// is a function: `numbers.map(Value.Number)`. Its body is made up.
+    pub fn is_ctor_fn(self, def: DefId) -> bool {
+        matches!(self.def_kind(def), DefKind::Ctor(_, vsc_hir::def::CtorKind::Fn))
     }
 
     /// The name in an `@intrinsic("name")` attribute on `def`.
@@ -789,6 +795,10 @@ impl<'tcx> TyCtxt<'tcx> {
     }
 
     /// A body's MIR, as built from THIR.
+    pub fn alloc_mir(self, body: crate::mir::Body<'tcx>) -> &'tcx crate::mir::Body<'tcx> {
+        self.gcx.arena.mir.alloc(body)
+    }
+
     pub fn mir_built(self, def: DefId) -> &'tcx crate::mir::Body<'tcx> {
         self.caches.mir_built.get(
             def,

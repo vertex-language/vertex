@@ -12,6 +12,7 @@ import { sliceLen, sizeOf } from "core/intrinsics"
 import { swap as ptrSwap, copy as ptrCopy, copyNonoverlapping, write as ptrWrite } from "core/ptr"
 import { MaybeUninit } from "core/mem"
 import { Copy } from "core/marker"
+import { Default } from "core/default"
 import { Clone } from "core/clone"
 import { panicMsg } from "core/panicking"
 
@@ -1087,6 +1088,10 @@ implement<T> IndexMut<RangeToInclusive<uint>> for [T] {
 }
 
 implement<T: Eq> Eq for [T] {}
+
+implement<a, T> Default for &a [T] {
+    func default() -> &a [T] { &[] }
+}
 
 /// Slices compare lexicographically: element by element, then by length.
 implement<T: PartialOrd> PartialOrd for [T] {

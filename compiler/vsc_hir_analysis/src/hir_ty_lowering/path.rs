@@ -180,8 +180,15 @@ impl<'tcx> ItemCtxt<'tcx> {
         if base_ty == tcx.types.error {
             return base_ty;
         }
-        let candidates: Vec<TraitRef<'tcx>> = match *base_ty.kind() {
-            TyKind::Param(p) => self.param_bounds(p, base),
+        let candidates: Vec<TraitRef<'tcx>> = match (&base.kind, *base_ty.kind()) {
+            // `Self.Assoc` in `implement Trait for Type` is the trait's.
+            (hir::TyKind::Path(hir::QPath::Resolved(None, path)), _)
+                if let Res::SelfTyAlias { alias_to } = path.res
+                    && let Some(tr) = tcx.impl_trait_ref(alias_to) =>
+            {
+                vec![tr]
+            }
+            (_, TyKind::Param(p)) => self.param_bounds(p, base),
             _ => Vec::new(),
         };
         let mut found: Vec<(TraitRef<'tcx>, DefId)> = Vec::new();

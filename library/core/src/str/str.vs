@@ -3,6 +3,7 @@ package str
 
 import { Option } from "core/option"
 import { Result } from "core/result"
+import { Default } from "core/default"
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
@@ -94,44 +95,14 @@ implement Ord for Str {
     }
 }
 
+implement<a> Default for &a string {
+    func default() -> &a string { "" }
+}
+
 implement Hash for Str {
     func hash<H: Hasher>(&self, state: &mut H) {
         state.write(self.asBytes())
         state.writeU8(0xFF)
-    }
-}
-
-implement<a> Hash for &a string {
-    func hash<H: Hasher>(&self, state: &mut H) {
-        state.write((*self).asBytes())
-        state.writeU8(0xFF)
-    }
-}
-
-implement<a> Eq for &a string {}
-
-implement<a> PartialOrd for &a string {
-    func partialCmp(&self, other: &&a string) -> Option<Ordering> {
-        Option.Some(Ord.cmp(self, other))
-    }
-}
-
-implement<a> Ord for &a string {
-    func cmp(&self, other: &&a string) -> Ordering {
-        let a = (*self).asBytes()
-        let b = (*other).asBytes()
-        let n = if a.len() < b.len() { a.len() } else { b.len() }
-        var i: uint = 0
-        while i < n {
-            if a[i] < b[i] {
-                return Ordering.Less
-            }
-            if a[i] > b[i] {
-                return Ordering.Greater
-            }
-            i += 1
-        }
-        a.len().cmp(&b.len())
     }
 }
 

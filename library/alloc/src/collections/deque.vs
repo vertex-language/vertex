@@ -4,9 +4,10 @@ package collections
 
 import { RawVec } from "alloc/raw_vec"
 import { Clone } from "core/clone"
-import { PartialEq, Eq } from "core/cmp"
+import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
 import { Default } from "core/default"
 import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Hash, Hasher } from "core/hash"
 import { Iterator, IntoIterator, DoubleEndedIterator, ExactSizeIterator, FromIterator } from "core/iter"
 import { sizeOf, needsDrop } from "core/mem"
 import { Drop, Index, IndexMut } from "core/ops"
@@ -245,18 +246,54 @@ implement<T: PartialEq> PartialEq for Deque<T> {
 
 implement<T: Eq> Eq for Deque<T> {}
 
-implement<T: Debug> Debug for Deque<T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeChar('[')?
+implement<T: PartialOrd> PartialOrd for Deque<T> {
+    func partialCmp(&self, other: &Deque<T>) -> Option<Ordering> {
+        let shorter = if self.len < other.len { self.len } else { other.len }
         var i: uint = 0
-        while i < self.len {
-            if i > 0 {
-                f.writeStr(", ")?
+        while i < shorter {
+            match self[i].partialCmp(&other[i]) {
+                Option.Some(Ordering.Equal) => {}
+                unequal => return unequal
             }
-            Debug.fmt(&self[i], f)?
             i += 1
         }
-        f.writeChar(']')
+        self.len.partialCmp(&other.len)
+    }
+}
+
+implement<T: Ord> Ord for Deque<T> {
+    func cmp(&self, other: &Deque<T>) -> Ordering {
+        let shorter = if self.len < other.len { self.len } else { other.len }
+        var i: uint = 0
+        while i < shorter {
+            match self[i].cmp(&other[i]) {
+                Ordering.Equal => {}
+                unequal => return unequal
+            }
+            i += 1
+        }
+        self.len.cmp(&other.len)
+    }
+}
+
+implement<T: Hash> Hash for Deque<T> {
+    func hash<H: Hasher>(&self, state: &mut H) {
+        state.writeUint(self.len)
+        var i: uint = 0
+        while i < self.len {
+            self[i].hash(state)
+            i += 1
+        }
+    }
+}
+
+implement<T: Debug> Debug for Deque<T> {
+    func fmt(&self, f: &mut Formatter) -> FmtResult {
+        var list = f.debugList()
+        for x in self.iter() {
+            list.entry(x)
+        }
+        list.finish()
     }
 }
 

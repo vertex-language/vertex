@@ -1,6 +1,7 @@
 /// Thread-safe reference-counting pointers (`alloc/sync`).
 package sync
 
+import { From } from "core/convert"
 import { Send, Sync, PhantomData } from "core/marker"
 import { Result } from "core/result"
 import { Clone } from "core/clone"
@@ -185,4 +186,8 @@ implement<T: Debug> Debug for Arc<T> {
     func fmt(&self, f: &mut Formatter) -> FmtResult {
         Debug.fmt(self.deref(), f)
     }
+}
+
+implement<T> From<T> for Arc<T> {
+    func from(value: T) -> Arc<T> { Arc.new(value) }
 }

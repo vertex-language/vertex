@@ -311,6 +311,22 @@ implement<a, b, A: PartialEq<B>, B> PartialEq<&b B> for &a A {
     }
 }
 
+// A reference compares, orders and hashes as what it refers to.
+
+implement<a, T: ?Sized + Eq> Eq for &a T {}
+
+implement<a, T: ?Sized + PartialOrd> PartialOrd for &a T {
+    func partialCmp(&self, other: &&a T) -> Option<Ordering> { (**self).partialCmp(*other) }
+}
+
+implement<a, T: ?Sized + Ord> Ord for &a T {
+    func cmp(&self, other: &&a T) -> Ordering { (**self).cmp(*other) }
+}
+
+implement<a, T: ?Sized + Hash> Hash for &a T {
+    func hash<H: Hasher>(&self, state: &mut H) { (**self).hash(state) }
+}
+
 /// A helper struct for reverse ordering.
 public struct Reverse<T> {
     public value: T

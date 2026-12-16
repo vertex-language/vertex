@@ -1,9 +1,10 @@
 /// A contiguous growable array type (`alloc/vec`, Rust's `alloc::vec`).
 package vec
 
+import { From } from "core/convert"
 import { RawVec } from "alloc/raw_vec"
 import { Clone } from "core/clone"
-import { PartialEq, Eq } from "core/cmp"
+import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
 import { Default } from "core/default"
 import { Debug, Formatter, Result as FmtResult } from "core/fmt"
 import { Hash, Hasher } from "core/hash"
@@ -515,6 +516,14 @@ implement<T: PartialEq<U>, U> PartialEq<Vec<U>> for Vec<T> {
 
 implement<T: Eq> Eq for Vec<T> {}
 
+implement<T: PartialOrd> PartialOrd for Vec<T> {
+    func partialCmp(&self, other: &Vec<T>) -> Option<Ordering> { self.asSlice().partialCmp(other.asSlice()) }
+}
+
+implement<T: Ord> Ord for Vec<T> {
+    func cmp(&self, other: &Vec<T>) -> Ordering { self.asSlice().cmp(other.asSlice()) }
+}
+
 implement<T: Hash> Hash for Vec<T> {
     func hash<H: Hasher>(&self, state: &mut H) {
         state.writeUint(self.len)
@@ -528,16 +537,7 @@ implement<T: Hash> Hash for Vec<T> {
 
 implement<T: Debug> Debug for Vec<T> {
     func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeChar('[')?
-        var i: uint = 0
-        while i < self.len {
-            if i > 0 {
-                f.writeStr(", ")?
-            }
-            Debug.fmt(&self[i], f)?
-            i += 1
-        }
-        f.writeChar(']')
+        Debug.fmt(self.asSlice(), f)
     }
 }
 
@@ -695,4 +695,36 @@ implement<T> Extend<T> for Vec<T> {
             }
         }
     }
+}
+
+implement<a, T: Clone> From<&a [T]> for Vec<T> {
+    func from(items: &a [T]) -> Vec<T> { items.toVec() }
+}
+
+implement<T, const N: uint> From<[T; N]> for Vec<T> {
+    func from(items: [T; N]) -> Vec<T> { items.intoIter().collect() }
+}
+
+implement<T: PartialEq<U>, U, const N: uint> PartialEq<[U; N]> for Vec<T> {
+    func eq(&self, other: &[U; N]) -> bool { self[..] == other[..] }
+}
+
+implement<a, T: PartialEq<U>, U, const N: uint> PartialEq<&a [U; N]> for Vec<T> {
+    func eq(&self, other: &&a [U; N]) -> bool { self[..] == other[..] }
+}
+
+implement<T: PartialEq<U>, U> PartialEq<[U]> for Vec<T> {
+    func eq(&self, other: &[U]) -> bool { self[..] == *other }
+}
+
+implement<a, T: PartialEq<U>, U> PartialEq<&a [U]> for Vec<T> {
+    func eq(&self, other: &&a [U]) -> bool { self[..] == **other }
+}
+
+implement<T: PartialEq<U>, U> PartialEq<Vec<U>> for [T] {
+    func eq(&self, other: &Vec<U>) -> bool { *self == other[..] }
+}
+
+implement<a, T: PartialEq<U>, U> PartialEq<Vec<U>> for &a [T] {
+    func eq(&self, other: &Vec<U>) -> bool { **self == other[..] }
 }

@@ -3,13 +3,14 @@
 package collections
 
 import { Vec } from "alloc/vec"
+import { Borrow } from "core/borrow"
 import { Clone } from "core/clone"
 import { PartialEq, Eq } from "core/cmp"
 import { Default } from "core/default"
 import { Debug, Formatter, Result as FmtResult } from "core/fmt"
 import { Hash, Hasher, BuildHasher } from "core/hash"
 import { Iterator, IntoIterator, FromIterator, Extend } from "core/iter"
-import { FnOnce } from "core/ops"
+import { FnOnce, Index } from "core/ops"
 import { Option } from "core/option"
 import { replace } from "core/mem"
 import { RandomState } from "std/hash"
@@ -20,7 +21,7 @@ enum Bucket<K, V> {
     Occupied(uint64, K, V)
 }
 
-func hashKey<K: Hash, S: BuildHasher>(builder: &S, key: &K) -> uint64 {
+func hashKey<K: ?Sized + Hash, S: BuildHasher>(builder: &S, key: &K) -> uint64 {
     var h = builder.buildHasher()
     key.hash(&mut h)
     h.finish()
@@ -160,7 +161,7 @@ implement<K: Hash + Eq, V, S: BuildHasher> HashMap<K, V, S> {
         }
     }
 
-    func findSlot(&self, key: &K, h: uint64) -> Option<uint> {
+    func findSlot<Q: ?Sized + Eq>(&self, key: &Q, h: uint64) -> Option<uint> where K: Borrow<Q> {
         let cap = self.buckets.len()
         if cap == 0 {
             return Option.None
@@ -173,8 +174,11 @@ implement<K: Hash + Eq, V, S: BuildHasher> HashMap<K, V, S> {
                 Bucket.Empty => return Option.None
                 Bucket.Deleted => {}
                 Bucket.Occupied(bh, bk, _) => {
-                    if *bh == h && PartialEq.eq(bk, key) {
-                        return Option.Some(idx)
+                    if *bh == h {
+                        let found: &Q = bk.borrow()
+                        if found.eq(key) {
+                            return Option.Some(idx)
+                        }
                     }
                 }
             }
@@ -230,7 +234,7 @@ implement<K: Hash + Eq, V, S: BuildHasher> HashMap<K, V, S> {
     }
 
     /// Returns a reference to the value corresponding to `key`.
-    public func get<a>(&a self, key: &K) -> Option<&a V> {
+    public func get<a, Q: ?Sized + Hash + Eq>(&a self, key: &Q) -> Option<&a V> where K: Borrow<Q> {
         let h = hashKey(&self.hashBuilder, key)
         match self.findSlot(key, h) {
             Option.Some(idx) => match &self.buckets[idx] {
@@ -242,7 +246,7 @@ implement<K: Hash + Eq, V, S: BuildHasher> HashMap<K, V, S> {
     }
 
     /// Returns a mutable reference to the value corresponding to `key`.
-    public func getMut<a>(&a mut self, key: &K) -> Option<&a mut V> {
+    public func getMut<a, Q: ?Sized + Hash + Eq>(&a mut self, key: &Q) -> Option<&a mut V> where K: Borrow<Q> {
         let h = hashKey(&self.hashBuilder, key)
         match self.findSlot(key, h) {
             Option.Some(idx) => match &mut self.buckets[idx] {
@@ -254,13 +258,13 @@ implement<K: Hash + Eq, V, S: BuildHasher> HashMap<K, V, S> {
     }
 
     /// Returns `true` if the map contains a value for `key`.
-    public func containsKey(&self, key: &K) -> bool {
+    public func containsKey<Q: ?Sized + Hash + Eq>(&self, key: &Q) -> bool where K: Borrow<Q> {
         let h = hashKey(&self.hashBuilder, key)
         self.findSlot(key, h).isSome()
     }
 
     /// Removes `key` from the map, returning the value if it was present.
-    public func remove(&mut self, key: &K) -> Option<V> {
+    public func remove<Q: ?Sized + Hash + Eq>(&mut self, key: &Q) -> Option<V> where K: Borrow<Q> {
         let h = hashKey(&self.hashBuilder, key)
         match self.findSlot(key, h) {
             Option.Some(idx) => {
@@ -413,24 +417,11 @@ implement<K: Hash + Eq, V: Eq, S: BuildHasher> Eq for HashMap<K, V, S> {}
 
 implement<K: Debug, V: Debug, S> Debug for HashMap<K, V, S> {
     func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeChar('{')?
-        var first = true
-        var it = self.iter()
-        loop {
-            match it.next() {
-                Option.Some((k, v)) => {
-                    if !first {
-                        f.writeStr(", ")?
-                    }
-                    first = false
-                    Debug.fmt(k, f)?
-                    f.writeStr(": ")?
-                    Debug.fmt(v, f)?
-                }
-                Option.None => break
-            }
+        var map = f.debugMap()
+        for (k, v) in self.iter() {
+            map.entry(k, v)
         }
-        f.writeChar('}')
+        map.finish()
     }
 }
 
@@ -559,4 +550,11 @@ implement<K: Hash + Eq, V, S: BuildHasher> Extend<(K, V)> for HashMap<K, V, S> {
             }
         }
     }
+}
+
+/// The value of a key that's known to be there. Panics if it isn't.
+implement<a, K: Hash + Eq + Borrow<Q>, Q: ?Sized + Hash + Eq, V, S: BuildHasher> Index<&a Q> for HashMap<K, V, S> {
+    type Output = V
+    @trackCaller
+    func index(&self, key: &a Q) -> &V { self.get(key).expect("no entry found for key") }
 }

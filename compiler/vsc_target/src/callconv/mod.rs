@@ -386,7 +386,13 @@ impl<'a, Ty> FnAbi<'a, Ty> {
             }
             match arg.layout.backend_repr {
                 BackendRepr::Scalar(_) => {}
-                BackendRepr::ScalarPair { .. } => {}
+                // A pair is two registers. A 128-bit integer takes two by
+                // itself, so with one of those it goes in memory.
+                BackendRepr::ScalarPair { a, b, .. } => {
+                    if a.size(cx.data_layout()).bits().max(b.size(cx.data_layout()).bits()) > spec.pointer_width as u64 {
+                        arg.make_indirect();
+                    }
+                }
                 BackendRepr::SimdVector { .. } => {
                     if arg.layout.size.bits() > 128 {
                         arg.make_indirect();
