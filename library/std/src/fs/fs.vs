@@ -81,6 +81,11 @@ const DT_DIR: uint8 = 4
 const DT_REG: uint8 = 8
 const DT_LNK: uint8 = 10
 
+const LOCK_SH: c_int = 1
+const LOCK_EX: c_int = 2
+const LOCK_NB: c_int = 4
+const LOCK_UN: c_int = 8
+
 /// `EINVAL`, or on Windows `ERROR_INVALID_PARAMETER`.
 @cfg(not(target_os = "windows"))
 const INVALID_ARGUMENT: int32 = 22
@@ -94,6 +99,7 @@ unsafe extern "C" {
     func read(fd: c_int, buf: *mut uint8, count: uint) -> int
     func write(fd: c_int, buf: *const uint8, count: uint) -> int
     func fsync(fd: c_int) -> c_int
+    func flock(fd: c_int, operation: c_int) -> c_int
     func lseek(fd: c_int, offset: int64, whence: c_int) -> int64
     func ftruncate(fd: c_int, len: int64) -> c_int
     func access(path: *const uint8, mode: c_int) -> c_int
@@ -259,6 +265,7 @@ public struct OpenOptions {
     truncateFlag: bool
     createFlag: bool
     createNewFlag: bool
+    fileMode: uint32
 }
 
 implement OpenOptions {
@@ -270,6 +277,7 @@ implement OpenOptions {
             truncateFlag: false,
             createFlag: false,
             createNewFlag: false,
+            fileMode: 0o644,
         }
     }
 
@@ -279,6 +287,7 @@ implement OpenOptions {
     public func truncate(&mut self, v: bool) -> &mut OpenOptions { self.truncateFlag = v; self }
     public func create(&mut self, v: bool) -> &mut OpenOptions { self.createFlag = v; self }
     public func createNew(&mut self, v: bool) -> &mut OpenOptions { self.createNewFlag = v; self }
+    public func mode(&mut self, mode: uint32) -> &mut OpenOptions { self.fileMode = mode; self }
 
     /// Opens a file at `path` with the configured options, on the blocking
     /// pool.
@@ -308,8 +317,8 @@ implement OpenOptions {
             flags = flags | O_CREAT
         }
         let cpath = cStringBytes(path)
-        // The mode (0o644) is used only when the file is created.
-        let fd = unsafe { open(cpath.asPtr(), flags, 420 as c_int) }
+        // The mode (0o644 by default) is used only when the file is created.
+        let fd = unsafe { open(cpath.asPtr(), flags, self.fileMode as c_int) }
         if fd < 0 {
             CoreResult.Err(Error.lastOsError())
         } else {
@@ -528,6 +537,87 @@ implement File {
     public func metadataBlocking(&self) -> Result<Metadata> {
         statFd(self.fd.raw)
     }
+
+    /// Acquires an exclusive advisory lock on this file, waiting until it is
+    /// available (`flock(LOCK_EX)` / `LockFileEx`).
+    public async func lock(&mut self) -> Result<()> {
+        self.settle().await?
+        let fd = self.fd.clone()
+        match self.run(func() -> Done { Done.Finished(flockFd(fd.raw, LOCK_EX)) }).await {
+            Done.Finished(r) => r
+            _ => panic("unexpected job result")
+        }
+    }
+
+    /// Acquires an exclusive advisory lock on this file, blocking the current thread.
+    public func lockBlocking(&self) -> Result<()> {
+        flockFd(self.fd.raw, LOCK_EX)
+    }
+
+    /// Acquires a shared advisory lock on this file, waiting until it is
+    /// available (`flock(LOCK_SH)` / `LockFileEx`).
+    public async func lockShared(&mut self) -> Result<()> {
+        self.settle().await?
+        let fd = self.fd.clone()
+        match self.run(func() -> Done { Done.Finished(flockFd(fd.raw, LOCK_SH)) }).await {
+            Done.Finished(r) => r
+            _ => panic("unexpected job result")
+        }
+    }
+
+    /// Acquires a shared advisory lock on this file, blocking the current thread.
+    public func lockSharedBlocking(&self) -> Result<()> {
+        flockFd(self.fd.raw, LOCK_SH)
+    }
+
+    /// Tries to acquire an exclusive advisory lock without blocking. Returns
+    /// an error with `ErrorKind.WouldBlock` if the lock is already held.
+    public async func tryLock(&mut self) -> Result<()> {
+        self.settle().await?
+        let fd = self.fd.clone()
+        match self.run(func() -> Done { Done.Finished(flockFd(fd.raw, LOCK_EX | LOCK_NB)) }).await {
+            Done.Finished(r) => r
+            _ => panic("unexpected job result")
+        }
+    }
+
+    /// Tries to acquire an exclusive advisory lock without blocking. Returns
+    /// an error with `ErrorKind.WouldBlock` if the lock is already held.
+    public func tryLockBlocking(&self) -> Result<()> {
+        flockFd(self.fd.raw, LOCK_EX | LOCK_NB)
+    }
+
+    /// Tries to acquire a shared advisory lock without blocking. Returns
+    /// an error with `ErrorKind.WouldBlock` if an exclusive lock is held.
+    public async func tryLockShared(&mut self) -> Result<()> {
+        self.settle().await?
+        let fd = self.fd.clone()
+        match self.run(func() -> Done { Done.Finished(flockFd(fd.raw, LOCK_SH | LOCK_NB)) }).await {
+            Done.Finished(r) => r
+            _ => panic("unexpected job result")
+        }
+    }
+
+    /// Tries to acquire a shared advisory lock without blocking. Returns
+    /// an error with `ErrorKind.WouldBlock` if an exclusive lock is held.
+    public func tryLockSharedBlocking(&self) -> Result<()> {
+        flockFd(self.fd.raw, LOCK_SH | LOCK_NB)
+    }
+
+    /// Releases any advisory lock held on this file (`flock(LOCK_UN)` / `UnlockFileEx`).
+    public async func unlock(&mut self) -> Result<()> {
+        self.settle().await?
+        let fd = self.fd.clone()
+        match self.run(func() -> Done { Done.Finished(flockFd(fd.raw, LOCK_UN)) }).await {
+            Done.Finished(r) => r
+            _ => panic("unexpected job result")
+        }
+    }
+
+    /// Releases any advisory lock held on this file, blocking the current thread.
+    public func unlockBlocking(&self) -> Result<()> {
+        flockFd(self.fd.raw, LOCK_UN)
+    }
 }
 
 func readFd(fd: c_int, len: uint) -> Result<Vec<uint8>> {
@@ -609,6 +699,18 @@ func statFd(fd: c_int) -> Result<Metadata> {
         CoreResult.Err(Error.lastOsError())
     } else {
         CoreResult.Ok(decodeStatBuf(&buf))
+    }
+}
+
+func flockFd(fd: c_int, op: c_int) -> Result<()> {
+    loop {
+        if unsafe { flock(fd, op) } == 0 {
+            return CoreResult.Ok(())
+        }
+        let e = Error.lastOsError()
+        if e.kind() != ErrorKind.Interrupted {
+            return CoreResult.Err(e)
+        }
     }
 }
 
@@ -1206,6 +1308,23 @@ unsafe func close(fd: c_int) -> c_int {
 @cfg(target_os = "windows")
 unsafe func fsync(fd: c_int) -> c_int {
     if unsafe { sys.FlushFileBuffers(fd as sys.Handle) } != 0 { 0 } else { -1 }
+}
+
+@cfg(target_os = "windows")
+unsafe func flock(fd: c_int, operation: c_int) -> c_int {
+    var overlapped: [uint8; 32] = [0; 32]
+    if (operation & LOCK_UN) != 0 {
+        if unsafe { sys.UnlockFileEx(fd as sys.Handle, 0, 0xFFFF_FFFF, 0xFFFF_FFFF, overlapped.asMutPtr()) } != 0 { 0 } else { -1 }
+    } else {
+        var flags: uint32 = 0
+        if (operation & LOCK_EX) != 0 {
+            flags = flags | 2 // LOCKFILE_EXCLUSIVE_LOCK
+        }
+        if (operation & LOCK_NB) != 0 {
+            flags = flags | 1 // LOCKFILE_FAIL_IMMEDIATELY
+        }
+        if unsafe { sys.LockFileEx(fd as sys.Handle, flags, 0, 0xFFFF_FFFF, 0xFFFF_FFFF, overlapped.asMutPtr()) } != 0 { 0 } else { -1 }
+    }
 }
 
 @cfg(target_os = "windows")

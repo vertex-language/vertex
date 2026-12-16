@@ -165,6 +165,8 @@ unsafe extern "C" {
     internal func FindFirstFileW(pattern: *const uint16, data: *mut uint8) -> Handle
     internal func FindNextFileW(h: Handle, data: *mut uint8) -> Bool
     internal func FindClose(h: Handle) -> Bool
+    internal func LockFileEx(h: Handle, flags: uint32, reserved: uint32, nLow: uint32, nHigh: uint32, overlapped: *mut uint8) -> Bool
+    internal func UnlockFileEx(h: Handle, reserved: uint32, nLow: uint32, nHigh: uint32, overlapped: *mut uint8) -> Bool
 
     // Winsock (ws2_32)
     internal func WSAStartup(version: uint16, data: *mut uint8) -> c_int

@@ -345,6 +345,7 @@ func decodeErrorKind(code: int32) -> ErrorKind {
         336 => ErrorKind.IsADirectory // ERROR_DIRECTORY_NOT_SUPPORTED
         145 => ErrorKind.DirectoryNotEmpty // ERROR_DIR_NOT_EMPTY
         19 => ErrorKind.ReadOnlyFilesystem // ERROR_WRITE_PROTECT
+        33 => ErrorKind.WouldBlock // ERROR_LOCK_VIOLATION
         39 | 112 => ErrorKind.StorageFull // ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL
         132 => ErrorKind.NotSeekable // ERROR_SEEK_ON_DEVICE
         1295 => ErrorKind.QuotaExceeded // ERROR_DISK_QUOTA_EXCEEDED
