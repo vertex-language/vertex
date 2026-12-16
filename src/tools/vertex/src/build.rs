@@ -95,8 +95,11 @@ fn scaffold_project(dir: &Path, name: &str, lib: bool) -> Result<(), String> {
             name: name.to_string(),
             version: "0.1.0".to_string(),
             vertex: Some("0.1".to_string()),
+            is_macro: false,
         }),
         workspace: None,
+        options: Default::default(),
+        features: Default::default(),
         dependencies: Default::default(),
         cfgs: Default::default(),
         links: Vec::new(),
@@ -148,6 +151,26 @@ fn profile_subdir(release: bool, gpu_check: bool) -> &'static str {
         (true, false) => "release",
         (false, false) => "debug",
     }
+}
+
+/// The features the command line asks for, set once by `main`.
+static FEATURES: std::sync::OnceLock<resolve::FeatureRequest> = std::sync::OnceLock::new();
+
+pub fn set_features(request: resolve::FeatureRequest) {
+    let _ = FEATURES.set(request);
+}
+
+/// Resolves `m`'s dependencies for this build and turns features on: the
+/// graph to build with, and the module's own features.
+fn resolve_for_build(dir: &Path, m: &Manifest, lock_path: &Path) -> Result<(ResolvedGraph, Vec<String>), String> {
+    let mut graph = resolve::resolve(dir, m, lock_path, UpdateMode::Locked, false)?;
+    let features = resolve::activate(&mut graph, m, FEATURES.get().unwrap_or(&Default::default()))?;
+    Ok((graph, features))
+}
+
+/// `--cfg feature="NAME"` for each feature.
+fn feature_cfgs(features: &[String]) -> Vec<String> {
+    features.iter().flat_map(|f| ["--cfg".to_string(), format!("feature=\"{f}\"")]).collect()
 }
 
 pub fn cmd_build(release: bool, gpu_check: bool) -> Result<(), String> {
@@ -215,7 +238,7 @@ fn build_module(
     which: Build<'_>,
 ) -> Result<Vec<(Program, PathBuf)>, String> {
     let module = m.module.as_ref().ok_or("`vs.mod` has no `module` line")?;
-    let graph = resolve::resolve(dir, m, lock_path, UpdateMode::Locked, false)?;
+    let (graph, features) = resolve_for_build(dir, m, lock_path)?;
     let targets = targets_of(dir, module)?;
     let profile_dir = target_root.join(profile_subdir(release, gpu_check));
     fs::create_dir_all(&profile_dir)
@@ -233,7 +256,9 @@ fn build_module(
     if let Some(lib_src) = &targets.lib {
         // With a library, every program is a folder under it that imports it.
         let uses_lib = !programs.is_empty();
-        let (out, emit) = if uses_lib {
+        let (out, emit) = if module.is_macro {
+            (profile_dir.join(format!("{}-macros{}", stem.replace('-', "_"), std::env::consts::EXE_SUFFIX)), None)
+        } else if uses_lib {
             (own_metadata(&profile_dir, &module.name), Some("metadata"))
         } else {
             (profile_dir.join(format!("lib{}.vlib", stem.replace('-', "_"))), None)
@@ -241,7 +266,7 @@ fn build_module(
         run_vsc(&VscInvocation {
             input: lib_src,
             crate_name: &module.name,
-            crate_type: "lib",
+            crate_type: if module.is_macro { "proc-macro" } else { "lib" },
             output: &out,
             release,
             test: false,
@@ -249,7 +274,9 @@ fn build_module(
             graph: &graph,
             deps_from: Some(&profile_dir),
             extra_extern: None,
+            extra_is_macro: false,
             emit,
+            features: &features,
         })?;
         if uses_lib {
             lib_meta = Some(out);
@@ -280,7 +307,9 @@ fn build_module(
             graph: &graph,
             deps_from: Some(&profile_dir),
             extra_extern: lib_meta.as_deref().map(|meta| (module.name.as_str(), meta)),
+            extra_is_macro: false,
             emit: None,
+            features: &features,
         })?;
         built.push((p.clone(), out));
     }
@@ -323,7 +352,9 @@ pub fn cmd_run(file: Option<&str>, program_dir: Option<&str>, release: bool, gpu
             graph: &empty,
             deps_from: None,
             extra_extern: None,
+            extra_is_macro: false,
             emit: None,
+            features: &[],
         });
         if let Err(e) = compile_res {
             let _ = fs::remove_dir_all(&tmp_dir);
@@ -410,7 +441,7 @@ fn test_module(
     gpu_check: bool,
 ) -> Result<ExitCode, String> {
     let module = m.module.as_ref().ok_or("`vs.mod` has no `module` line")?;
-    let graph = resolve::resolve(dir, m, lock_path, UpdateMode::Locked, false)?;
+    let (graph, features) = resolve_for_build(dir, m, lock_path)?;
     let targets = targets_of(dir, module)?;
     let profile_dir = target_root.join(profile_subdir(release, gpu_check)).join("deps");
     fs::create_dir_all(&profile_dir)
@@ -441,15 +472,40 @@ fn test_module(
         graph: &graph,
         deps_from: Some(&base_dir),
         extra_extern: None,
+        extra_is_macro: false,
         emit: None,
+        features: &features,
     })?;
     let code = run_binary(&unit_bin, filters, gpu_check)?;
     if code != ExitCode::SUCCESS {
         return Ok(code);
     }
 
-    // `tests/` is one package, built once against the library.
+    // `tests/` is one package, built once against the library. A macro
+    // module's tests use its macros, as a Rust proc-macro crate's do: they
+    // get the macro server, built first.
     if let (Some(lib_root), Some(test_root)) = (&targets.lib, &targets.tests) {
+        let server = if module.is_macro {
+            let out = base_dir.join(format!("{}-macros{}", stem.replace('-', "_"), std::env::consts::EXE_SUFFIX));
+            run_vsc(&VscInvocation {
+                input: lib_root,
+                crate_name: &module.name,
+                crate_type: "proc-macro",
+                output: &out,
+                release,
+                test: false,
+                gpu_check,
+                graph: &graph,
+                deps_from: Some(&base_dir),
+                extra_extern: None,
+                extra_is_macro: false,
+                emit: None,
+                features: &features,
+            })?;
+            Some(out)
+        } else {
+            None
+        };
         let tests_dir = test_root.parent().unwrap_or(dir);
         let tname = manifest::folder_package(tests_dir).unwrap_or_else(|| "tests".to_string());
         let test_bin = profile_dir.join(if cfg!(windows) { format!("{stem}-it.exe") } else { format!("{stem}-it") });
@@ -463,8 +519,10 @@ fn test_module(
             gpu_check,
             graph: &graph,
             deps_from: Some(&base_dir),
-            extra_extern: Some((&module.name, lib_root)),
+            extra_extern: Some((&module.name, server.as_deref().unwrap_or(lib_root))),
+            extra_is_macro: server.is_some(),
             emit: None,
+            features: &features,
         })?;
         let code = run_binary(&test_bin, filters, gpu_check)?;
         if code != ExitCode::SUCCESS {
@@ -476,11 +534,16 @@ fn test_module(
 }
 
 /// Requires `name` from `spec`, on every target or only where `cfg` holds.
-pub fn cmd_add(name: &str, spec: DepSpec, cfg: Option<Cfg>) -> Result<(), String> {
+pub fn cmd_add(name: &str, spec: DepSpec, cfg: Option<Cfg>, options: manifest::DepOptions) -> Result<(), String> {
     manifest::validate_module_name(name)?;
     let cwd = std::env::current_dir().map_err(|e| format!("could not read current directory: {e}"))?;
     let (dir, mut m) = Manifest::find_from(&cwd)?;
     m.dependencies.insert(name.to_string(), spec);
+    if options.is_plain() {
+        m.options.remove(name);
+    } else {
+        m.options.insert(name.to_string(), options);
+    }
     match cfg {
         Some(c) => m.cfgs.insert(name.to_string(), c),
         None => m.cfgs.remove(name),
@@ -501,6 +564,7 @@ pub fn cmd_remove(name: &str) -> Result<(), String> {
         return Err(format!("dependency `{name}` not found in `vs.mod`"));
     }
     m.cfgs.remove(name);
+    m.options.remove(name);
     m.save(&dir.join("vs.mod"))?;
     let (_, lock_path) = target_and_lock_roots(&dir);
     let _ = resolve::resolve(&dir, &m, &lock_path, UpdateMode::Locked, true)?;
@@ -536,7 +600,18 @@ pub fn cmd_clean() -> Result<(), String> {
 fn dep_metadata(profile_dir: &Path, dep: &ResolvedDep) -> PathBuf {
     // Scoped names (`@acme/web`) hold `/`: escape them into one file name.
     let file_name = dep.name.replace('%', "%25").replace('@', "%40").replace('/', "%2F");
+    // A `type macro` module is a program the compiler runs.
+    if dep.is_macro {
+        return profile_dir.join("deps").join(format!("{file_name}-macros{}", std::env::consts::EXE_SUFFIX));
+    }
     profile_dir.join("deps").join(format!("{file_name}.vmeta"))
+}
+
+/// The flag that hands `dep` to the compiler: `--extern` for a library,
+/// `--proc-macro` for a module of procedural macros.
+fn dep_flag(dep: &ResolvedDep, location: &Path) -> [String; 2] {
+    let flag = if dep.is_macro { "--proc-macro" } else { "--extern" };
+    [flag.to_string(), format!("{}={}", dep.name, location.display())]
 }
 
 /// Builds each dependency once, as its own crate, into metadata
@@ -560,6 +635,7 @@ fn build_dependencies(graph: &ResolvedGraph, profile_dir: &Path, release: bool) 
     }
     for dep in &graph.deps {
         key.update(dep.name.as_bytes());
+        key.update(dep.features.join(",").as_bytes());
         key.update(crate::sha256::hash_package_dir(&dep.dir)?.as_bytes());
     }
     let stamp = crate::sha256::hex(&key.finalize());
@@ -577,15 +653,20 @@ fn build_dependencies(graph: &ResolvedGraph, profile_dir: &Path, release: bool) 
         let root = &dep.lib_root;
         let mut cmd = Command::new(&vsc);
         cmd.arg("--module-name").arg(&dep.name);
-        cmd.arg("--module-type").arg("lib");
-        cmd.arg("--emit=metadata");
+        if dep.is_macro {
+            cmd.arg("--module-type").arg("proc-macro");
+        } else {
+            cmd.arg("--module-type").arg("lib");
+            cmd.arg("--emit=metadata");
+        }
         if release {
             cmd.arg("-O");
         }
+        cmd.args(feature_cfgs(&dep.features));
         // Only what the dependency itself depends on, directly or not: any
         // other package could import this one, which isn't an extern here.
         for other in dependency_closure(graph, dep)? {
-            cmd.arg("--extern").arg(format!("{}={}", other.name, dep_metadata(profile_dir, other).display()));
+            cmd.args(dep_flag(other, &dep_metadata(profile_dir, other)));
         }
         cmd.arg("-o").arg(dep_metadata(profile_dir, dep));
         cmd.arg(root);
@@ -652,8 +733,12 @@ struct VscInvocation<'a> {
     /// The profile folder holding the dependencies' metadata.
     deps_from: Option<&'a Path>,
     extra_extern: Option<(&'a str, &'a Path)>,
+    /// Whether `extra_extern` is a macro server, passed as `--proc-macro`.
+    extra_is_macro: bool,
     /// `--emit` kinds, when not the default.
     emit: Option<&'a str>,
+    /// The module's features that are on.
+    features: &'a [String],
 }
 
 fn run_vsc(inv: &VscInvocation<'_>) -> Result<(), String> {
@@ -673,15 +758,17 @@ fn run_vsc(inv: &VscInvocation<'_>) -> Result<(), String> {
     if let Some(emit) = inv.emit {
         cmd.arg(format!("--emit={emit}"));
     }
+    cmd.args(feature_cfgs(inv.features));
     for dep in &inv.graph.deps {
         let location = match inv.deps_from {
             Some(dir) => dep_metadata(dir, dep),
             None => dep.lib_root.clone(),
         };
-        cmd.arg("--extern").arg(format!("{}={}", dep.name, location.display()));
+        cmd.args(dep_flag(dep, &location));
     }
     if let Some((name, path)) = inv.extra_extern {
-        cmd.arg("--extern").arg(format!("{name}={}", path.display()));
+        let flag = if inv.extra_is_macro { "--proc-macro" } else { "--extern" };
+        cmd.arg(flag).arg(format!("{name}={}", path.display()));
     }
     for lib in &inv.graph.all_link_libs {
         cmd.arg("-l").arg(lib);

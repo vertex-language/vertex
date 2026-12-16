@@ -124,18 +124,22 @@ collide with std. A module can also import its own packages by its own name.
 > Use `vertex new`, `vertex run`, `vertex build`, `vertex test`, and
 > `vertex add` (`--path` or `--git`) to work with modules (`vs.mod` and
 > `vs.sum`); `vertex run file.vs` runs a single file without a manifest.
-> `vs.mod` is written as Go's `go.mod` is: `module geo`, `version 0.1.0`, then
+> `vs.mod` is written as Go's `go.mod` is: `module geo`, `version 0.1.0`, `type macro`
+> for a procedural-macro module, `feature NAME [default] [= item…]` for optional features
+> (unifying across the dependency graph as in Cargo, enabled via `--features`,
+> `--all-features`, `--no-default-features` or `require … optional features a,b nodefault`),
 > `require NAME git URL [tag|branch|rev|dir VALUE]` or `require NAME path DIR`
 > lines (or a `require ( … )` block), `link` for native libraries, and `//` comments.
 > A `require`, block or `link` for some platforms only takes `@cfg(...)` before it,
 > as in source (`@cfg(target_os = "windows") require windows git …`); it may test
 > only the target (`target_os`, `target_family`, `target_arch`, `unix`, `windows`, …).
-> `vsc` stays available for build systems (`--extern NAME=PATH`, `--test`,
-> `--module-type=lib`) and automatically loads `core`, `alloc` and `std`
-> (`"fs"`, `"io"`, `"bytes"`, `"net"`, `"task"`, `"thread"`, `"sync"`,
+> `vsc` stays available for build systems (`--extern NAME=PATH`, `--proc-macro NAME=PATH`,
+> `--test`, `--module-type=lib|proc-macro`) and automatically loads `core`, `alloc` and `std`
+> (`"fs"`, `"io"`, `"bytes"`, `"net"`, `"task"`, `"thread"`, `"sync"`, `"macros"`,
 > `"channel"`, `"time"`, `"collections"`, …).
 
-Imports come in three forms:
+Imports come in three forms, and may be prefixed with `public` or `internal` to re-export
+the imported items or macros (Rust's `pub use`):
 
 1. **Package shorthand (`import "fs"`):** binds the last segment of the path (`fs`) as a package namespace. Best for free-function packages (`fs.readText`, `task.join`).
 2. **Named imports (`import { HashMap } from "collections"`):** brings specific types, traits, functions or `.vsx` components directly into the file's scope, optionally renamed with `as`.
@@ -1713,9 +1717,12 @@ notes about a single file:
 package http
 ```
 Attribute names use `camelCase` (`deadCode`, `mustUse`, `exportName`, `trackCaller`,
-`panicHandler`), while configuration keys such as `target_os` keep Rust's spelling.
-`@derive` supports `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq`, `PartialOrd`, `Ord`,
-`Hash` and `Default` (with `@default` on an enum variant).
+`panicHandler`), while configuration keys such as `target_os` and `feature` keep Rust's
+spelling. In expressions, `cfg(pred)` evaluates to `true` or `false` at compile time
+(Rust's `cfg!`). `@derive` supports built-in `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq`,
+`PartialOrd`, `Ord`, `Hash` and `Default` (with `@default` on an enum variant), as well
+as procedural derives from `type macro` modules. Keywords can be used as raw identifiers
+with `r#name`, as in Rust.
 
 ---
 
@@ -2651,6 +2658,28 @@ call. When the macro is another module's, it points at the call. A macro's outpu
 call macros 128 deep, as in Rust; `@recursionLimit(256)` above `package` raises that, like
 `#![recursion_limit = "256"]`. Built-in names such as `println` and `vec` are reserved
 and can't be defined as macros.
+
+### Procedural macros
+
+A module whose `vs.mod` contains `type macro` compiles to a host procedural-macro server
+(Cargo's `proc-macro = true`). Its public functions take and return `macros.TokenStream`
+(from the standard library's `"macros"` package, which carries `line_break_before` on each
+token and also works outside a running macro, so there is no `proc-macro2`) and are marked
+with one of three attributes:
+
+- `@macro` — function-like macro (`func name(input: TokenStream) -> TokenStream`), called
+  as `name(…)`, `name[…]`, or `name { … }`.
+- `@attributeMacro` — attribute macro (`func name(attr: TokenStream, item: TokenStream) -> TokenStream`),
+  written `@name` or `@name(…)` on an item.
+- `@deriveMacro(TraitName, attributes(helper))` — derive macro
+  (`func deriveTrait(input: TokenStream) -> TokenStream`), invoked via `@derive(TraitName)`.
+
+In procedural macro output, a multi-segment path whose first segment isn't in scope
+resolves as a crate or std package root (Rust's `::crate_name::Item`), including child
+packages such as `serial.de.Visitor`. A library can re-export procedural macros alongside
+traits of the same name using `public import { Serialize, Deserialize } from "serial_derive"`.
+Use the `syntax` and `quote` packages (Vertex's ports of `syn` and `quote`) to parse
+Vertex syntax and build token streams.
 
 ---
 

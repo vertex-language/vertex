@@ -31,7 +31,10 @@ const BUILDING_STD: &str = "VSC_BUILDING_STD_METADATA";
 fn std_cache_dir(sess: &Session, cfg: &Cfg) -> Option<PathBuf> {
     let mut cfgs: Vec<String> = cfg
         .iter()
-        .filter(|&(name, _)| name.as_str() != "test")
+        // Set for the crate being built, not std: a `type macro` module's
+        // dependencies were built without `proc_macro`, and each module
+        // has its own features.
+        .filter(|&(name, _)| !matches!(name.as_str(), "test" | "proc_macro" | "feature"))
         .map(|(name, value)| match value {
             Some(v) => format!("{name}={v}"),
             None => name.to_string(),

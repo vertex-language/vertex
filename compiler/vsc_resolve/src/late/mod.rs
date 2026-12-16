@@ -376,6 +376,13 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
                 None => match self.lookup(first, Namespace::ValueNS, true) {
                     // A constant or static with fields: `Lifetime.x`.
                     Some(res) => return PartialRes::with_unresolved_segments(res, n - 1),
+                    // What a procedural macro writes names packages as
+                    // `import "NAME"` would (Rust's `::serde::Serialize`).
+                    None if first.span.ctxt().from_procedural_macro()
+                        && let Some(root) = self.r.package_named(first.name) =>
+                    {
+                        Res::Def(DefKind::Mod, root.to_def_id())
+                    }
                     None => {
                         self.report_failed_to_resolve(first);
                         return PartialRes::new(Res::Err);
@@ -414,6 +421,12 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
                                 return PartialRes::with_unresolved_segments(b.res, n - i - 1);
                             }
                             res = b.res;
+                        }
+                        None if !last
+                            && seg.span.ctxt().from_procedural_macro()
+                            && let Some(&child) = self.r.modules[&module].children.get(&seg.name) =>
+                        {
+                            res = Res::Def(DefKind::Mod, child.to_def_id());
                         }
                         None => {
                             let pkg = self.r.modules[&module].name;

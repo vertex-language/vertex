@@ -19,7 +19,7 @@ use vsc_middle::mir::{Body, CoroutineLayout};
 use vsc_middle::ty::{
     AdtDefData, AssocItem, ClosureKind, GenericPredicates, Generics, PolyFnSig, TraitRef, Ty, TyCtxt, TyKind,
 };
-use vsc_ast::LoadedMacro;
+use vsc_ast::{LoadedMacro, MacroReexport};
 use vsc_resolve::{LoadedCrate, LoadedDef, LoadedModule, slot_def_id};
 use vsc_span::def_id::{DefId, LocalDefId};
 use vsc_span::{BytePos, FileName, SourceMap, Span, Symbol, DUMMY_SP};
@@ -194,19 +194,26 @@ impl CrateMetadata {
 
     /// Its macros, for expansion.
     pub fn macros(&self, crates: &[CrateMetadata]) -> Vec<LoadedMacro> {
-        self.macros_and_homes(crates).into_iter().map(|(_, _, m)| m).collect()
+        self.macros_and_homes(crates).0.into_iter().map(|(_, _, m)| m).collect()
     }
 
-    fn macros_and_homes(&self, crates: &[CrateMetadata]) -> Vec<(u32, u32, LoadedMacro)> {
+    /// Its re-exported macros, for expansion.
+    pub fn macro_reexports(&self, crates: &[CrateMetadata]) -> Vec<MacroReexport> {
+        self.macros_and_homes(crates).1
+    }
+
+    fn macros_and_homes(&self, crates: &[CrateMetadata]) -> (Vec<(u32, u32, LoadedMacro)>, Vec<MacroReexport>) {
         let mut d = self.decoder(crates, self.root.macros, None, None);
         let n = d.opaque.usize();
-        (0..n)
+        let macros = (0..n)
             .map(|_| {
                 let package = d.opaque.u32();
                 let file = d.opaque.u32();
                 (package, file, LoadedMacro::dec(&mut d))
             })
-            .collect()
+            .collect();
+        let reexports = Vec::<MacroReexport>::dec(&mut d);
+        (macros, reexports)
     }
 
     /// What the resolver needs. `crates` is the list this crate is in.
@@ -280,10 +287,10 @@ impl CrateMetadata {
             })
             .collect();
 
-        let macro_homes =
-            self.macros_and_homes(crates).into_iter().map(|(package, file, m)| (m.def.ident.span, package, file)).collect();
+        let (macros, macro_reexports) = self.macros_and_homes(crates);
+        let macro_homes = macros.into_iter().map(|(package, file, m)| (m.def.ident.span, package, file)).collect();
 
-        LoadedCrate { name: self.name, deps: self.deps.clone(), defs, modules, visibilities, generics_of, macro_homes }
+        LoadedCrate { name: self.name, deps: self.deps.clone(), defs, modules, visibilities, generics_of, macro_homes, macro_reexports }
     }
 
     /// Where definition `index`'s part `tag` is, if written.

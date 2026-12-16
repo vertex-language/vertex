@@ -1,7 +1,7 @@
 //! Source files (exception 1): `package name`, then imports, then items.
 
 use vsc_ast::token::{Delimiter, IdentIsRaw, TokenKind};
-use vsc_ast::{Import, ImportItem, PackageDecl, SourceFile};
+use vsc_ast::{Import, ImportItem, PackageDecl, SourceFile, Visibility, VisibilityKind};
 use vsc_span::{Ident, kw};
 
 use super::{PResult, Parser};
@@ -42,7 +42,7 @@ impl<'a> Parser<'a> {
             // anything else they belong to the first item.
             let checkpoint = (self.pos, self.token, self.prev_token);
             let attrs = match self.parse_outer_attributes() {
-                Ok(attrs) if self.check_keyword(kw::Import) => attrs,
+                Ok(attrs) if self.is_import_decl() => attrs,
                 Ok(_) => {
                     (self.pos, self.token, self.prev_token) = checkpoint;
                     break;
@@ -94,10 +94,25 @@ impl<'a> Parser<'a> {
         Ok(PackageDecl { attrs, name, span })
     }
 
+    /// `import …`, `public import …`, or `internal import …`.
+    fn is_import_decl(&self) -> bool {
+        self.check_keyword(kw::Import)
+            || ((self.check_keyword(kw::Public) || self.check_keyword(kw::Internal))
+                && self.look_ahead(1).is_keyword(kw::Import))
+    }
+
     /// `import "path"`, `import name from "path"`, `import { … } from "path"`,
-    /// or `import name, { … } from "path"`.
+    /// or `import name, { … } from "path"`, optionally prefixed with `public`
+    /// or `internal` to re-export the imported bindings.
     pub fn parse_import_decl(&mut self) -> PResult<'a, Import> {
         let lo = self.token.span;
+        let vis = if self.eat_keyword(kw::Public) {
+            Visibility { kind: VisibilityKind::Public, span: self.prev_token.span }
+        } else if self.eat_keyword(kw::Internal) {
+            Visibility { kind: VisibilityKind::Internal, span: self.prev_token.span }
+        } else {
+            Visibility::inherited(lo.shrink_to_lo())
+        };
         self.expect_keyword(kw::Import)?;
 
         if let Some(path) = self.parse_str_lit() {
@@ -106,6 +121,7 @@ impl<'a> Parser<'a> {
             }
             return Ok(Import {
                 attrs: Default::default(),
+                vis,
                 rename: None,
                 items: None,
                 path: path.symbol,
@@ -155,6 +171,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Import {
             attrs: Default::default(),
+            vis,
             rename,
             items,
             path: path.symbol,

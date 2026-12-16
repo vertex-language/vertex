@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use vsc_ast::mut_visit::{self, MutVisitor};
-use vsc_ast::token::TokenKind;
+use vsc_ast::token::{Token, TokenKind};
 use vsc_ast::tokenstream::{TokenBuffer, TokenGroup, TokenTree};
 use vsc_ast::*;
 use vsc_data_structures::FxHashMap;
@@ -119,6 +119,9 @@ struct Expander<'a> {
     depth: usize,
     limit: usize,
     over_limit: bool,
+    /// Whether procedural macros are loaded, so items' attributes may be
+    /// derive or attribute macros.
+    has_proc: bool,
 }
 
 #[derive(Default)]
@@ -128,7 +131,70 @@ struct Scope {
 }
 
 /// Expands every macro call in the crate.
-pub fn expand_macros(psess: &ParseSess, cfg: &Cfg, krate: &mut Crate, loaded: Vec<LoadedMacro>) {
+pub fn expand_macros(
+    psess: &ParseSess,
+    cfg: &Cfg,
+    krate: &mut Crate,
+    loaded: Vec<LoadedMacro>,
+    loaded_reexports: Vec<MacroReexport>,
+    procs: &[(String, std::path::PathBuf)],
+) {
+    expand_all(psess, cfg, krate, loaded, loaded_reexports, procs);
+    // A `type macro` module has only macros, all found here: name
+    // resolution, which reads the imports next, has nothing to find in it.
+    if !procs.is_empty() {
+        for pkg in packages(krate) {
+            drop_imports(pkg, procs);
+        }
+    }
+}
+
+fn drop_imports(pkg: &mut Package, procs: &[(String, std::path::PathBuf)]) {
+    for file in &mut pkg.files {
+        file.imports.retain(|i| {
+            let path = i.path.as_str();
+            !procs.iter().any(|(name, _)| path == name || path.strip_prefix(name.as_str()).is_some_and(|r| r.starts_with('/')))
+        });
+    }
+    for child in &mut pkg.children {
+        drop_imports(child, procs);
+    }
+}
+
+fn collect_reexports(pkg: &Package, path: &str, out: &mut Vec<MacroReexport>) {
+    for file in &pkg.files {
+        for import in &file.imports {
+            if import.vis.kind == VisibilityKind::Inherited {
+                continue;
+            }
+            let Some((target_package, _)) = resolve_import_path(path, import.path.as_str()) else { continue };
+            let public = import.vis.kind == VisibilityKind::Public;
+            for item in import.items.iter().flatten() {
+                let name = item.rename.unwrap_or(item.ident).item_key();
+                out.push(MacroReexport {
+                    package: path.to_string(),
+                    name,
+                    target_package: target_package.clone(),
+                    target_name: item.ident.name,
+                    public,
+                });
+            }
+        }
+    }
+    for child in &pkg.children {
+        let child_path = format!("{path}/{}", child.name.name);
+        collect_reexports(child, &child_path, out);
+    }
+}
+
+fn expand_all(
+    psess: &ParseSess,
+    cfg: &Cfg,
+    krate: &mut Crate,
+    loaded: Vec<LoadedMacro>,
+    loaded_reexports: Vec<MacroReexport>,
+    procs: &[(String, std::path::PathBuf)],
+) {
     let mut x = Expander {
         psess,
         cfg,
@@ -139,6 +205,7 @@ pub fn expand_macros(psess: &ParseSess, cfg: &Cfg, krate: &mut Crate, loaded: Ve
         depth: 0,
         limit: recursion_limit(psess, krate),
         over_limit: false,
+        has_proc: false,
     };
     for m in loaded {
         let Some(mut rules) = mbe::compile(psess, &m.def, false) else { continue };
@@ -149,11 +216,68 @@ pub fn expand_macros(psess: &ParseSess, cfg: &Cfg, krate: &mut Crate, loaded: Ve
         let vis = if m.public { MacroVis::Public } else { MacroVis::Internal };
         x.macros.insert((m.package, m.def.ident.name), Macro { rules: Arc::new(rules), vis });
     }
-    let mut calls = false;
+    for (name, path) in procs {
+        let krate = crate::proc_macro::ProcMacroCrate::new(name.clone(), path.clone());
+        match krate.list() {
+            Ok(list) => {
+                for m in list {
+                    let key = (name.clone(), m.name);
+                    x.macros.insert(key, Macro { rules: Arc::new(MacroRules::procedural(m)), vis: MacroVis::Public });
+                    x.has_proc = true;
+                }
+            }
+            Err(why) => {
+                psess.dcx.struct_err(format!("couldn't load the procedural macros of `{name}`")).with_note(why).emit();
+            }
+        }
+    }
+    let mut calls = x.has_proc;
     for pkg in packages(krate) {
         let name = pkg.name.name.to_string();
         x.collect(pkg, &name, &mut calls);
     }
+    let mut root_candidates = Vec::new();
+    let root_name = krate.root.name.name.to_string();
+    collect_reexports(&krate.root, &root_name, &mut root_candidates);
+    let mut all_reexports = loaded_reexports;
+    for ext in &krate.extern_crates {
+        let name = ext.name.name.to_string();
+        collect_reexports(ext, &name, &mut all_reexports);
+    }
+    all_reexports.extend(root_candidates.iter().cloned());
+    loop {
+        let mut changed = false;
+        for re in &all_reexports {
+            let key = (re.package.clone(), re.name);
+            if x.macros.contains_key(&key) {
+                continue;
+            }
+            let target_key = (re.target_package.clone(), re.target_name);
+            let Some(target) = x.macros.get(&target_key).cloned() else { continue };
+            let visible = match target.vis {
+                MacroVis::Public => true,
+                MacroVis::Internal => crate_of(&re.package) == crate_of(&re.target_package),
+                MacroVis::Package => re.package == re.target_package,
+            };
+            if !visible {
+                continue;
+            }
+            if target.rules.proc.is_some() {
+                x.has_proc = true;
+                calls = true;
+            }
+            let vis = if re.public { MacroVis::Public } else { MacroVis::Internal };
+            x.macros.insert(key, Macro { rules: target.rules, vis });
+            changed = true;
+        }
+        if !changed {
+            break;
+        }
+    }
+    krate.macro_reexports = root_candidates
+        .into_iter()
+        .filter(|re| x.macros.contains_key(&(re.target_package.clone(), re.target_name)))
+        .collect();
     if calls {
         // Until a round expands nothing.
         while packages(krate).fold(false, |any, pkg| {
@@ -264,7 +388,8 @@ impl Expander<'_> {
     fn expand_items(&mut self, pkg: &mut Package, path: &str) -> bool {
         let mut any = false;
         for file in &mut pkg.files {
-            if !file.items.iter().any(|i| matches!(i.kind, ItemKind::MacCall(_))) {
+            let attrs = self.has_proc && file.items.iter().any(|i| !i.attrs.is_empty());
+            if !attrs && !file.items.iter().any(|i| matches!(i.kind, ItemKind::MacCall(_))) {
                 continue;
             }
             self.file = Arc::new(FileScope::new(path, &file.imports));
@@ -281,7 +406,7 @@ impl Expander<'_> {
         let mut out = Vec::with_capacity(items.len());
         for item in items {
             let ItemKind::MacCall(call) = &item.kind else {
-                out.push(item);
+                out.extend(self.expand_item_attrs(item, any));
                 continue;
             };
             let Some(rules) = self.find(&call.path) else {
@@ -412,6 +537,18 @@ impl Expander<'_> {
                 .emit();
             return None;
         }
+        if let Some(proc) = &rules.proc {
+            let expn = ExpnId::fresh(ExpnData {
+                kind: MacroKind::Bang,
+                macro_name: rules.ident.name,
+                call_site,
+                def_site: rules.def_site,
+                in_block: false,
+                imported: true,
+                procedural: true,
+            });
+            return proc.expand(self.psess, None, args.inner(), call_site, expn);
+        }
         let expn = ExpnId::fresh(ExpnData {
             kind: MacroKind::Bang,
             macro_name: rules.ident.name,
@@ -419,6 +556,7 @@ impl Expander<'_> {
             def_site: rules.def_site,
             in_block: rules.in_block,
             imported: rules.imported,
+            procedural: false,
         });
         mbe::expand(self.psess, rules, args, call_site, expn)
     }
@@ -482,6 +620,16 @@ impl Expander<'_> {
                     }
                     self.visit_pat(&mut local.pat);
                 }
+                StmtKind::Item(item) if self.has_proc && !item.attrs.is_empty() => {
+                    let (id, span) = (s.id, s.span);
+                    let StmtKind::Item(item) = s.kind else { unreachable!() };
+                    let mut any = false;
+                    for mut item in self.expand_item_attrs(item, &mut any) {
+                        self.visit_item(&mut item);
+                        out.push(Stmt { id, kind: StmtKind::Item(item), span });
+                    }
+                    continue;
+                }
                 StmtKind::Item(item) => {
                     self.visit_item(item);
                 }
@@ -510,6 +658,172 @@ impl Expander<'_> {
             out.push(s);
         }
     }
+}
+
+impl Expander<'_> {
+    // -----------------------------------------------------------------------
+    // Derive and attribute macros
+    // -----------------------------------------------------------------------
+
+    /// The procedural macro `path` names, if it's of `kind`.
+    fn find_proc(&self, path: &Path, kind: MacroKind) -> Option<Arc<crate::proc_macro::ProcMacro>> {
+        let rules = self.find(path)?;
+        rules.proc.clone().filter(|p| p.kind == kind)
+    }
+
+    /// Runs the derive and attribute macros on `item`: the items to put in
+    /// its place, which are itself (changed or not) and what derives made.
+    fn expand_item_attrs(&mut self, mut item: P<Item>, any: &mut bool) -> Vec<P<Item>> {
+        if !self.has_proc || item.attrs.is_empty() {
+            return vec![item];
+        }
+        // An attribute macro takes the item, and its output takes the place.
+        for i in 0..item.attrs.len() {
+            let AttrKind::Normal(n) = &item.attrs[i].kind else { continue };
+            let Some(proc) = self.find_proc(&n.path, MacroKind::Attr) else { continue };
+            *any = true;
+            let args = match &n.args {
+                AttrArgs::Delimited(d) => flatten(&d.tokens, d.dspan.open),
+                _ => Vec::new(),
+            };
+            let span = item.attrs[i].span;
+            let Some(tokens) = self.item_tokens(&item, &[span]) else { return vec![item] };
+            let expn = proc_expansion(MacroKind::Attr, proc.name, span);
+            let Some(output) = proc.expand(self.psess, Some(&args), &tokens, span, expn) else { return Vec::new() };
+            return self.output_items(output, any);
+        }
+        // Derives: the item stays, and what each makes comes after it.
+        let mut derives = Vec::new();
+        let mut taken = Vec::new();
+        for attr in &mut item.attrs {
+            if !attr.name().is_some_and(|n| n.as_str() == "derive") {
+                continue;
+            }
+            let AttrKind::Normal(n) = &mut attr.kind else { continue };
+            let AttrArgs::Delimited(d) = &mut n.args else { continue };
+            let mut kept: Vec<TokenTree> = Vec::new();
+            for name in split_commas(&d.tokens) {
+                let path = derive_path(&name);
+                match path.as_ref().and_then(|p| self.find_proc(p, MacroKind::Derive)) {
+                    Some(proc) => derives.push((proc, path.unwrap().span)),
+                    None => {
+                        if !kept.is_empty() {
+                            let at = name.first().map_or(d.dspan.open, |t| t.span());
+                            kept.push(TokenTree::Token(Token::new(TokenKind::Comma, at.shrink_to_lo())));
+                        }
+                        kept.extend(name);
+                    }
+                }
+            }
+            if !derives.is_empty() && kept.is_empty() {
+                taken.push(attr.span);
+            }
+            d.tokens = kept;
+        }
+        if derives.is_empty() {
+            return vec![item];
+        }
+        *any = true;
+        let derive_spans: Vec<Span> = item
+            .attrs
+            .iter()
+            .filter(|a| a.name().is_some_and(|n| n.as_str() == "derive"))
+            .map(|a| a.span)
+            .collect();
+        let tokens = self.item_tokens(&item, &derive_spans);
+        item.attrs.retain(|a| !taken.contains(&a.span));
+        let mut out = vec![item];
+        let Some(tokens) = tokens else { return out };
+        for (proc, span) in derives {
+            let expn = proc_expansion(MacroKind::Derive, proc.name, span);
+            if let Some(output) = proc.expand(self.psess, None, &tokens, span, expn) {
+                out.extend(self.output_items(output, any));
+            }
+        }
+        out
+    }
+
+    /// The tokens `item` was parsed from, without the attributes at `skip`.
+    fn item_tokens(&self, item: &Item, skip: &[Span]) -> Option<Vec<Token>> {
+        let Some((buffer, start, end)) = vsc_ast::tokenstream::item_tokens::get(item.span) else {
+            self.psess
+                .dcx
+                .struct_span_err(item.span, "this item's tokens weren't kept, so a macro can't take it")
+                .emit();
+            return None;
+        };
+        let inside = |t: &Token| skip.iter().any(|s| s.lo() <= t.span.lo() && t.span.hi() <= s.hi());
+        Some(buffer.tokens[start..end].iter().filter(|t| !inside(t)).copied().collect())
+    }
+
+    /// Items a procedural macro made, expanded in turn.
+    fn output_items(&mut self, output: TokenBuffer, any: &mut bool) -> Vec<P<Item>> {
+        let mut items = Parser::new(self.psess, output).parse_output_items();
+        let mut strip = StripUnconfigured { psess: self.psess, cfg: self.cfg };
+        items.retain_mut(|i| strip.keep(&mut i.attrs));
+        for i in &mut items {
+            strip.visit_item(i);
+            self.define(i);
+        }
+        self.depth += 1;
+        let out = if self.depth > self.limit { items } else { self.expand_item_list(items, any) };
+        self.depth -= 1;
+        out
+    }
+}
+
+fn proc_expansion(kind: MacroKind, name: Symbol, call_site: Span) -> ExpnId {
+    ExpnId::fresh(ExpnData { kind, macro_name: name, call_site, def_site: vsc_span::DUMMY_SP, in_block: false, imported: true, procedural: true })
+}
+
+/// Token trees as flat tokens, delimiters included.
+fn flatten(tts: &[TokenTree], _at: Span) -> Vec<Token> {
+    fn go(tts: &[TokenTree], out: &mut Vec<Token>) {
+        for tt in tts {
+            match tt {
+                TokenTree::Token(t) => out.push(*t),
+                TokenTree::Delimited(dspan, delim, inner) => {
+                    out.push(Token::new(TokenKind::open_for(*delim), dspan.open));
+                    go(inner, out);
+                    out.push(Token::new(TokenKind::close_for(*delim), dspan.close));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    go(tts, &mut out);
+    out
+}
+
+/// `A, b.C` as `[A]`, `[b, ., C]`.
+fn split_commas(tts: &[TokenTree]) -> Vec<Vec<TokenTree>> {
+    let mut out = vec![Vec::new()];
+    for tt in tts {
+        if let TokenTree::Token(t) = tt
+            && t.kind == TokenKind::Comma
+        {
+            out.push(Vec::new());
+            continue;
+        }
+        out.last_mut().unwrap().push(tt.clone());
+    }
+    out.retain(|n| !n.is_empty());
+    out
+}
+
+/// A derive's name as a path: `Serialize` or `serial.Serialize`.
+fn derive_path(name: &[TokenTree]) -> Option<Path> {
+    let mut segments = Vec::new();
+    for (i, tt) in name.iter().enumerate() {
+        let TokenTree::Token(t) = tt else { return None };
+        match (i % 2, t.kind) {
+            (0, TokenKind::Ident(sym, _)) => segments.push(PathSegment::from_ident(Ident::new(sym, t.span))),
+            (1, TokenKind::Dot) => {}
+            _ => return None,
+        }
+    }
+    let span = segments.first()?.ident.span.to(segments.last()?.ident.span);
+    Some(Path { span, segments })
 }
 
 pub(crate) fn report_not_found(psess: &ParseSess, path: &Path) {

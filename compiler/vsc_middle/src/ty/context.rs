@@ -992,6 +992,28 @@ impl<'tcx> TyCtxt<'tcx> {
         self.caches.adt_destructor.get(def, || match self.loaded(def) { Some(cs) => cs.adt_destructor(self, def), None => (self.providers.adt_destructor)(self, def) }, || None)
     }
 
+    /// Walks through structs' last fields to find the dynamically-sized tail
+    /// (rustc's `TyCtxt::struct_tail_for_codegen`), e.g. `RawValue { json: Str }` -> `Str`.
+    pub fn struct_tail_for_codegen(self, mut ty: Ty<'tcx>) -> Ty<'tcx> {
+        loop {
+            match *ty.kind() {
+                TyKind::Adt(adt, args)
+                    if adt.kind() == crate::ty::AdtKind::Struct
+                        && !self.is_lang_item(adt.did(), LangItem::Class)
+                        && !self.is_lang_item(adt.did(), LangItem::Func) =>
+                {
+                    let Some(last) = adt.non_enum_variant().fields.last() else { break };
+                    ty = self.erase_regions(last.ty(self, args));
+                }
+                TyKind::Tuple(tys) if !tys.is_empty() => {
+                    ty = *tys.last().unwrap();
+                }
+                _ => break,
+            }
+        }
+        ty
+    }
+
     pub fn layout_of(
         self,
         ty: Ty<'tcx>,

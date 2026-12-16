@@ -31,7 +31,7 @@ pub use encoder::{DepInfo, encode_metadata};
 pub(crate) const MAGIC: &[u8] = b"VSCMETA\0";
 
 /// Bump when the format changes: files of another version are refused.
-pub(crate) const FORMAT_VERSION: u32 = 5;
+pub(crate) const FORMAT_VERSION: u32 = 6;
 
 /// The parts a definition's entry can have.
 pub(crate) mod tag {

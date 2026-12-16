@@ -30,7 +30,7 @@ fn lower_files(name: &str, files: &[(&str, &str)]) -> Lowered {
     let buf = SharedBuffer::new();
     let psess = ParseSess::with_buffer(buf.clone());
     let cfg = default_configuration(&TargetInfo::from_triple("x86_64-unknown-linux-gnu").unwrap(), true, false);
-    let ecfg = vsc_expand::ExpansionConfig { crate_name: Some("app"), cfg: &cfg };
+    let ecfg = vsc_expand::ExpansionConfig { crate_name: Some("app"), cfg: &cfg, proc_macros: &[] };
     let krate = vsc_expand::expand_crate(&psess, &dir.join(files[0].0), &ecfg).unwrap();
     let outputs = vsc_resolve::resolve_crate(&psess, &krate);
     let hir = lower_to_hir(&psess, &krate, &outputs);

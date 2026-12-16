@@ -58,11 +58,14 @@ pub struct ItemCtxt<'tcx> {
     binders: Vec<FnRegions<'tcx>>,
     /// `_`s handed out in body mode.
     fresh: u32,
+    /// Inside `Fn(A) -> B` sugar: elided lifetimes there are higher-ranked,
+    /// as in Rust (`Fn(&T)` is `for<a> Fn(&a T)`).
+    fn_sugar: u32,
 }
 
 impl<'tcx> ItemCtxt<'tcx> {
     pub fn new(tcx: TyCtxt<'tcx>, item_def: DefId, elided: ElidedRegions) -> Self {
-        ItemCtxt { tcx, item_def, elided, binders: Vec::new(), fresh: 0 }
+        ItemCtxt { tcx, item_def, elided, binders: Vec::new(), fresh: 0, fn_sugar: 0 }
     }
 
     // -----------------------------------------------------------------------
@@ -149,6 +152,11 @@ impl<'tcx> ItemCtxt<'tcx> {
     }
 
     fn elided_region(&mut self, span: Span) -> Region<'tcx> {
+        // `Fn(&T) -> &U`'s regions are the bound's own (`for<a>`), which
+        // aren't represented yet: erased, as a named `for<a>` region is.
+        if self.fn_sugar > 0 {
+            return self.tcx.regions.re_erased;
+        }
         match self.binders.last() {
             // Inside a function's or function type's inputs: a new region.
             Some(fr) if !fr.in_output => self.new_bound_region(kw::Empty),

@@ -21,6 +21,7 @@ fn expand(body: &str) -> (Vec<ExprKind>, String) {
         },
         extern_crates: Vec::new(),
         loaded_crates: Vec::new(),
+        macro_reexports: Vec::new(),
         id: vsc_ast::DUMMY_NODE_ID,
         span: vsc_span::DUMMY_SP,
     };

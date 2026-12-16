@@ -12,6 +12,7 @@
 pub mod config;
 pub mod expand;
 mod mbe;
+pub mod proc_macro;
 pub mod module;
 pub mod test_harness;
 
@@ -19,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use vsc_ast::mut_visit::MutVisitor;
 use vsc_ast::node_id::{CRATE_NODE_ID, NodeId};
-use vsc_ast::{Crate, DUMMY_NODE_ID, LoadedMacro, Package};
+use vsc_ast::{Crate, DUMMY_NODE_ID, LoadedMacro, MacroReexport, Package};
 use vsc_session::ParseSess;
 use vsc_session::config::Cfg;
 use vsc_span::Symbol;
@@ -28,6 +29,8 @@ use vsc_span::Symbol;
 pub struct ExpansionConfig<'a> {
     pub crate_name: Option<&'a str>,
     pub cfg: &'a Cfg,
+    /// `--proc-macro NAME=PATH`: the programs of `type macro` modules.
+    pub proc_macros: &'a [(String, std::path::PathBuf)],
 }
 
 /// Loads, configures and numbers the crate whose root file is `root`.
@@ -49,7 +52,7 @@ pub fn expand_crate_with_externs(
     externs: &[(String, PathBuf)],
     std_libs: &[(&str, &Path)],
 ) -> std::io::Result<Crate> {
-    expand_crate_with_metadata(psess, root, ecfg, externs, std_libs, &[], &mut |_| Vec::new())
+    expand_crate_with_metadata(psess, root, ecfg, externs, std_libs, &[], &mut |_| (Vec::new(), Vec::new()))
 }
 
 /// As [`expand_crate_with_externs`], where the crates named in `metadata`
@@ -64,7 +67,7 @@ pub fn expand_crate_with_metadata(
     externs: &[(String, PathBuf)],
     std_libs: &[(&str, &Path)],
     metadata: &[&str],
-    load: &mut dyn FnMut(&Crate) -> Vec<LoadedMacro>,
+    load: &mut dyn FnMut(&Crate) -> (Vec<LoadedMacro>, Vec<MacroReexport>),
 ) -> std::io::Result<Crate> {
     let mut krate = module::load_crate(psess, root, ecfg.crate_name)?;
     let root_name = krate.root.name.name.as_str().to_string();
@@ -107,12 +110,16 @@ pub fn expand_crate_with_metadata(
         }
     }
     config::StripUnconfigured { psess, cfg: ecfg.cfg }.visit_crate(&mut krate);
-    let macros = load(&krate);
-    expand::expand_macros(psess, ecfg.cfg, &mut krate, macros);
+    let (macros, macro_reexports) = load(&krate);
+    expand::expand_macros(psess, ecfg.cfg, &mut krate, macros, macro_reexports, ecfg.proc_macros);
     for ext in &mut krate.extern_crates {
         test_harness::strip_tests(ext);
     }
-    if ecfg.cfg.contains(Symbol::intern("test"), None) {
+    let testing = ecfg.cfg.contains(Symbol::intern("test"), None);
+    if ecfg.cfg.contains(Symbol::intern("proc_macro"), None) && !testing {
+        proc_macro::inject_server(psess, &mut krate);
+    }
+    if testing {
         if !no_std {
             test_harness::inject(psess, &mut krate);
         }

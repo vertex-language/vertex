@@ -17,6 +17,12 @@ pub struct Manifest {
     /// own `@cfg`s and its block's, all of which must hold.
     pub cfgs: BTreeMap<String, Cfg>,
     pub links: Vec<Link>,
+    /// How each dependency is taken, when not plainly: `optional`, its
+    /// `features`, `nodefault` (Cargo's `optional`, `features` and
+    /// `default-features = false`).
+    pub options: BTreeMap<String, DepOptions>,
+    /// The module's features (Cargo's `[features]`).
+    pub features: BTreeMap<String, Feature>,
     /// The text this was read from, so `save` changes only the `require`
     /// lines and keeps the rest. `None` for a manifest made in memory.
     pub origin: Option<Origin>,
@@ -35,6 +41,33 @@ pub struct Origin {
     layout: modfile::Layout,
     dependencies: BTreeMap<String, DepSpec>,
     cfgs: BTreeMap<String, Cfg>,
+    options: BTreeMap<String, DepOptions>,
+}
+
+/// `require NAME … optional features a,b nodefault`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DepOptions {
+    /// Built only when a feature enables it.
+    pub optional: bool,
+    /// Its features to turn on.
+    pub features: Vec<String>,
+    /// Without its default features.
+    pub no_default: bool,
+}
+
+impl DepOptions {
+    pub fn is_plain(&self) -> bool {
+        *self == DepOptions::default()
+    }
+}
+
+/// `feature NAME [default] [= ITEM …]`. Each item is another feature of the
+/// module, an optional dependency to build, `dep/feature` (turning that on
+/// and building it) or `dep?/feature` (only if something else builds it).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Feature {
+    pub default: bool,
+    pub enables: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +75,9 @@ pub struct ModuleInfo {
     pub name: String,
     pub version: String,
     pub vertex: Option<String>,
+    /// `type macro`: its library is procedural macros, which the compiler
+    /// runs on the modules that require it (Cargo's `proc-macro = true`).
+    pub is_macro: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,6 +187,7 @@ impl Manifest {
             layout,
             dependencies: m.dependencies.clone(),
             cfgs: m.cfgs.clone(),
+            options: m.options.clone(),
         });
         Ok(m)
     }
@@ -162,8 +199,8 @@ impl Manifest {
             Some(o) => modfile::patch(
                 &o.text,
                 &o.layout,
-                modfile::Requires { deps: &o.dependencies, cfgs: &o.cfgs },
-                modfile::Requires { deps: &self.dependencies, cfgs: &self.cfgs },
+                modfile::Requires { deps: &o.dependencies, cfgs: &o.cfgs, options: &o.options },
+                modfile::Requires { deps: &self.dependencies, cfgs: &self.cfgs, options: &self.options },
             ),
             None => modfile::render(self),
         }

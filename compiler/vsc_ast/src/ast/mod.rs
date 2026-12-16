@@ -33,6 +33,8 @@ pub struct Crate {
     /// Dependencies loaded from metadata (`.vmeta`) instead of parsed: only
     /// their names are here, for expansion to know they're present.
     pub loaded_crates: Vec<vsc_span::Symbol>,
+    /// Macros re-exported by this crate via `public import` / `internal import`.
+    pub macro_reexports: Vec<MacroReexport>,
     pub id: NodeId,
     pub span: Span,
 }
@@ -91,6 +93,8 @@ pub struct ImportItem {
 pub struct Import {
     /// Attributes on the import: `@cfg` keeps it only where its predicate holds.
     pub attrs: AttrVec,
+    /// `public import` / `internal import` re-exports what it imports (Rust's `pub use`).
+    pub vis: Visibility,
     /// The name the package is bound to, if given.
     pub rename: Option<Ident>,
     /// Named items imported from the package (`{ … }`), if given.

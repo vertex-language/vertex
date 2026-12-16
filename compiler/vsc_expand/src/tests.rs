@@ -29,7 +29,7 @@ fn tree(name: &str, files: &[(&str, &str)]) -> PathBuf {
 fn expand(root: &Path, cfg: &Cfg) -> (vsc_ast::Crate, String) {
     let buf = SharedBuffer::new();
     let psess = ParseSess::with_buffer(buf.clone());
-    let krate = expand_crate(&psess, root, &ExpansionConfig { crate_name: None, cfg }).unwrap();
+    let krate = expand_crate(&psess, root, &ExpansionConfig { crate_name: None, cfg, proc_macros: &[] }).unwrap();
     (krate, buf.contents())
 }
 

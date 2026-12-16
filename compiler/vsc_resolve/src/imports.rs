@@ -15,13 +15,13 @@
 //! (`import geo from "./geometry"`), in the importing file only, as in Go.
 //! `import _ "path"` binds nothing.
 
-use vsc_ast::{Crate, Import, Package};
+use vsc_ast::{Crate, Import, Package, VisibilityKind};
 use vsc_errors::ErrCode;
 use vsc_hir::def::{DefKind, Namespace, Res};
 use vsc_span::def_id::{CRATE_DEF_ID, LocalDefId};
 use vsc_span::{Ident, Symbol, kw, sym};
 
-use crate::{Resolver, Visibility};
+use crate::{Binding, Resolver, Visibility};
 
 /// Standard library packages (used to give a clearer message when `std` isn't loaded).
 const STD_PACKAGES: &[&str] = &[
@@ -100,13 +100,151 @@ pub(crate) fn resolve_imports(r: &mut Resolver<'_>, krate: &Crate) {
     }
     reexport_std_layers(r);
     if !root_is_std {
+        resolve_public_imports(r, &krate.root);
         resolve_package(r, &krate.root);
     }
     for ext in &krate.extern_crates {
         if !std_crates.contains(&ext.name.name) {
+            resolve_public_imports(r, ext);
             resolve_package(r, ext);
         }
     }
+}
+
+/// Resolves `public import` and `internal import` declarations in `pkg` to a
+/// fixpoint before regular imports run, so re-export chains work in any order.
+fn resolve_public_imports(r: &mut Resolver<'_>, pkg: &Package) {
+    fn visit(r: &mut Resolver<'_>, pkg: &Package, changed: &mut bool) {
+        let module = r.local_def_id(pkg.id);
+        for file in &pkg.files {
+            for import in &file.imports {
+                if import.vis.kind != VisibilityKind::Inherited {
+                    try_export_import(r, module, import, changed);
+                }
+            }
+        }
+        for child in &pkg.children {
+            visit(r, child, changed);
+        }
+    }
+    loop {
+        let mut changed = false;
+        visit(r, pkg, &mut changed);
+        if !changed {
+            break;
+        }
+    }
+}
+
+fn crate_root_of(r: &Resolver<'_>, mut module: LocalDefId) -> LocalDefId {
+    while let Some(parent) = r.modules[&module].parent {
+        module = parent;
+    }
+    module
+}
+
+fn export_vis(r: &Resolver<'_>, module: LocalDefId, kind: VisibilityKind) -> Visibility {
+    match kind {
+        VisibilityKind::Public => Visibility::Public,
+        VisibilityKind::Internal => Visibility::Restricted(crate_root_of(r, module)),
+        VisibilityKind::Inherited => Visibility::Restricted(module),
+    }
+}
+
+/// Quietly resolves a `public`/`internal` import's path and adds any found
+/// bindings to `module.bindings`. Unresolved ones wait for the diagnostic pass.
+fn try_export_import(r: &mut Resolver<'_>, module: LocalDefId, import: &Import, changed: &mut bool) {
+    let Some(path) = ImportPath::parse(import.path.as_str()) else { return };
+    let res = match &path {
+        ImportPath::Relative { up, segments } => {
+            let mut cur = module;
+            for _ in 0..*up {
+                let Some(p) = r.modules[&cur].parent else { return };
+                cur = p;
+            }
+            let Some((target, kind)) = walk_quiet(r, cur, segments) else { return };
+            Res::Def(kind, target.to_def_id())
+        }
+        ImportPath::Scoped { key, segments } => {
+            let sym_key = Symbol::intern(key);
+            let root = r.extern_crates.get(&sym_key).copied().or_else(|| {
+                let own = crate_root_of(r, module);
+                let own_name = if own == CRATE_DEF_ID { r.crate_name } else { r.modules[&own].name };
+                (own_name == sym_key).then_some(own)
+            });
+            let Some(root) = root else { return };
+            let Some((target, kind)) = walk_quiet(r, root, segments) else { return };
+            Res::Def(kind, target.to_def_id())
+        }
+        ImportPath::Bare { segments } => {
+            let first = Symbol::intern(segments[0]);
+            let own = crate_root_of(r, module);
+            let own_name = if own == CRATE_DEF_ID { r.crate_name } else { r.modules[&own].name };
+            let root = if own_name == first {
+                Some(own)
+            } else if let Some(&ext) = r.extern_crates.get(&first) {
+                Some(ext)
+            } else {
+                None
+            };
+            let target = if let Some(root) = root {
+                walk_quiet(r, root, &segments[1..])
+            } else {
+                let roots: Vec<LocalDefId> =
+                    [sym::std, sym::alloc, sym::core].iter().filter_map(|k| r.extern_crates.get(k).copied()).collect();
+                let Some(&std_root) = roots.iter().find(|rt| r.modules[rt].children.contains_key(&first)).or(roots.first())
+                else {
+                    return;
+                };
+                walk_quiet(r, std_root, segments)
+            };
+            let Some((target, kind)) = target else { return };
+            Res::Def(kind, target.to_def_id())
+        }
+    };
+    let vis = export_vis(r, module, import.vis.kind);
+    if import.rename.is_some() || import.items.is_none() {
+        let name = match import.rename {
+            Some(rename) if rename.name == kw::Underscore => None,
+            Some(rename) => Some(rename.name),
+            None => Some(Symbol::intern(path.last())),
+        };
+        if let Some(name) = name {
+            let bindings = &mut r.modules.get_mut(&module).unwrap().bindings;
+            if !bindings.contains_key(&(name, Namespace::TypeNS)) {
+                bindings.insert((name, Namespace::TypeNS), Binding { res, vis, span: import.span });
+                *changed = true;
+            }
+        }
+    }
+    if let (Some(items), Res::Def(DefKind::Mod | DefKind::Enum, def)) = (&import.items, res) {
+        let target = def.expect_local();
+        for item in items {
+            let bound = item.rename.unwrap_or(item.ident);
+            if bound.name == kw::Underscore {
+                continue;
+            }
+            for ns in [Namespace::TypeNS, Namespace::ValueNS] {
+                let Some(b) = r.module_binding_of(target, item.ident, ns) else { continue };
+                if !r.is_accessible_from(b.vis, module) {
+                    continue;
+                }
+                let bindings = &mut r.modules.get_mut(&module).unwrap().bindings;
+                if !bindings.contains_key(&(bound.name, ns)) {
+                    bindings.insert((bound.name, ns), Binding { res: b.res, vis, span: item.span });
+                    *changed = true;
+                }
+            }
+        }
+    }
+}
+
+fn walk_quiet(r: &Resolver<'_>, start: LocalDefId, segments: &[&str]) -> Option<(LocalDefId, DefKind)> {
+    let mut current = (start, DefKind::Mod);
+    for (i, seg) in segments.iter().enumerate() {
+        current = step(r, current.0, seg, i + 1 == segments.len())?;
+    }
+    Some(current)
 }
 
 fn reexport_std_layers(r: &mut Resolver<'_>) {
@@ -207,6 +345,9 @@ fn resolve_import(r: &mut Resolver<'_>, module: LocalDefId, file: usize, import:
         ImportPath::Bare { segments } => resolve_bare(r, module, segments, import),
     };
 
+    let is_reexport = import.vis.kind != VisibilityKind::Inherited;
+    let reexport_vis = export_vis(r, module, import.vis.kind);
+
     if import.rename.is_some() || import.items.is_none() {
         let name = match import.rename {
             Some(rename) if rename.name == kw::Underscore => None,
@@ -218,7 +359,11 @@ fn resolve_import(r: &mut Resolver<'_>, module: LocalDefId, file: usize, import:
             }
         };
         if let Some(name) = name {
-            bind_import(r, module, file, name, Namespace::TypeNS, res, import.span);
+            if is_reexport {
+                bind_export(r, module, name, Namespace::TypeNS, res, reexport_vis, import.span);
+            } else {
+                bind_import(r, module, file, name, Namespace::TypeNS, res, import.span);
+            }
         }
     }
 
@@ -231,6 +376,9 @@ fn resolve_import(r: &mut Resolver<'_>, module: LocalDefId, file: usize, import:
                     let ty_b = r.module_binding_of(target, item.ident, Namespace::TypeNS);
                     let val_b = r.module_binding_of(target, item.ident, Namespace::ValueNS);
                     if ty_b.is_none() && val_b.is_none() {
+                        if r.reexported_macros.contains(&(r.package_path(target), item.ident.name)) {
+                            continue;
+                        }
                         let pkg = r.modules[&target].name;
                         r.dcx()
                             .struct_span_err(item.span, format!("unresolved import `{}`", item.ident))
@@ -238,8 +386,13 @@ fn resolve_import(r: &mut Resolver<'_>, module: LocalDefId, file: usize, import:
                             .with_span_label(item.span, format!("no `{}` in `{pkg}`", item.ident))
                             .emit();
                         if bound.name != kw::Underscore {
-                            bind_import(r, module, file, bound, Namespace::TypeNS, Res::Err, item.span);
-                            bind_import(r, module, file, bound, Namespace::ValueNS, Res::Err, item.span);
+                            if is_reexport {
+                                bind_export(r, module, bound, Namespace::TypeNS, Res::Err, reexport_vis, item.span);
+                                bind_export(r, module, bound, Namespace::ValueNS, Res::Err, reexport_vis, item.span);
+                            } else {
+                                bind_import(r, module, file, bound, Namespace::TypeNS, Res::Err, item.span);
+                                bind_import(r, module, file, bound, Namespace::ValueNS, Res::Err, item.span);
+                            }
                         }
                         continue;
                     }
@@ -257,20 +410,54 @@ fn resolve_import(r: &mut Resolver<'_>, module: LocalDefId, file: usize, import:
                                 .emit();
                         }
                         if bound.name != kw::Underscore {
-                            bind_import(r, module, file, bound, ns, b.res, item.span);
+                            if is_reexport {
+                                bind_export(r, module, bound, ns, b.res, reexport_vis, item.span);
+                            } else {
+                                bind_import(r, module, file, bound, ns, b.res, item.span);
+                            }
                         }
                     }
                 }
                 Res::Err => {
                     if bound.name != kw::Underscore {
-                        bind_import(r, module, file, bound, Namespace::TypeNS, Res::Err, item.span);
-                        bind_import(r, module, file, bound, Namespace::ValueNS, Res::Err, item.span);
+                        if is_reexport {
+                            bind_export(r, module, bound, Namespace::TypeNS, Res::Err, reexport_vis, item.span);
+                            bind_export(r, module, bound, Namespace::ValueNS, Res::Err, reexport_vis, item.span);
+                        } else {
+                            bind_import(r, module, file, bound, Namespace::TypeNS, Res::Err, item.span);
+                            bind_import(r, module, file, bound, Namespace::ValueNS, Res::Err, item.span);
+                        }
                     }
                 }
                 _ => {}
             }
         }
     }
+}
+
+fn bind_export(
+    r: &mut Resolver<'_>,
+    module: LocalDefId,
+    name: Ident,
+    ns: Namespace,
+    res: Res,
+    vis: Visibility,
+    span: vsc_span::Span,
+) {
+    if let Some(prev) = r.modules[&module].bindings.get(&(name.name, ns)).copied() {
+        // Already inserted by `resolve_public_imports` for this same declaration.
+        if prev.span == span {
+            return;
+        }
+        r.dcx()
+            .struct_span_err(span, format!("the name `{name}` is defined multiple times"))
+            .with_code(ErrCode(255))
+            .with_span_label(prev.span, format!("the {} `{name}` is defined here", prev.res.descr()))
+            .with_span_label(span, format!("`{name}` re-exported here"))
+            .emit();
+        return;
+    }
+    r.modules.get_mut(&module).unwrap().bindings.insert((name.name, ns), Binding { res, vis, span });
 }
 
 fn bind_import(
@@ -383,6 +570,22 @@ fn climb(r: &mut Resolver<'_>, module: LocalDefId, up: usize, import: &Import) -
 
 /// A bare path: this crate by its own name, an official package passed with
 /// `--extern`, or the standard library.
+impl Resolver<'_> {
+    /// The package `import "NAME"` names, for a one-segment `NAME`: a
+    /// dependency, or one of the standard library's packages.
+    pub(crate) fn package_named(&self, name: Symbol) -> Option<LocalDefId> {
+        if name == self.crate_name {
+            return Some(CRATE_DEF_ID);
+        }
+        if let Some(&root) = self.extern_crates.get(&name) {
+            return Some(root);
+        }
+        [sym::std, sym::alloc, sym::core].iter().filter_map(|k| self.extern_crates.get(k)).find_map(|root| {
+            self.modules[root].children.get(&name).copied()
+        })
+    }
+}
+
 fn resolve_bare(r: &mut Resolver<'_>, module: LocalDefId, segments: &[&str], import: &Import) -> Res {
     let first = Symbol::intern(segments[0]);
     // A crate imports its own packages by its own name (`"core/option"` inside `core`).

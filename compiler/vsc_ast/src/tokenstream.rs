@@ -117,3 +117,30 @@ impl std::fmt::Debug for TokenGroup {
         write!(f, "TokenGroup({:?}, {} tokens)", self.delim(), self.inner().len())
     }
 }
+
+/// The tokens each item with attributes was parsed from, by the item's span,
+/// for derive and attribute macros, which take an item as tokens. Items are
+/// parsed before anyone knows a macro will want them, so the parser keeps
+/// this for every item with an attribute.
+pub mod item_tokens {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use vsc_span::Span;
+
+    use super::TokenBuffer;
+
+    type Tokens = (Arc<TokenBuffer>, usize, usize);
+
+    static TOKENS: Mutex<Option<HashMap<Span, Tokens>>> = Mutex::new(None);
+
+    /// Notes that the item at `span` is `buffer.tokens[start..end]`.
+    pub fn record(span: Span, buffer: Arc<TokenBuffer>, start: usize, end: usize) {
+        TOKENS.lock().unwrap().get_or_insert_with(HashMap::new).insert(span, (buffer, start, end));
+    }
+
+    /// The tokens of the item at `span`, if they were kept.
+    pub fn get(span: Span) -> Option<Tokens> {
+        TOKENS.lock().unwrap().as_ref()?.get(&span).cloned()
+    }
+}

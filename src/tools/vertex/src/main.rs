@@ -29,10 +29,16 @@ Commands:
     test [FILTER...] [--release] [--gpu-check]
                                     Build and run tests
     add NAME (--path DIR | --git URL [--rev R | --tag T | --branch B] [--dir SUBDIR]) [--cfg COND]
+        [--features A,B] [--optional] [--no-default-features]
                                     Add a dependency to vs.mod
     remove NAME                     Remove a dependency from vs.mod
     update [NAME]                   Update git dependencies in vs.sum
     clean                           Remove target/
+
+Feature options (build, run, test):
+    -F, --features A,B              Turn on these features of the module
+    --all-features                  Turn on all of its features
+    --no-default-features           Leave its default features off
 
 Options:
     -h, --help                      Print this help
@@ -50,12 +56,54 @@ fn main() -> ExitCode {
     }
 }
 
+/// Takes the feature flags out of `args` (up to a `--`).
+fn take_feature_flags(args: &[String]) -> Result<(Vec<String>, resolve::FeatureRequest), String> {
+    let mut request = resolve::FeatureRequest::default();
+    let mut others = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--" {
+            others.push(a.clone());
+            others.extend(it.cloned());
+            break;
+        }
+        let list = match a.as_str() {
+            "--features" | "-F" => Some(it.next().ok_or(format!("`{a}` needs a list of features: `{a} a,b`"))?.as_str()),
+            _ => a.strip_prefix("--features="),
+        };
+        if let Some(list) = list {
+            for f in list.split([',', ' ']).filter(|f| !f.is_empty()) {
+                modfile::validate_feature_name(f)?;
+                request.features.push(f.to_string());
+            }
+            continue;
+        }
+        match a.as_str() {
+            "--all-features" => request.all = true,
+            "--no-default-features" => request.no_default = true,
+            _ => others.push(a.clone()),
+        }
+    }
+    Ok((others, request))
+}
+
 fn dispatch(args: &[String]) -> Result<ExitCode, String> {
     let Some(cmd) = args.first().map(String::as_str) else {
         print!("{USAGE}");
         return Ok(ExitCode::from(2));
     };
     let rest = &args[1..];
+    // `--features`, `--all-features` and `--no-default-features`, before
+    // any `--`, for the commands that build.
+    let taken;
+    let rest = if matches!(cmd, "build" | "b" | "run" | "r" | "test" | "t") {
+        let (others, request) = take_feature_flags(rest)?;
+        build::set_features(request);
+        taken = others;
+        &taken[..]
+    } else {
+        rest
+    };
     match cmd {
         "-h" | "--help" | "help" => {
             print!("{USAGE}");
@@ -192,6 +240,7 @@ fn dispatch(args: &[String]) -> Result<ExitCode, String> {
             let mut branch: Option<String> = None;
             let mut dir: Option<String> = None;
             let mut cfg: Option<cfg::Cfg> = None;
+            let mut options = manifest::DepOptions::default();
             let mut it = rest.iter();
             while let Some(a) = it.next() {
                 match a.as_str() {
@@ -201,12 +250,21 @@ fn dispatch(args: &[String]) -> Result<ExitCode, String> {
                     "--tag" => tag = Some(it.next().ok_or("`--tag` requires a tag name")?.clone()),
                     "--branch" => branch = Some(it.next().ok_or("`--branch` requires a branch name")?.clone()),
                     "--dir" => dir = Some(it.next().ok_or("`--dir` requires a subdirectory")?.clone()),
+                    "--features" | "-F" => {
+                        let list = it.next().ok_or("`--features` requires a list, such as `derive,rc`")?;
+                        for f in list.split([',', ' ']).filter(|f| !f.is_empty()) {
+                            modfile::validate_feature_name(f)?;
+                            options.features.push(f.to_string());
+                        }
+                    }
+                    "--optional" => options.optional = true,
+                    "--no-default-features" => options.no_default = true,
                     "--cfg" => {
                         let text = it.next().ok_or("`--cfg` requires a condition, such as 'target_os = \"windows\"'")?;
                         cfg = Some(cfg::Cfg::parse(text)?);
                     }
                     "-h" | "--help" => {
-                        println!("Usage: vertex add NAME (--path DIR | --git URL [--rev R | --tag T | --branch B] [--dir SUBDIR]) [--cfg COND]");
+                        println!("Usage: vertex add NAME (--path DIR | --git URL [--rev R | --tag T | --branch B] [--dir SUBDIR]) [--cfg COND] [--features A,B] [--optional] [--no-default-features]");
                         return Ok(ExitCode::SUCCESS);
                     }
                     s if s.starts_with('-') => return Err(format!("unknown option `{s}` for `vertex add`")),
@@ -242,7 +300,7 @@ fn dispatch(args: &[String]) -> Result<ExitCode, String> {
                     ));
                 }
             };
-            build::cmd_add(&name, spec, cfg)?;
+            build::cmd_add(&name, spec, cfg, options)?;
             Ok(ExitCode::SUCCESS)
         }
         "remove" | "rm" => {

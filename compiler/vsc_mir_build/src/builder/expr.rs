@@ -519,9 +519,10 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         let e = &self.thir.exprs[expr];
         let span = e.span;
         match &e.kind {
-            ExprKind::VarRef { id } => match self.var_indices.get(id) {
-                Some(&l) => (block, Place::from_local(l)),
-                None => self.as_temp_place(block, expr),
+            ExprKind::VarRef { id } => match (self.guard_refs.get(id), self.var_indices.get(id)) {
+                (Some(&r), _) => (block, Place::from_local(r).deref()),
+                (None, Some(&l)) => (block, Place::from_local(l)),
+                (None, None) => self.as_temp_place(block, expr),
             },
             ExprKind::UpvarRef { var_hir_id, .. } => {
                 if let Some(&l) = self.var_indices.get(var_hir_id) {
@@ -845,6 +846,9 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
 
     /// A variable's place, from this body or captured.
     fn var_place(&mut self, var: vsc_hir::HirId, _ty: Ty<'tcx>, _span: Span) -> Place<'tcx> {
+        if let Some(&r) = self.guard_refs.get(&var) {
+            return Place::from_local(r).deref();
+        }
         if let Some(&l) = self.var_indices.get(&var) {
             return Place::from_local(l);
         }

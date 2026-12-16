@@ -66,6 +66,15 @@ impl<'a> Parser<'a> {
                 Ok((path, args))
             })?;
             (Safety::Unsafe(unsafe_span), path, args)
+        } else if let TokenKind::Ident(name, _) = self.token.kind
+            && name.is_reserved_keyword()
+            && self.look_ahead(1).kind != TokenKind::Dot
+        {
+            // A keyword is a name here: `@macro` marks a procedural macro.
+            let ident = vsc_span::Ident::new(name, self.token.span);
+            self.bump();
+            let args = self.parse_attr_args()?;
+            (Safety::Default, vsc_ast::Path::from_ident(ident), args)
         } else {
             let path = self.parse_path(PathStyle::Mod)?;
             let args = self.parse_attr_args()?;

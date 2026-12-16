@@ -476,7 +476,7 @@ func main() {}
         let psess = ParseSess::with_buffer(buf.clone());
         let target = TargetInfo::host();
         let cfg = default_configuration(&target, true, false);
-        let ecfg = vsc_expand::ExpansionConfig { crate_name: Some("test"), cfg: &cfg };
+        let ecfg = vsc_expand::ExpansionConfig { crate_name: Some("test"), cfg: &cfg, proc_macros: &[] };
         let krate = vsc_expand::expand_crate(&psess, &dir.join("main.vs"), &ecfg).unwrap();
         let outputs = resolve_crate(&psess, &krate);
         let hir = lower_to_hir(&psess, &krate, &outputs);

@@ -305,6 +305,287 @@ fn cfg_gated_requires() {
 }
 
 #[test]
+fn procedural_macros_from_a_type_macro_module() {
+    let root = temp_dir("macros");
+    let home = root.join("home");
+    let write = |dir: &str, file: &str, text: &str| {
+        let dir = root.join(dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(file), text).unwrap();
+    };
+    // A library the macros use, as a derive uses `syntax`.
+    write("words", "vs.mod", "module words\nversion 0.1.0\n");
+    write("words", "words.vs", "package words\npublic func greeting(name: &string) -> string { format(\"hello from {name}\") }\n");
+    write("shout", "vs.mod", "module shout\nversion 0.1.0\ntype macro\n\nrequire words path ../words\n");
+    write(
+        "shout",
+        "shout.vs",
+        r#"package shout
+
+import { TokenStream, TokenTree, Diagnostic } from "macros"
+import { greeting } from "words"
+
+/// `answer()` is 42; `answer(x)` is `x * 2`.
+@macro
+public func answer(input: TokenStream) -> TokenStream {
+    if input.isEmpty() {
+        return "40 + 2".parse().unwrap()
+    }
+    format("{input} * 2").parse().unwrap()
+}
+
+@deriveMacro(Hello, attributes(hello))
+public func deriveHello(input: TokenStream) -> TokenStream {
+    var next = false
+    for t in input {
+        if let TokenTree.Ident(i) = t {
+            if next {
+                let text = greeting(i.name())
+                return format("implement {i} {{ public func hello(&self) -> string {{ {text:?}.toString() }} }}").parse().unwrap()
+            }
+            next = i == "struct" || i == "enum"
+        }
+    }
+    TokenStream.new()
+}
+
+@attributeMacro
+public func renamed(attr: TokenStream, item: TokenStream) -> TokenStream {
+    var out = TokenStream.new()
+    var next = false
+    for t in item {
+        if next {
+            out.extend(attr.clone())
+            next = false
+            continue
+        }
+        if let TokenTree.Ident(i) = &t {
+            next = i == "func"
+        }
+        out.push(t)
+    }
+    out
+}
+
+@macro
+public func refuse(input: TokenStream) -> TokenStream {
+    if input.isEmpty() {
+        panic("refuse needs something to refuse")
+    }
+    Diagnostic.error(input.trees()[0].span(), "refused").help("give it nothing instead").emit()
+    TokenStream.new()
+}
+"#,
+    );
+    write("app", "vs.mod", "module app\nversion 0.1.0\n\nrequire shout path ../shout\n");
+    write(
+        "app",
+        "main.vs",
+        r#"package main
+
+import { answer, Hello, renamed } from "shout"
+
+@derive(Hello, Debug)
+struct Point {
+    x: int32
+    @hello(ignored)
+    y: int32
+}
+
+@renamed(doubled)
+func twice(n: int32) -> int32 { n * 2 }
+
+func main() {
+    let x = 5
+    let p = Point { x: 1, y: 2 }
+    println("{} {}", answer(), answer(x))
+    println("{} {p:?}", p.hello())
+    println("{}", doubled(4))
+}
+"#,
+    );
+    let app = root.join("app");
+    let out = run_vertex(&app, &home, &["run"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "42 10\nhello from Point Point { x: 1, y: 2 }\n8\n");
+
+    // A macro's panic and its own errors are compile errors at the call.
+    write(
+        "app",
+        "main.vs",
+        "package main\nimport { refuse } from \"shout\"\nfunc main() {\n    refuse()\n    refuse(this)\n}\n",
+    );
+    let out = run_vertex(&app, &home, &["build"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(err.contains("error: the procedural macro `refuse` panicked"), "{err}");
+    assert!(err.contains("message: refuse needs something to refuse"), "{err}");
+    assert!(err.contains("error: refused\n") && err.contains("main.vs:5:12"), "{err}");
+    assert!(err.contains("help: give it nothing instead"), "{err}");
+
+    // On its own it builds as the program the compiler runs.
+    let out = run_vertex(&root.join("shout"), &home, &["build"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(root.join("shout/target/debug").join(exe("shout-macros")).is_file());
+
+    // Its unit tests call the macro functions; its `tests/` use the macros.
+    write(
+        "shout",
+        "unit.vs",
+        "package shout\n@test\nfunc doubles() { assertEq(answer(\"7\".parse().unwrap()).toString(), \"7 * 2\") }\n",
+    );
+    write(
+        "shout/tests",
+        "use.vs",
+        "package shout_tests\nimport { answer } from \"shout\"\n@test\nfunc answers() { assertEq(answer(), 42) }\n",
+    );
+    let out = run_vertex(&root.join("shout"), &home, &["test"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "stdout: {stdout}\nstderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(stdout.contains("test doubles ... ok") && stdout.contains("test answers ... ok"), "{stdout}");
+
+    // A library can re-export a procedural macro alongside a trait of the
+    // same name (`public import { Hello } from "shout"`, like serde's
+    // `pub use serde_derive::Serialize`), as well as regular items.
+    write(
+        "facade",
+        "vs.mod",
+        "module facade\nversion 0.1.0\n\nfeature derive = shout\nrequire shout path ../shout optional\n",
+    );
+    write(
+        "facade/sub",
+        "sub.vs",
+        "package sub\npublic func helper() -> int32 { 99 }\n",
+    );
+    write(
+        "facade",
+        "facade.vs",
+        "package facade\n\
+         @cfg(feature = \"derive\")\n\
+         public import { Hello, answer } from \"shout\"\n\
+         public import { helper } from \"./sub\"\n\
+         public trait Hello {\n\
+             func greet(&self) -> string\n\
+         }\n",
+    );
+    write(
+        "consumer",
+        "vs.mod",
+        "module consumer\nversion 0.1.0\n\nrequire facade path ../facade features derive\n",
+    );
+    write(
+        "consumer",
+        "main.vs",
+        "package main\n\
+         import { Hello, answer, helper } from \"facade\"\n\
+         @derive(Hello)\n\
+         struct Boxed {\n\
+             v: int32\n\
+         }\n\
+         implement Hello for Boxed {\n\
+             func greet(&self) -> string { self.hello() }\n\
+         }\n\
+         func main() {\n\
+             let b = Boxed { v: 1 }\n\
+             println(\"{} {} {}\", b.greet(), answer(), helper())\n\
+         }\n",
+    );
+    let out = run_vertex(&root.join("consumer"), &home, &["run"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "hello from Boxed 42 99\n");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn features_unify_across_the_graph() {
+    let root = temp_dir("features");
+    let home = root.join("home");
+    let write = |dir: &str, file: &str, text: &str| {
+        let dir = root.join(dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(file), text).unwrap();
+    };
+    // `extra` doesn't compile: it's only built when a feature asks for it.
+    write("extra", "vs.mod", "module extra\n");
+    write("extra", "extra.vs", "package extra\npublic func more() -> &static string { notDefined() }\n");
+    write("fmt", "vs.mod", "module fmt\nfeature color default\nfeature fancy\n");
+    write(
+        "fmt",
+        "fmt.vs",
+        "package fmt\n\
+         public func describe() -> string {\n\
+             var s = String.from(\"fmt\")\n\
+             if cfg(feature = \"color\") { s.pushStr(\" color\") }\n\
+             if cfg(feature = \"fancy\") { s.pushStr(\" fancy\") }\n\
+             s\n\
+         }\n",
+    );
+    write(
+        "lib",
+        "vs.mod",
+        "module lib\nfeature std default\nfeature pretty = fmt/fancy\nfeature more = extra\n\n\
+         require fmt path ../fmt nodefault\nrequire extra path ../extra optional\n",
+    );
+    write(
+        "lib",
+        "lib.vs",
+        "package lib\nimport { describe } from \"fmt\"\n\
+         public func report() -> string {\n\
+             var s = describe()\n\
+             if cfg(feature = \"std\") { s.pushStr(\" std\") }\n\
+             s\n\
+         }\n",
+    );
+    write("app", "vs.mod", "module app\nfeature loud\n\nrequire lib path ../lib\n");
+    write(
+        "app",
+        "main.vs",
+        "package main\nimport { report } from \"lib\"\n\
+         func main() {\n\
+             println(\"{}\", report())\n\
+             if cfg(feature = \"loud\") { println(\"loud\") }\n\
+         }\n",
+    );
+    let app = root.join("app");
+    let run = |args: &[&str]| {
+        let out = run_vertex(&app, &home, args);
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    // `lib`'s default `std`; `fmt` without its default `color`.
+    assert_eq!(run(&["run"]), "fmt std\n");
+    assert_eq!(run(&["run", "--features", "loud"]), "fmt std\nloud\n");
+
+    // Another module asking for `fmt`'s defaults turns them on for all.
+    write("app", "vs.mod", "module app\nfeature loud\n\nrequire lib path ../lib features pretty\nrequire fmt path ../fmt\n");
+    assert_eq!(run(&["run"]), "fmt color fancy std\n");
+    write("app", "vs.mod", "module app\nfeature loud default\n\nrequire lib path ../lib nodefault\n");
+    assert_eq!(run(&["run"]), "fmt\nloud\n");
+    assert_eq!(run(&["run", "--no-default-features"]), "fmt\n");
+
+    // An optional dependency is built once a feature turns it on.
+    write("app", "vs.mod", "module app\n\nrequire lib path ../lib features more\n");
+    let out = run_vertex(&app, &home, &["build"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("dependency `extra` failed to compile"));
+
+    write("app", "vs.mod", "module app\n\nrequire lib path ../lib features nope\n");
+    let out = run_vertex(&app, &home, &["build"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("`lib` has no feature `nope`"), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = run_vertex(&app, &home, &["build", "--features", "nope"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("`app` has no feature `nope`"), "{}", String::from_utf8_lossy(&out.stderr));
+
+    // `vertex add` writes the options.
+    let out = run_vertex(&app, &home, &["add", "fmt", "--path", "../fmt", "--features", "fancy", "--no-default-features"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let text = fs::read_to_string(app.join("vs.mod")).unwrap();
+    assert!(text.contains("require fmt path ../fmt features fancy nodefault\n"), "{text}");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn git_dependency_tag_lock_checksum_and_update() {
     let root = temp_dir("gitdep");
     let home = root.join("home");

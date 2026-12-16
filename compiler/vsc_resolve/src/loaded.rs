@@ -30,6 +30,8 @@ pub struct LoadedCrate {
     pub generics_of: Vec<(u32, Vec<(Symbol, DefKind)>)>,
     /// Where each macro is defined: its name's span, its package and file.
     pub macro_homes: Vec<(Span, u32, u32)>,
+    /// Macros re-exported by this crate.
+    pub macro_reexports: Vec<vsc_ast::MacroReexport>,
 }
 
 pub struct LoadedDef {
@@ -123,6 +125,11 @@ pub(crate) fn add_loaded_crates(r: &mut Resolver<'_>, loaded: &[LoadedCrate]) {
         }
         for &(span, module, file) in &krate.macro_homes {
             r.macro_homes.insert(span, (map.local(slot_def_id(0, module as usize)), file as usize));
+        }
+        for re in &krate.macro_reexports {
+            if re.public {
+                r.reexported_macros.insert((re.package.clone(), re.name));
+            }
         }
         for m in &krate.modules {
             let mut bindings = FxIndexMap::default();

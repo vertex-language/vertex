@@ -4,10 +4,10 @@
 //! `any(…)`, `not(…)`, `true`, `false`. Configuration names keep Rust's
 //! spelling (`target_os`); only the attribute names use Go casing.
 
-use vsc_ast::mut_visit::{MutVisitor, walk_block};
+use vsc_ast::mut_visit::{MutVisitor, walk_block, walk_expr};
 use vsc_ast::token::{AttrStyle, Delimiter, IdentIsRaw, Lit, LitKind, TokenKind};
 use vsc_ast::tokenstream::TokenTree;
-use vsc_ast::{AttrArgs, AttrKind, AttrVec, Attribute, Block, NormalAttr, Path, Safety, StmtKind};
+use vsc_ast::{AttrArgs, AttrKind, AttrVec, Attribute, Block, Expr, ExprKind, NormalAttr, Path, Safety, StmtKind};
 use vsc_errors::ErrorGuaranteed;
 use vsc_session::ParseSess;
 use vsc_session::config::Cfg;
@@ -256,6 +256,36 @@ impl MutVisitor for StripUnconfigured<'_> {
         // `@cfg` has done its job.
         attrs.retain(|a| a.name() != Some(sym::cfg));
         true
+    }
+
+    /// `cfg(pred)`, Rust's `cfg!`: `true` or `false` as `pred` holds.
+    fn visit_expr(&mut self, e: &mut Expr) {
+        if let ExprKind::MacCall(m) = &e.kind
+            && m.path().as_ident().is_some_and(|i| i.name == sym::cfg)
+            && m.args.delim() == Delimiter::Parenthesis
+        {
+            let mut parser = vsc_parse::Parser::new(self.psess, m.args.to_buffer());
+            let mut tokens = Vec::new();
+            while parser.token.kind != TokenKind::Eof {
+                tokens.push(parser.parse_token_tree());
+            }
+            let value = Some(tokens).and_then(|tokens| {
+                match parse_cfg_pred_list(self.psess, &tokens) {
+                    Ok(list) if list.len() == 1 => Some(list[0].eval(self.cfg)),
+                    Ok(_) => {
+                        self.psess.dcx.span_err(m.args.span(), "`cfg` takes one predicate: `cfg(feature = \"name\")`".to_string());
+                        None
+                    }
+                    Err(_) => None,
+                }
+            });
+            e.kind = match value {
+                Some(b) => ExprKind::Lit(Lit { kind: LitKind::Bool, symbol: if b { kw::True } else { kw::False }, suffix: None }),
+                None => ExprKind::Err,
+            };
+            return;
+        }
+        walk_expr(self, e);
     }
 
     fn visit_block(&mut self, b: &mut Block) {

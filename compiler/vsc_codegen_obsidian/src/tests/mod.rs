@@ -96,6 +96,7 @@ fn compile_and_run_binary_with_opt(
     let ecfg = ExpansionConfig {
         crate_name: Some(name),
         cfg: &cfg,
+        proc_macros: &[],
     };
     let lib_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -772,6 +773,7 @@ func main() -> int32 {
         let ecfg = ExpansionConfig {
             crate_name: Some("cross"),
             cfg: &cfg,
+            proc_macros: &[],
         };
         let lib_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -3585,6 +3587,7 @@ func saxpy_div(a: *const float32, b: *const float32, out: *mut float32, scale: f
     let ecfg = ExpansionConfig {
         crate_name: Some(name),
         cfg: &cfg,
+        proc_macros: &[],
     };
     let lib_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()

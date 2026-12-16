@@ -90,7 +90,7 @@ fn build(name: &str, src: &str, triple: &str) -> Result<GpuBuild, String> {
 
     let sess = Session::new(opts, psess).unwrap_or_else(|e| panic!("{triple} session: {e:?}"));
     let cfg = default_configuration(&sess.target_info, true, false);
-    let ecfg = ExpansionConfig { crate_name: Some(name), cfg: &cfg };
+    let ecfg = ExpansionConfig { crate_name: Some(name), cfg: &cfg, proc_macros: &[] };
     let core_lib = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().join("library/core/src/core.vs");
     let krate = expand_crate_with_externs(&sess.psess, &src_path, &ecfg, &[], &[("core", &core_lib)])
         .expect("expand gpu crate");

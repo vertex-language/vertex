@@ -6,6 +6,7 @@ package fmt
 import { Option } from "core/option"
 import { fromRawParts } from "core/slice"
 import { fromUtf8Unchecked } from "core/str"
+import { IntoIterator, Iterator } from "core/iter"
 
 /// A writer that indents every line by four spaces (Rust's `PadAdapter`),
 /// for `{:#?}`.
@@ -224,6 +225,14 @@ implement<a, b> DebugList<a, b> {
         self
     }
 
+    /// Adds every entry of an iterator.
+    public func entries<D: Debug, I: IntoIterator<Item = D>>(&mut self, entries: I) -> &mut DebugList<a, b> {
+        for entry in entries {
+            self.entry(&entry)
+        }
+        self
+    }
+
     func writeEntry<T: Debug>(&mut self, value: &T) -> Result {
         if self.fmt.alternate() {
             if !self.hasEntries {
@@ -268,6 +277,14 @@ implement<a, b> DebugSet<a, b> {
         self
     }
 
+    /// Adds every entry of an iterator.
+    public func entries<D: Debug, I: IntoIterator<Item = D>>(&mut self, entries: I) -> &mut DebugSet<a, b> {
+        for entry in entries {
+            self.entry(&entry)
+        }
+        self
+    }
+
     func writeEntry<T: Debug>(&mut self, value: &T) -> Result {
         if self.fmt.alternate() {
             if !self.hasEntries {
@@ -309,6 +326,14 @@ implement<a, b> DebugMap<a, b> {
             self.result = self.writeEntry(key, value)
         }
         self.hasEntries = true
+        self
+    }
+
+    /// Adds every key-value pair of an iterator.
+    public func entries<K: Debug, V: Debug, I: IntoIterator<Item = (K, V)>>(&mut self, entries: I) -> &mut DebugMap<a, b> {
+        for (k, v) in entries {
+            self.entry(&k, &v)
+        }
         self
     }
 

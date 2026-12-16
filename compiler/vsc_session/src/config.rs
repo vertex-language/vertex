@@ -536,6 +536,9 @@ pub struct Options {
     pub search_paths: Vec<SearchPath>,
     pub libs: Vec<NativeLib>,
     pub externs: Externs,
+    /// `--proc-macro NAME=PATH`: the programs of the `type macro` modules
+    /// this one uses.
+    pub proc_macros: Vec<(String, PathBuf)>,
     pub prints: Vec<PrintRequest>,
     pub out_dir: Option<PathBuf>,
     pub out_file: Option<OutFileName>,
@@ -562,6 +565,7 @@ impl Default for Options {
             search_paths: Vec::new(),
             libs: Vec::new(),
             externs: Externs::default(),
+            proc_macros: Vec::new(),
             prints: Vec::new(),
             out_dir: None,
             out_file: None,

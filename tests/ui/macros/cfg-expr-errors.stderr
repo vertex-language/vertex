@@ -1,0 +1,14 @@
+error: `cfg` takes one predicate: `cfg(feature = "name")`
+ --> $DIR/cfg-expr-errors.vs:6:16
+  |
+6 |     let a = cfg(unix, windows) //~ ERROR `cfg` takes one predicate
+  |                ^^^^^^^^^^^^^^^
+
+error: expected a string literal
+ --> $DIR/cfg-expr-errors.vs:7:27
+  |
+7 |     let b = cfg(feature = 1) //~ ERROR expected a string literal
+  |                           ^
+
+error: aborting due to 2 previous errors
+

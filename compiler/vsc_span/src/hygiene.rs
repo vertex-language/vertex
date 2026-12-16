@@ -69,6 +69,10 @@ pub struct ExpnData {
     pub in_block: bool,
     /// The macro is another crate's, loaded from its metadata.
     pub imported: bool,
+    /// The macro is procedural: what it makes has no package of its own to
+    /// be written in, so it names packages without importing them (Rust's
+    /// `::serde::Serialize`).
+    pub procedural: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -100,7 +104,7 @@ fn with<T>(f: impl FnOnce(&mut HygieneData) -> T) -> T {
             opaque: SyntaxContext::ROOT,
             opaque_and_semiopaque: SyntaxContext::ROOT,
         };
-        let expn = ExpnData { kind: MacroKind::Bang, macro_name: crate::kw::Empty, call_site: DUMMY_SP, def_site: DUMMY_SP, in_block: false, imported: false };
+        let expn = ExpnData { kind: MacroKind::Bang, macro_name: crate::kw::Empty, call_site: DUMMY_SP, def_site: DUMMY_SP, in_block: false, imported: false, procedural: false };
         HygieneData { expansions: vec![expn], contexts: vec![root], marks: FxHashMap::default() }
     }))
 }
@@ -206,6 +210,18 @@ impl SyntaxContext {
     /// The context an *item* is looked up in.
     pub fn for_items(self) -> SyntaxContext {
         if self.is_root() { self } else { with(|d| d.ctxt(self).opaque) }
+    }
+
+    /// Whether a procedural macro made what has this context.
+    pub fn from_procedural_macro(self) -> bool {
+        let mut c = self;
+        while let Some((expn, parent)) = c.outer() {
+            if expn.procedural {
+                return true;
+            }
+            c = parent;
+        }
+        false
     }
 
     /// The outermost expansion's data, and the context without it.
@@ -354,7 +370,7 @@ mod tests {
 
     fn expansion(call: Span, at: u32) -> ExpnId {
         let def = Span::new(BytePos(at), BytePos(at + 1));
-        ExpnId::fresh(ExpnData { kind: MacroKind::Bang, macro_name: Symbol::intern("m"), call_site: call, def_site: def, in_block: false, imported: false })
+        ExpnId::fresh(ExpnData { kind: MacroKind::Bang, macro_name: Symbol::intern("m"), call_site: call, def_site: def, in_block: false, imported: false, procedural: false })
     }
 
     #[test]

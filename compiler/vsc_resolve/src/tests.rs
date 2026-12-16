@@ -20,7 +20,7 @@ fn resolve(name: &str, files: &[(&str, &str)]) -> (String, String) {
     let buf = SharedBuffer::new();
     let psess = ParseSess::with_buffer(buf.clone());
     let cfg = default_configuration(&TargetInfo::from_triple("x86_64-unknown-linux-gnu").unwrap(), true, false);
-    let ecfg = vsc_expand::ExpansionConfig { crate_name: Some("app"), cfg: &cfg };
+    let ecfg = vsc_expand::ExpansionConfig { crate_name: Some("app"), cfg: &cfg, proc_macros: &[] };
     let krate = vsc_expand::expand_crate(&psess, &dir.join(files[0].0), &ecfg).unwrap();
     let out = resolve_crate(&psess, &krate);
     (dump_resolutions(&krate, &out, &psess.source_map), buf.contents())
@@ -352,7 +352,7 @@ func ok(x: Option<int64>) -> Result<int64, Ordering> {
     let buf = SharedBuffer::new();
     let psess = ParseSess::with_buffer(buf.clone());
     let cfg = default_configuration(&TargetInfo::host(), true, false);
-    let ecfg = vsc_expand::ExpansionConfig { crate_name: Some("app"), cfg: &cfg };
+    let ecfg = vsc_expand::ExpansionConfig { crate_name: Some("app"), cfg: &cfg, proc_macros: &[] };
     let krate = vsc_expand::expand_crate_with_externs(&psess, &main, &ecfg, &[], &[("core", core_path.as_path())]).unwrap();
     let _ = crate::resolve_crate(&psess, &krate);
     let _ = std::fs::remove_dir_all(&dir);
@@ -381,7 +381,7 @@ fn relative_parent_and_scoped_imports_resolve() {
     let buf = SharedBuffer::new();
     let psess = ParseSess::with_buffer(buf.clone());
     let cfg = default_configuration(&TargetInfo::host(), true, false);
-    let ecfg = vsc_expand::ExpansionConfig { crate_name: Some("app"), cfg: &cfg };
+    let ecfg = vsc_expand::ExpansionConfig { crate_name: Some("app"), cfg: &cfg, proc_macros: &[] };
     let externs = vec![("@acme/web".to_string(), dir.join("web"))];
     let krate = vsc_expand::expand_crate_with_externs(&psess, &dir.join("app/main.vs"), &ecfg, &externs, &[]).unwrap();
     let _ = crate::resolve_crate(&psess, &krate);

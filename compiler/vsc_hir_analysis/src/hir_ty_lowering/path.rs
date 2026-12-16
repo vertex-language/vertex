@@ -446,6 +446,10 @@ impl<'tcx> ItemCtxt<'tcx> {
                 self.no_generic_args(&hir::Path { span: t.path.span, res: Res::Def(DefKind::Mod, def), segments: Vec::new() });
             }
         }
+        let sugar = seg.args.as_ref().is_some_and(|a| a.parenthesized);
+        if sugar {
+            self.fn_sugar += 1;
+        }
         let args = self.lower_generic_args(def, seg.args.as_deref(), Some(self_ty), t.path.span);
         let tr = TraitRef { def_id: def, args };
         let mut projections = Vec::new();
@@ -473,6 +477,9 @@ impl<'tcx> ItemCtxt<'tcx> {
                     }
                 }
             }
+        }
+        if sugar {
+            self.fn_sugar -= 1;
         }
         Some((tr, projections))
     }

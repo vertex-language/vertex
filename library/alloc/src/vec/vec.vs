@@ -2,6 +2,9 @@
 package vec
 
 import { From } from "core/convert"
+import { Layout } from "core/alloc"
+import { alloc, handleAllocError } from "alloc/alloc"
+import { Box } from "alloc/boxed"
 import { RawVec } from "alloc/raw_vec"
 import { Clone } from "core/clone"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
@@ -77,6 +80,26 @@ implement<T> Vec<T> {
         let len = self.len
         let ptr = self.asMutPtr()
         unsafe { fromRawPartsMut(ptr, len) }
+    }
+
+    /// Converts the vector into `Box<[T]>`.
+    public func intoBoxedSlice(var self) -> Box<[T]> {
+        let len = self.len
+        let elemSize = sizeOf<T>()
+        if len == 0 || elemSize == 0 {
+            let ptr = alignOf<T>() as *mut T
+            self.len = 0
+            return unsafe { Box.fromRaw(fromRawPartsMut(ptr, len) as *mut [T]) }
+        }
+        let layout = Layout.array<T>(len).unwrap()
+        let raw = unsafe { alloc(layout) }
+        if raw.isNull() {
+            handleAllocError(layout)
+        }
+        let dst = raw as *mut T
+        unsafe { copyNonoverlapping(self.asPtr(), dst, len) }
+        self.len = 0
+        unsafe { Box.fromRaw(fromRawPartsMut(dst, len) as *mut [T]) }
     }
 
     /// Appends an element to the back of the collection.

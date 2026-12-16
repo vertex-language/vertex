@@ -264,9 +264,10 @@ pub(crate) fn layout_of<'tcx>(
                 value: Primitive::Pointer(AddressSpace::DATA),
                 valid_range: pointer_valid_range(&cx, non_null),
             };
-            match *pointee.kind() {
+            let tail = tcx.struct_tail_for_codegen(pointee);
+            match *tail.kind() {
                 TyKind::Str | TyKind::Slice(_) | TyKind::Dynamic(..) => {
-                    let meta_scalar = if matches!(pointee.kind(), TyKind::Dynamic(..)) {
+                    let meta_scalar = if matches!(tail.kind(), TyKind::Dynamic(..)) {
                         Scalar::Initialized {
                             value: Primitive::Pointer(AddressSpace::DATA),
                             valid_range: pointer_valid_range(&cx, true),
@@ -453,7 +454,7 @@ pub(crate) fn layout_of<'tcx>(
                         Integer::discr_range_of_repr(dl, &repr, min_neg.start, max_pos.end)
                     },
                     discrs.into_iter(),
-                    true,
+                    is_enum,
                 )
                 .map_err(|e| map_error(ty, e))?;
             if repr.simd() && !is_enum {

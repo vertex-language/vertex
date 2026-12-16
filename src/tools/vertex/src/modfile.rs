@@ -38,7 +38,7 @@
 use std::collections::BTreeMap;
 
 use crate::cfg::Cfg;
-use crate::manifest::{DepSpec, Link, Manifest, ModuleInfo, WorkspaceInfo, validate_module_name};
+use crate::manifest::{DepOptions, DepSpec, Feature, Link, Manifest, ModuleInfo, WorkspaceInfo, validate_module_name};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Token {
@@ -214,9 +214,12 @@ pub fn parse(text: &str) -> Result<(Manifest, Layout), String> {
     let mut module: Option<String> = None;
     let mut version: Option<String> = None;
     let mut vertex: Option<String> = None;
+    let mut module_type: Option<String> = None;
     let mut members: Option<Vec<String>> = None;
     let mut dependencies = BTreeMap::new();
     let mut cfgs = BTreeMap::new();
+    let mut options = BTreeMap::new();
+    let mut features: BTreeMap<String, Feature> = BTreeMap::new();
     let mut links = Vec::new();
     let mut block: Option<Open> = None;
     // `@cfg` lines waiting for the line they apply to.
@@ -243,9 +246,12 @@ pub fn parse(text: &str) -> Result<(Manifest, Layout), String> {
         let mut entry = |kind: Kind, args: &[Token], cfg: Option<Cfg>, attr_lines: Vec<usize>| -> Result<(), String> {
             match kind {
                 Kind::Require => {
-                    let (name, spec) = parse_require(args)?;
+                    let (name, spec, opts) = parse_require(args)?;
                     if dependencies.insert(name.clone(), spec).is_some() {
                         return Err(format!("`{name}` is required twice"));
+                    }
+                    if !opts.is_plain() {
+                        options.insert(name.clone(), opts);
                     }
                     if let Some(c) = cfg {
                         cfgs.insert(name.clone(), c);
@@ -324,9 +330,21 @@ pub fn parse(text: &str) -> Result<(Manifest, Layout), String> {
             (None, "module") if !head.quoted => set(&mut module, "module").map_err(at)?,
             (None, "version") if !head.quoted => set(&mut version, "version").map_err(at)?,
             (None, "vertex") if !head.quoted => set(&mut vertex, "vertex").map_err(at)?,
+            (None, "feature") if !head.quoted => {
+                let (name, feature) = parse_feature(args).map_err(at)?;
+                if features.insert(name.clone(), feature).is_some() {
+                    return Err(at(format!("feature `{name}` is declared twice")));
+                }
+            }
+            (None, "type") if !head.quoted => {
+                set(&mut module_type, "type").map_err(at)?;
+                if module_type.as_deref() != Some("macro") {
+                    return Err(at("`type` can only be `macro`: `type macro` makes a module of procedural macros".to_string()));
+                }
+            }
             (None, other) => {
                 return Err(at(format!(
-                    "unknown directive `{other}`: expected `module`, `version`, `vertex`, `require`, `link` or `workspace`"
+                    "unknown directive `{other}`: expected `module`, `version`, `vertex`, `type`, `feature`, `require`, `link` or `workspace`"
                 )));
             }
         }
@@ -346,10 +364,15 @@ pub fn parse(text: &str) -> Result<(Manifest, Layout), String> {
     let module = match module {
         Some(name) => {
             validate_module_name(&name)?;
-            Some(ModuleInfo { name, version: version.unwrap_or_else(|| "0.1.0".to_string()), vertex })
+            Some(ModuleInfo {
+                name,
+                version: version.unwrap_or_else(|| "0.1.0".to_string()),
+                vertex,
+                is_macro: module_type.is_some(),
+            })
         }
-        None if version.is_some() || vertex.is_some() => {
-            return Err("`version` and `vertex` describe a module: add a `module NAME` line".to_string());
+        None if version.is_some() || vertex.is_some() || module_type.is_some() => {
+            return Err("`version`, `vertex` and `type` describe a module: add a `module NAME` line".to_string());
         }
         None => None,
     };
@@ -357,18 +380,109 @@ pub fn parse(text: &str) -> Result<(Manifest, Layout), String> {
         return Err("a `vs.mod` needs a `module NAME` line (or `workspace` for a workspace)".to_string());
     }
     let workspace = members.map(|members| WorkspaceInfo { members });
-    let m = Manifest { module, workspace, dependencies, cfgs, links, origin: None };
+    // What a feature names must exist: a feature, or an optional dependency.
+    for (name, f) in &features {
+        for item in &f.enables {
+            let dep = item.split_once('/').map(|(d, _)| d.trim_end_matches('?'));
+            match dep {
+                Some(d) if !dependencies.contains_key(d) => {
+                    return Err(format!("feature `{name}` turns on a feature of `{d}`, which isn't required"));
+                }
+                Some(_) => {}
+                None if features.contains_key(item) => {}
+                None if options.get(item).is_some_and(|o: &DepOptions| o.optional) => {}
+                None if dependencies.contains_key(item) => {
+                    return Err(format!(
+                        "feature `{name}` names `{item}`, which is always built: mark its `require` `optional`"
+                    ));
+                }
+                None => return Err(format!("feature `{name}` names `{item}`, which is neither a feature nor a dependency")),
+            }
+        }
+    }
+    let m = Manifest { module, workspace, dependencies, cfgs, links, options, features, origin: None };
     Ok((m, layout))
 }
 
+/// A feature's name: letters, digits, `_` and `-`, as Cargo's.
+pub fn validate_feature_name(name: &str) -> Result<(), String> {
+    let ok = name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if !ok {
+        return Err(format!("`{name}` isn't a feature name: use letters, digits, `_` and `-`"));
+    }
+    Ok(())
+}
+
+/// `NAME [default] [= ITEM …]`.
+fn parse_feature(args: &[Token]) -> Result<(String, Feature), String> {
+    let Some((name, mut rest)) = args.split_first() else {
+        return Err("`feature` needs a name: `feature NAME [default] [= ITEM …]`".to_string());
+    };
+    validate_feature_name(&name.text)?;
+    let mut feature = Feature::default();
+    if let Some((first, after)) = rest.split_first()
+        && first.is("default")
+    {
+        feature.default = true;
+        rest = after;
+    }
+    match rest.split_first() {
+        None => {}
+        Some((eq, items)) if eq.is("=") => {
+            if items.is_empty() {
+                return Err(format!("`feature {} =` needs what it turns on after `=`", name.text));
+            }
+            for item in items {
+                let text = item.text.trim_end_matches(',');
+                let (dep, feat) = match text.split_once('/') {
+                    Some((d, f)) => (d.trim_end_matches('?'), Some(f)),
+                    None => (text, None),
+                };
+                if feat.is_some() {
+                    validate_module_name(dep)?;
+                }
+                validate_feature_name(feat.unwrap_or(dep)).or_else(|e| if feat.is_none() { validate_module_name(dep) } else { Err(e) })?;
+                feature.enables.push(text.to_string());
+            }
+        }
+        Some((other, _)) => {
+            return Err(format!("unexpected `{}` in `feature {}`: write `feature NAME [default] [= ITEM …]`", other.text, name.text));
+        }
+    }
+    Ok((name.text.clone(), feature))
+}
+
 /// `NAME git URL [rev R | tag T | branch B] [dir D]`, `NAME path DIR`, or
-/// `NAME VERSION`.
-fn parse_require(args: &[Token]) -> Result<(String, DepSpec), String> {
+/// `NAME VERSION`, then `optional`, `features A,B` and `nodefault` in any
+/// order.
+fn parse_require(args: &[Token]) -> Result<(String, DepSpec, DepOptions), String> {
     let Some((name, rest)) = args.split_first() else {
         return Err("`require` needs a module: `require NAME git URL` or `require NAME path DIR`".to_string());
     };
     let name = name.text.clone();
     validate_module_name(&name)?;
+    let mut opts = DepOptions::default();
+    let mut spec_args: Vec<Token> = Vec::new();
+    let mut it = rest.iter();
+    while let Some(t) = it.next() {
+        if t.is("optional") {
+            opts.optional = true;
+        } else if t.is("nodefault") {
+            opts.no_default = true;
+        } else if t.is("features") {
+            let list = it.next().ok_or_else(|| format!("`features` needs a list for `{name}`: `features a,b`"))?;
+            for f in list.text.split(',').filter(|f| !f.is_empty()) {
+                validate_feature_name(f)?;
+                if !opts.features.iter().any(|g| g == f) {
+                    opts.features.push(f.to_string());
+                }
+            }
+        } else {
+            spec_args.push(t.clone());
+        }
+    }
+    let rest = &spec_args[..];
     let spec = match rest {
         [kind, dir] if kind.is("path") => DepSpec::Path { path: dir.text.clone() },
         [kind, url, options @ ..] if kind.is("git") => {
@@ -403,11 +517,28 @@ fn parse_require(args: &[Token]) -> Result<(String, DepSpec), String> {
             ));
         }
     };
-    Ok((name, spec))
+    Ok((name, spec, opts))
 }
 
-/// A `require` entry without the `require`: `NAME git URL tag T`.
-pub fn require_entry(name: &str, spec: &DepSpec) -> String {
+/// A `require` entry without the `require`: `NAME git URL tag T`, then its
+/// options.
+pub fn require_entry(name: &str, spec: &DepSpec, opts: Option<&DepOptions>) -> String {
+    let mut out = spec_entry(name, spec);
+    if let Some(o) = opts {
+        if o.optional {
+            out.push_str(" optional");
+        }
+        if !o.features.is_empty() {
+            out.push_str(&format!(" features {}", quote(&o.features.join(","))));
+        }
+        if o.no_default {
+            out.push_str(" nodefault");
+        }
+    }
+    out
+}
+
+fn spec_entry(name: &str, spec: &DepSpec) -> String {
     let mut out = quote(name);
     match spec {
         DepSpec::Registry { version } => {
@@ -444,6 +575,24 @@ pub fn render(m: &Manifest) -> String {
         if let Some(v) = &module.vertex {
             s.push_str(&format!("vertex {}\n", quote(v)));
         }
+        if module.is_macro {
+            s.push_str("type macro\n");
+        }
+        sections.push(s);
+    }
+    if !m.features.is_empty() {
+        let mut s = String::new();
+        for (name, f) in &m.features {
+            s.push_str(&format!("feature {name}"));
+            if f.default {
+                s.push_str(" default");
+            }
+            if !f.enables.is_empty() {
+                s.push_str(" = ");
+                s.push_str(&f.enables.iter().map(|e| quote(e)).collect::<Vec<_>>().join(" "));
+            }
+            s.push('\n');
+        }
         sections.push(s);
     }
     // Each item is its attribute prefix and its text.
@@ -459,7 +608,7 @@ pub fn render(m: &Manifest) -> String {
     if !m.dependencies.is_empty() {
         sections.push(block(
             "require",
-            m.dependencies.iter().map(|(n, s)| (cfg_prefix(m.cfgs.get(n)), require_entry(n, s))).collect(),
+            m.dependencies.iter().map(|(n, s)| (cfg_prefix(m.cfgs.get(n)), require_entry(n, s, m.options.get(n)))).collect(),
         ));
     }
     if !m.links.is_empty() {
@@ -490,6 +639,7 @@ pub fn render(m: &Manifest) -> String {
 pub struct Requires<'a> {
     pub deps: &'a BTreeMap<String, DepSpec>,
     pub cfgs: &'a BTreeMap<String, Cfg>,
+    pub options: &'a BTreeMap<String, DepOptions>,
 }
 
 /// `text`, parsed into `layout` with requirements `old`, changed to require
@@ -510,12 +660,12 @@ pub fn patch(text: &str, layout: &Layout, old: Requires<'_>, new: Requires<'_>) 
                 readded.push(name);
                 true
             }
-            Some(spec) if old.deps.get(name) != Some(spec) => {
+            Some(spec) if old.deps.get(name) != Some(spec) || old.options.get(name) != new.options.get(name) => {
                 let raw = originals[dl.line];
                 let indent: String = raw.chars().take_while(|c| c.is_whitespace()).collect();
                 let comment = tokenize(raw).ok().and_then(|(_, c)| c).map(|c| format!(" {}", &raw[c..])).unwrap_or_default();
                 let head = if in_block(dl.line).is_some() { "" } else { "require " };
-                lines[dl.line] = Some(format!("{indent}{}{head}{}{comment}", dl.prefix, require_entry(name, spec)));
+                lines[dl.line] = Some(format!("{indent}{}{head}{}{comment}", dl.prefix, require_entry(name, spec, new.options.get(name))));
                 false
             }
             Some(_) => false,
@@ -544,7 +694,7 @@ pub fn patch(text: &str, layout: &Layout, old: Requires<'_>, new: Requires<'_>) 
         .deps
         .iter()
         .filter(|(n, _)| !layout.deps.contains_key(*n) || readded.contains(n))
-        .map(|(n, s)| (cfg_prefix(new.cfgs.get(n)), require_entry(n, s)))
+        .map(|(n, s)| (cfg_prefix(new.cfgs.get(n)), require_entry(n, s, new.options.get(n))))
         .collect();
     let mut before: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     let mut at_end: Vec<String> = Vec::new();
@@ -620,7 +770,8 @@ mod tests {
     use super::*;
 
     fn req<'a>(deps: &'a BTreeMap<String, DepSpec>, cfgs: &'a BTreeMap<String, Cfg>) -> Requires<'a> {
-        Requires { deps, cfgs }
+        static NONE: std::sync::OnceLock<BTreeMap<String, DepOptions>> = std::sync::OnceLock::new();
+        Requires { deps, cfgs, options: NONE.get_or_init(BTreeMap::new) }
     }
 
     fn cfg(text: &str) -> Cfg {
@@ -628,7 +779,32 @@ mod tests {
     }
 
     fn deps(m: &Manifest) -> Vec<String> {
-        m.dependencies.iter().map(|(n, s)| require_entry(n, s)).collect()
+        m.dependencies.iter().map(|(n, s)| require_entry(n, s, m.options.get(n))).collect()
+    }
+
+    #[test]
+    fn features_and_require_options() {
+        let text = "module serial\nversion 1.0.0\n\nfeature std default\nfeature derive = serial_derive\nfeature rc\nfeature everything = derive rc json/arbitrary json?/raw\n\nrequire serial_derive path ../derive optional\nrequire json path ../json nodefault features a,b\n";
+        let (m, _) = parse(text).unwrap();
+        assert_eq!(m.features["std"], Feature { default: true, enables: vec![] });
+        assert_eq!(m.features["derive"].enables, ["serial_derive"]);
+        assert_eq!(m.features["everything"].enables, ["derive", "rc", "json/arbitrary", "json?/raw"]);
+        assert!(m.options["serial_derive"].optional);
+        assert_eq!(m.options["json"], DepOptions { optional: false, features: vec!["a".into(), "b".into()], no_default: true });
+        assert_eq!(deps(&m), ["json path ../json features a,b nodefault", "serial_derive path ../derive optional"]);
+        // What `render` writes, `parse` reads back the same.
+        let mut fresh = m.clone();
+        fresh.origin = None;
+        let (again, _) = parse(&render(&fresh)).unwrap();
+        assert_eq!((again.features, again.options), (m.features, m.options));
+
+        let bad = |t: &str| parse(&format!("module m\n{t}\n")).unwrap_err();
+        assert!(bad("feature a = nothing").contains("neither a feature nor a dependency"), "{}", bad("feature a = nothing"));
+        assert!(bad("require x path ../x\nfeature a = x").contains("mark its `require` `optional`"));
+        assert!(bad("feature a = y/z").contains("isn't required"));
+        assert!(bad("feature a\nfeature a").contains("declared twice"));
+        assert!(bad("feature a b").contains("unexpected `b`"));
+        assert!(bad("type library").contains("can only be `macro`"));
     }
 
     #[test]

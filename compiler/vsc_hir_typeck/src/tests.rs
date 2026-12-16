@@ -28,7 +28,7 @@ fn with_tcx<R>(src: &str, f: impl for<'tcx> FnOnce(TyCtxt<'tcx>, String) -> R) -
     let psess = ParseSess::with_buffer(buf.clone());
     let target = TargetInfo::from_triple("x86_64-unknown-linux-gnu").unwrap();
     let cfg = default_configuration(&target, true, false);
-    let ecfg = vsc_expand::ExpansionConfig { crate_name: Some("app"), cfg: &cfg };
+    let ecfg = vsc_expand::ExpansionConfig { crate_name: Some("app"), cfg: &cfg, proc_macros: &[] };
     let krate = vsc_expand::expand_crate(&psess, &dir.join("main.vs"), &ecfg).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     let outputs = vsc_resolve::resolve_crate(&psess, &krate);

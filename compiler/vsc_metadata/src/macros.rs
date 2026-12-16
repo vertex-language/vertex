@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use vsc_ast::token::{AttrStyle, CommentKind, Fragment, IdentIsRaw, Lit, LitKind, Token, TokenKind};
 use vsc_ast::tokenstream::{TokenBuffer, TokenGroup};
-use vsc_ast::{Import, ImportItem, LoadedMacro, MacroDef};
+use vsc_ast::{Import, ImportItem, LoadedMacro, MacroDef, MacroReexport, Visibility, VisibilityKind};
 use vsc_span::{Ident, Span, Symbol};
 
 use crate::codec::{Dec, Enc};
@@ -152,6 +152,13 @@ impl<'a, 'tcx> Dec<'a, 'tcx> for TokenGroup {
 /// As much of an import as binds names.
 impl<'tcx> Enc<'tcx> for Import {
     fn enc(&self, e: &mut EncodeContext<'_, 'tcx>) {
+        let vis_tag: u8 = match self.vis.kind {
+            VisibilityKind::Inherited => 0,
+            VisibilityKind::Internal => 1,
+            VisibilityKind::Public => 2,
+        };
+        e.opaque.u8(vis_tag);
+        self.vis.span.enc(e);
         self.rename.enc(e);
         self.path.enc(e);
         self.path_span.enc(e);
@@ -170,6 +177,12 @@ impl<'tcx> Enc<'tcx> for Import {
 
 impl<'a, 'tcx> Dec<'a, 'tcx> for Import {
     fn dec(d: &mut DecodeContext<'a, 'tcx>) -> Import {
+        let vis_kind = match d.opaque.u8() {
+            1 => VisibilityKind::Internal,
+            2 => VisibilityKind::Public,
+            _ => VisibilityKind::Inherited,
+        };
+        let vis = Visibility { kind: vis_kind, span: Span::dec(d) };
         let rename = Option::<Ident>::dec(d);
         let path = Symbol::dec(d);
         let path_span = Span::dec(d);
@@ -184,7 +197,28 @@ impl<'a, 'tcx> Dec<'a, 'tcx> for Import {
                 })
                 .collect()
         });
-        Import { attrs: Vec::new(), rename, items, path, path_span, span }
+        Import { attrs: Vec::new(), vis, rename, items, path, path_span, span }
+    }
+}
+
+impl<'tcx> Enc<'tcx> for MacroReexport {
+    fn enc(&self, e: &mut EncodeContext<'_, 'tcx>) {
+        self.package.enc(e);
+        self.name.enc(e);
+        self.target_package.enc(e);
+        self.target_name.enc(e);
+        self.public.enc(e);
+    }
+}
+
+impl<'a, 'tcx> Dec<'a, 'tcx> for MacroReexport {
+    fn dec(d: &mut DecodeContext<'a, 'tcx>) -> MacroReexport {
+        let package = String::dec(d);
+        let name = Symbol::dec(d);
+        let target_package = String::dec(d);
+        let target_name = Symbol::dec(d);
+        let public = bool::dec(d);
+        MacroReexport { package, name, target_package, target_name, public }
     }
 }
 

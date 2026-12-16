@@ -71,6 +71,7 @@ pub fn parse(sess: &Session, input: &Input) -> (vsc_ast::Crate, Vec<CrateMetadat
     let ecfg = vsc_expand::ExpansionConfig {
         crate_name: sess.opts.crate_name.as_deref(),
         cfg: &cfg,
+        proc_macros: &sess.opts.proc_macros,
     };
     let auto_core = find_library(sess, "core");
     let auto_alloc = find_library(sess, "alloc");
@@ -112,7 +113,9 @@ pub fn parse(sess: &Session, input: &Input) -> (vsc_ast::Crate, Vec<CrateMetadat
         let parsed: Vec<Symbol> = krate.extern_crates.iter().map(|p| p.name.name).chain([krate.root.name.name]).collect();
         let opened = std::mem::take(&mut opened);
         crates = sess.time("load metadata", || crate::metadata::load(sess, &cfg, &krate.loaded_crates, &parsed, opened));
-        crates.iter().flat_map(|c| c.macros(&crates)).collect()
+        let macros = crates.iter().flat_map(|c| c.macros(&crates)).collect();
+        let reexports = crates.iter().flat_map(|c| c.macro_reexports(&crates)).collect();
+        (macros, reexports)
     };
     let krate = match vsc_expand::expand_crate_with_metadata(&sess.psess, path, &ecfg, &externs, &std_libs, &names, &mut load) {
         Ok(krate) => krate,

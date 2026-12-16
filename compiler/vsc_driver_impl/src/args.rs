@@ -83,7 +83,7 @@ Options:
     -V, --version           Print the version
     -vV                     Print verbose version information
         --module-name NAME  Name of the module
-        --module-type TYPE  bin, lib, staticlib, dylib, cdylib
+        --module-type TYPE  bin, lib, staticlib, dylib, cdylib, proc-macro
         --edition 2024      Vertex has one edition; 2024 is accepted
         --error-format FMT  human or short
         --color WHEN        auto, always or never
@@ -96,6 +96,9 @@ Options:
     -L [KIND=]PATH          Add a directory to the library search path
     -l [KIND=]NAME          Link the generated module(s) to the specified native library NAME
         --extern NAME[=PATH] Specify where an external library is located
+        --proc-macro NAME=PATH
+                            Use the procedural macros of module NAME, served
+                            by the program at PATH (a `type macro` module)
         --sysroot PATH      Override the system root
     -C OPT[=VALUE]          Set a codegen option (opt-level, debuginfo, linker, link-arg, codegen-units, panic, ...)
     -O                      Equivalent to -C opt-level=2
@@ -181,6 +184,14 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
             _ if flag(a, &["--module-type", "--crate-type"]).is_some() => {
                 let name = flag(a, &["--module-type", "--crate-type"]).unwrap();
                 for ty in value(name, a, &mut it)?.split(',') {
+                    // A procedural macro module is a program that serves its
+                    // macros to the compiler (see `vsc_expand::proc_macro`),
+                    // built with `cfg(proc_macro)` as rustc builds one.
+                    if ty == "proc-macro" {
+                        sess.crate_types.push(CrateType::Executable);
+                        sess.cfgs.push("proc_macro".to_string());
+                        continue;
+                    }
                     sess.crate_types.push(CrateType::parse(ty)?);
                 }
             }
@@ -245,6 +256,13 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
             _ if a == "--extern" || a.starts_with("--extern=") => {
                 let raw = value("--extern", a, &mut it)?;
                 parse_extern(&mut sess, &raw)?;
+            }
+            _ if a == "--proc-macro" || a.starts_with("--proc-macro=") => {
+                let raw = value("--proc-macro", a, &mut it)?;
+                let Some((name, path)) = raw.split_once('=') else {
+                    return Err("`--proc-macro` takes NAME=PATH".to_string());
+                };
+                sess.proc_macros.push((name.to_string(), PathBuf::from(path)));
             }
             _ if a == "--print" || a.starts_with("--print=") => {
                 let raw = value("--print", a, &mut it)?;

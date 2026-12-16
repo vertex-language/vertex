@@ -118,6 +118,8 @@ pub struct ResolverOutputs {
     /// This crate's macros that others can use, for writing metadata: each
     /// with its package and file.
     pub macros: Vec<(LocalDefId, usize, vsc_ast::LoadedMacro)>,
+    /// Macros re-exported by this crate via `public import` / `internal import`.
+    pub macro_reexports: Vec<vsc_ast::MacroReexport>,
 }
 
 impl ResolverOutputs {
@@ -162,6 +164,10 @@ pub(crate) struct Resolver<'a> {
     loaded_roots: Vec<LocalDefId>,
     macro_homes: FxHashMap<Span, (LocalDefId, usize)>,
     macros: Vec<(LocalDefId, usize, vsc_ast::LoadedMacro)>,
+    /// `(package_path, name)` of every macro re-exported by this crate or a
+    /// loaded crate: `import { name } from "pkg"` succeeds even if no type or
+    /// value of that name exists in `pkg`.
+    reexported_macros: FxHashSet<(String, Symbol)>,
 }
 
 impl<'a> Resolver<'a> {
@@ -187,7 +193,23 @@ impl<'a> Resolver<'a> {
             loaded_roots: Vec::new(),
             macro_homes: FxHashMap::default(),
             macros: Vec::new(),
+            reexported_macros: FxHashSet::default(),
         }
+    }
+
+    pub(crate) fn package_path(&self, mut module: LocalDefId) -> String {
+        let mut parts = Vec::new();
+        loop {
+            let m = &self.modules[&module];
+            let name = if module == CRATE_DEF_ID { self.crate_name } else { m.name };
+            parts.push(name.as_str().to_string());
+            match m.parent {
+                Some(p) => module = p,
+                None => break,
+            }
+        }
+        parts.reverse();
+        parts.join("/")
     }
 
     pub(crate) fn dcx(&self) -> &'a vsc_errors::DiagCtxt {
@@ -244,6 +266,9 @@ pub fn resolve_crate(psess: &ParseSess, krate: &Crate) -> ResolverOutputs {
 /// order: each crate after the ones it depends on.
 pub fn resolve_crate_with(psess: &ParseSess, krate: &Crate, loaded: &[LoadedCrate]) -> ResolverOutputs {
     let mut r = Resolver::new(psess, krate.root.name.name);
+    for re in &krate.macro_reexports {
+        r.reexported_macros.insert((re.package.clone(), re.name));
+    }
     def_collector::collect_definitions(&mut r, krate);
     loaded::add_loaded_crates(&mut r, loaded);
     build_reduced_graph::build(&mut r, krate);
@@ -267,5 +292,6 @@ pub fn resolve_crate_with(psess: &ParseSess, krate: &Crate, loaded: &[LoadedCrat
         loaded_roots: r.loaded_roots,
         macro_homes: r.macro_homes,
         macros: r.macros,
+        macro_reexports: krate.macro_reexports.clone(),
     }
 }

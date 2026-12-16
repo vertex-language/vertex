@@ -73,6 +73,7 @@ pub fn mir_built<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
         upvars: FxHashMap::default(),
         env_by_value: false,
         coroutine_ref_upvars: FxHashMap::default(),
+        guard_refs: FxHashMap::default(),
     };
     let value = thir.value.expect("a body has a value");
     let ret_ty = thir.exprs[value].ty;
@@ -361,6 +362,9 @@ pub(crate) struct Builder<'a, 'tcx> {
     /// In an `async` block: the locals holding references to the
     /// variables it borrows.
     coroutine_ref_upvars: FxHashMap<HirId, Local>,
+    /// A match arm's bindings that move, while its guard runs: each is a
+    /// reference to what it binds (rustc's `RefWithinGuard`).
+    pub(crate) guard_refs: FxHashMap<HirId, Local>,
 }
 
 impl<'a, 'tcx> Builder<'a, 'tcx> {

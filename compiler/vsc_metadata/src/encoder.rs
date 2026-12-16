@@ -238,6 +238,7 @@ pub fn encode_metadata(tcx: TyCtxt<'_>, resolved: &ResolverOutputs, deps: &[DepI
         e.opaque.u32(*file as u32);
         m.enc(&mut e);
     }
+    resolved.macro_reexports.enc(&mut e);
 
     // What the type system needs, per definition.
     let mut entries = vec![0u32; local_len];

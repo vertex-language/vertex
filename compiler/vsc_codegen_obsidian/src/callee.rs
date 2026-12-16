@@ -248,6 +248,15 @@ pub fn codegen_call<'a, 'tcx>(
         TyKind::Closure(cdef, cargs) => {
             codegen_closure_call(bx, func_op, cdef, cargs, arg_ops, dest);
         }
+        // `f(x)` with `f: &func(T) -> U` (or `&&…`): called through the
+        // reference, as Rust calls `&F` where `F: Fn`.
+        TyKind::Ref(_, inner, _) => {
+            let OperandValue::Immediate(ptr) = func_op.val else {
+                panic!("reference callee is not immediate: {:?}", func_op.val);
+            };
+            let inner_op = bx.load_operand(PlaceRef::new_sized(ptr, bx.cx.layout_of(inner)));
+            codegen_call(bx, inner_op, arg_ops, dest);
+        }
         other => panic!("unsupported callee type {other:?}"),
     }
 }

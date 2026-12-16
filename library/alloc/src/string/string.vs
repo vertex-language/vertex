@@ -4,6 +4,7 @@
 package string
 
 import { From, Infallible } from "core/convert"
+import { Box } from "alloc/boxed"
 import { Vec } from "alloc/vec"
 import { Cow } from "alloc/borrow"
 import { Clone } from "core/clone"
@@ -76,6 +77,13 @@ implement String {
     /// Consumes the `String` and returns its underlying byte vector.
     public func intoBytes(self) -> Vec<uint8> {
         self.vec
+    }
+
+    /// Converts this `String` into a `Box<Str>`.
+    public func intoBoxedStr(self) -> Box<Str> {
+        let slice = self.intoBytes().intoBoxedSlice()
+        let raw = unsafe { transmute<*mut [uint8], *mut Str>(Box.intoRaw(slice)) }
+        unsafe { Box.fromRaw(raw) }
     }
 
     /// Appends a given string slice onto the end of this `String`.

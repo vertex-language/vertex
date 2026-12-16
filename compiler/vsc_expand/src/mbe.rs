@@ -146,6 +146,16 @@ pub struct MacroRules {
     /// Loaded from another crate's metadata.
     pub imported: bool,
     arms: Vec<Arm>,
+    /// A procedural macro instead: it has no arms.
+    pub proc: Option<Arc<crate::proc_macro::ProcMacro>>,
+}
+
+impl MacroRules {
+    /// A procedural macro, as the expander keeps macros.
+    pub fn procedural(proc: crate::proc_macro::ProcMacro) -> MacroRules {
+        let ident = Ident::new(proc.name, vsc_span::DUMMY_SP);
+        MacroRules { ident, def_site: vsc_span::DUMMY_SP, in_block: false, imported: true, arms: Vec::new(), proc: Some(Arc::new(proc)) }
+    }
 }
 
 /// One step of a matcher.
@@ -215,7 +225,7 @@ pub fn compile(psess: &ParseSess, def: &MacroDef, in_block: bool) -> Option<Macr
             reader.error(def.ident.span, "a macro needs at least one arm: `(…) => { … }`");
         }
     }
-    reader.ok.then_some(MacroRules { ident: def.ident, def_site: def.ident.span, in_block, imported: false, arms })
+    reader.ok.then_some(MacroRules { ident: def.ident, def_site: def.ident.span, in_block, imported: false, arms, proc: None })
 }
 
 struct Reader<'a> {

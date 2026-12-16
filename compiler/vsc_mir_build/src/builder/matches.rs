@@ -34,11 +34,31 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             let arm_start = self.locals.len();
             let mut binds = Vec::new();
             let mut ok = self.test_pattern(cur, place.clone(), &arm.pattern, next, &mut binds);
-            self.emit_bindings(ok, binds);
             if let Some(g) = arm.guard {
+                // As in Rust, a binding that would move is a reference while
+                // the guard runs, and moves only once the guard holds: an
+                // arm whose guard fails leaves the value to the next arm.
+                let (moves, now): (Vec<_>, Vec<_>) = binds
+                    .into_iter()
+                    .partition(|b| b.mode == ByRef::No && !super::expr::is_copy(b.ty));
+                self.emit_bindings(ok, now);
+                let mut refs = Vec::new();
+                for b in &moves {
+                    let ref_ty = self.tcx.mk_ty(TyKind::Ref(self.tcx.regions.re_erased, b.ty, Mutability::Not));
+                    let tmp = self.temp(ref_ty, b.span);
+                    self.push_assign(ok, Place::from_local(tmp), Rvalue::Ref(BorrowKind::Shared, b.place.clone()), b.span);
+                    self.guard_refs.insert(b.var, tmp);
+                    refs.push(b.var);
+                }
                 let (yes, no) = self.then_else_break(ok, g);
+                for var in refs {
+                    self.guard_refs.remove(&var);
+                }
                 self.goto(no, next, span);
                 ok = yes;
+                self.emit_bindings(ok, moves);
+            } else {
+                self.emit_bindings(ok, binds);
             }
             let end = self.expr_into_dest(dest.clone(), ok, arm.body);
             for idx in (arm_start..self.locals.len()).rev() {

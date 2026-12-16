@@ -364,7 +364,11 @@ fn codegen_named_intrinsic<'a, 'tcx>(
                 TyKind::Ref(_, inner, _) | TyKind::RawPtr(inner, _) => inner,
                 _ => return false,
             };
-            let size_val = match *pointee.kind() {
+            let tail = bx.cx.tcx.struct_tail_for_codegen(pointee);
+            let head_layout = bx.cx.layout_of(pointee);
+            let head_size = head_layout.size.bytes();
+            let head_align = head_layout.align.bytes();
+            let tail_size = match *tail.kind() {
                 TyKind::Dynamic(..) => {
                     let OperandValue::Pair(_, vtable_ptr) = ref_op.val else {
                         return false;
@@ -388,7 +392,20 @@ fn codegen_named_intrinsic<'a, 'tcx>(
                     };
                     len
                 }
-                _ => bx.cx.const_usize(bx.cx.layout_of(pointee).size.bytes()),
+                _ => bx.cx.const_usize(head_size),
+            };
+            let size_val = if head_size == 0
+                || tail == pointee
+                || !matches!(tail.kind(), TyKind::Dynamic(..) | TyKind::Slice(_) | TyKind::Str)
+            {
+                tail_size
+            } else {
+                // Unsized struct: round (head_size + tail_size) up to align.
+                let unaligned = bx.add(bx.cx.const_usize(head_size), tail_size);
+                let align_m1 = bx.cx.const_usize(head_align.saturating_sub(1));
+                let added = bx.add(unaligned, align_m1);
+                let mask = bx.cx.const_usize(!(head_align.saturating_sub(1)));
+                bx.and(added, mask)
             };
             bx.store_operand(OperandValue::Immediate(size_val), dest);
             true
@@ -401,7 +418,9 @@ fn codegen_named_intrinsic<'a, 'tcx>(
                 TyKind::Ref(_, inner, _) | TyKind::RawPtr(inner, _) => inner,
                 _ => return false,
             };
-            let align_val = match *pointee.kind() {
+            let tail = bx.cx.tcx.struct_tail_for_codegen(pointee);
+            let head_align = bx.cx.layout_of(pointee).align.bytes();
+            let align_val = match *tail.kind() {
                 TyKind::Dynamic(..) => {
                     let OperandValue::Pair(_, vtable_ptr) = ref_op.val else {
                         return false;
@@ -411,9 +430,9 @@ fn codegen_named_intrinsic<'a, 'tcx>(
                     let slot = bx.ptradd(vtable_ptr, 2 * ptr_size);
                     bx.load(bx.cx.type_isize(), slot, ptr_align)
                 }
-                TyKind::Slice(elem) => bx.cx.const_usize(bx.cx.layout_of(elem).align.bytes()),
-                TyKind::Str => bx.cx.const_usize(1),
-                _ => bx.cx.const_usize(bx.cx.layout_of(pointee).align.bytes()),
+                TyKind::Slice(elem) => bx.cx.const_usize(head_align.max(bx.cx.layout_of(elem).align.bytes())),
+                TyKind::Str => bx.cx.const_usize(head_align.max(1)),
+                _ => bx.cx.const_usize(head_align),
             };
             bx.store_operand(OperandValue::Immediate(align_val), dest);
             true

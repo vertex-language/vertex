@@ -158,7 +158,20 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_item_in_list(&mut self) -> PResult<'a, P<Item>> {
+        let start = self.position();
         let attrs = self.parse_outer_attributes()?;
+        let item = self.parse_item_in_list_after(attrs)?;
+        // A derive or attribute macro takes the item as tokens.
+        if let Some(start) = start
+            && !item.attrs.is_empty()
+            && self.position().is_some()
+        {
+            vsc_ast::tokenstream::item_tokens::record(item.span, self.buf.clone(), start, self.pos);
+        }
+        Ok(item)
+    }
+
+    fn parse_item_in_list_after(&mut self, attrs: AttrVec) -> PResult<'a, P<Item>> {
         if !self.is_item_start() && !self.check_item_mac_call() {
             let mut err = self.expected_found("item");
             if self.check_keyword(kw::Let) || self.check_keyword(kw::Var) || self.token.can_begin_expr() {

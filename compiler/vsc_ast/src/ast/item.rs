@@ -135,6 +135,21 @@ pub struct LoadedMacro {
     pub imports: Vec<super::Import>,
 }
 
+/// A macro re-exported by a package via `public import` or `internal import`
+/// (Rust's `pub use serde_derive::Serialize`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MacroReexport {
+    /// The package that re-exports it, crate first: `serial`.
+    pub package: String,
+    /// The name it is re-exported under.
+    pub name: Symbol,
+    /// The package the macro came from: `serial_derive`.
+    pub target_package: String,
+    /// The macro's name in `target_package`.
+    pub target_name: Symbol,
+    pub public: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct ItemMacCall {
     pub path: Path,

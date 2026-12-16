@@ -44,6 +44,42 @@ pub fn parse_file(psess: &ParseSess, path: &Path) -> std::io::Result<AstSourceFi
     Ok(parse_source_file(psess, &file))
 }
 
+/// Lexes each text as one literal, as a procedural macro writes a `Literal`:
+/// `1u8`, `"text"`, `-2.5`. Gives whether it had a `-` before it, and the
+/// literal; `None` for text that isn't exactly one literal. They're lexed
+/// together, in one file the source map holds, so errors in them point there.
+pub fn lex_literals(psess: &ParseSess, texts: &[String]) -> Vec<Option<(bool, vsc_ast::token::Lit)>> {
+    if texts.is_empty() {
+        return Vec::new();
+    }
+    let mut src = String::new();
+    let mut starts = Vec::with_capacity(texts.len());
+    for t in texts {
+        starts.push(src.len());
+        src.push_str(t);
+        src.push('\n');
+    }
+    let file = psess.source_map.new_source_file(FileName::Custom("procedural macro literals".into()), src);
+    let buf = lexer::lex_token_trees(psess, &file.src, file.start_pos);
+    let mut found: Vec<Vec<TokenKind>> = vec![Vec::new(); texts.len()];
+    for tok in &buf.tokens {
+        if tok.kind == TokenKind::Eof {
+            break;
+        }
+        let at = (tok.span.lo().0 - file.start_pos.0) as usize;
+        let i = starts.partition_point(|&s| s <= at) - 1;
+        found[i].push(tok.kind);
+    }
+    found
+        .into_iter()
+        .map(|kinds| match kinds[..] {
+            [TokenKind::Literal(lit)] => Some((false, lit)),
+            [TokenKind::Minus, TokenKind::Literal(lit)] => Some((true, lit)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Parses comma-separated attributes (without `@`) from token trees, as
 /// `@cfgAttr(predicate, attr, …)` holds them. Errors are reported and the
 /// attributes that parsed are returned.
