@@ -257,6 +257,7 @@ pub fn walk_item<'a, V: Visitor<'a>>(v: &mut V, item: &'a Item) {
             }
         }
         ItemKind::GlobalAsm(asm) => v.visit_inline_asm(asm),
+        ItemKind::MacroDef(_) | ItemKind::MacCall(_) => {}
     }
 }
 
@@ -477,6 +478,7 @@ pub fn walk_ty<'a, V: Visitor<'a>>(v: &mut V, ty: &'a Ty) {
                 v.visit_param_bound(b);
             }
         }
+        TyKind::MacCall(m) => v.visit_ty(&m.parse),
         TyKind::Never | TyKind::Infer | TyKind::ImplicitSelf | TyKind::CVarArgs | TyKind::Err => {}
     }
 }
@@ -577,6 +579,7 @@ pub fn walk_pat<'a, V: Visitor<'a>>(v: &mut V, pat: &'a Pat) {
                 v.visit_expr(e);
             }
         }
+        PatKind::MacCall(m) => v.visit_pat(&m.parse),
         PatKind::Wild | PatKind::Rest | PatKind::Err => {}
     }
 }
@@ -618,6 +621,7 @@ pub fn walk_expr<'a, V: Visitor<'a>>(v: &mut V, e: &'a Expr) {
             v.visit_expr(l);
             v.visit_expr(r);
         }
+        ExprKind::MacCall(m) => v.visit_expr(&m.parse),
         ExprKind::Lit(_) | ExprKind::Underscore | ExprKind::Err => {}
         ExprKind::Cast(x, t) => {
             v.visit_expr(x);

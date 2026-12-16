@@ -75,6 +75,8 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
     }
 
     pub(crate) fn span(&mut self, span: Span) {
+        // What a macro made is where the macro was called.
+        let span = span.source_callsite();
         let file = if span.is_dummy() { None } else { self.tcx.sess.source_map.lookup_source_file(span.lo()) };
         let Some(file) = file else {
             self.opaque.u8(0);
@@ -176,8 +178,10 @@ pub fn encode_metadata(tcx: TyCtxt<'_>, resolved: &ResolverOutputs, deps: &[DepI
         m.kind.enc(&mut e);
         m.name.enc(&mut e);
         m.parent.map(LocalDefId::to_def_id).enc(&mut e);
-        e.opaque.usize(m.bindings.len());
-        for (&(name, ns), b) in m.bindings.iter() {
+        // What a macro defined under a name of its own can't be named here.
+        let bindings: Vec<_> = m.bindings.iter().filter(|((name, _), _)| !name.is_marked()).collect();
+        e.opaque.usize(bindings.len());
+        for (&(name, ns), b) in bindings {
             name.enc(&mut e);
             ns.enc(&mut e);
             b.res.enc(&mut e);
@@ -187,9 +191,15 @@ pub fn encode_metadata(tcx: TyCtxt<'_>, resolved: &ResolverOutputs, deps: &[DepI
         let mut children: Vec<_> = m.children.iter().map(|(&n, &d)| (n, d.to_def_id())).collect();
         children.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
         children.enc(&mut e);
-        let files: &[vsc_resolve::FileScope] = if m.name.as_str() == "prelude" { &m.files } else { &[] };
-        e.opaque.usize(files.len());
-        for f in files {
+        let prelude = m.name.as_str() == "prelude";
+        let wanted = |i: usize| prelude || resolved.macros.iter().any(|(d, f, _)| *d == *def && *f == i);
+        let nfiles = (0..m.files.len()).rev().find(|&i| wanted(i)).map_or(0, |i| i + 1);
+        e.opaque.usize(nfiles);
+        for (i, f) in m.files[..nfiles].iter().enumerate() {
+            if !wanted(i) {
+                e.opaque.usize(0);
+                continue;
+            }
             let imports: Vec<_> = f.imports.iter().filter(|(_, (res, _))| !matches!(res, vsc_hir::def::Res::Err | vsc_hir::def::Res::Local(_))).collect();
             e.opaque.usize(imports.len());
             for (&(name, ns), &(res, span)) in imports {
@@ -219,6 +229,14 @@ pub fn encode_metadata(tcx: TyCtxt<'_>, resolved: &ResolverOutputs, deps: &[DepI
             name.enc(&mut e);
             kind.enc(&mut e);
         }
+    }
+
+    let macros_pos = e.opaque.position();
+    e.opaque.usize(resolved.macros.len());
+    for (module, file, m) in &resolved.macros {
+        e.opaque.u32(module.index() as u32);
+        e.opaque.u32(*file as u32);
+        m.enc(&mut e);
     }
 
     // What the type system needs, per definition.
@@ -282,6 +300,7 @@ pub fn encode_metadata(tcx: TyCtxt<'_>, resolved: &ResolverOutputs, deps: &[DepI
         entries_pos,
         lang_items_pos,
         native_libs_pos,
+        macros_pos,
         symbols_pos,
     ] {
         e.opaque.usize(pos);
@@ -313,7 +332,7 @@ fn encode_entry(e: &mut EncodeContext<'_, '_>, local: LocalDefId) -> usize {
     let is_adt = matches!(kind, Struct | Class | Union | Enum);
     let is_fn = matches!(kind, Fn | AssocFn);
 
-    if !matches!(kind, Mod | ForeignMod | GlobalAsm) {
+    if !matches!(kind, Mod | ForeignMod | GlobalAsm | Macro) {
         let g = tcx.generics_of(def);
         fields.push((tag::GENERICS, e.lazy(g)));
     }

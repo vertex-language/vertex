@@ -53,7 +53,7 @@ pub fn parse_format_args(psess: &ParseSess, call_span: Span, args: Vec<P<Expr>>)
     };
     let inner = |range: std::ops::Range<usize>| {
         let at = |i: usize| BytePos(content_start + map[i.min(map.len() - 1)] as u32);
-        Span::new(at(range.start), at(range.end))
+        lit_span.with_lo(at(range.start)).with_hi(at(range.end))
     };
 
     // Explicit arguments: positional, then named.

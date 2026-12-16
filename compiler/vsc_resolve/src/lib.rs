@@ -88,10 +88,11 @@ pub struct ResolverOutputs {
     /// For every resolved path: keyed by the id of the expression, type or
     /// pattern holding it.
     pub partial_res_map: FxHashMap<NodeId, PartialRes>,
-    /// For every lifetime name (`a` in `&[a] T`), keyed by its span. This also
+    /// For every lifetime name (`a` in `&[a] T`), keyed by the item it's in
+    /// and its span (a macro can paste one name into several items). This also
     /// covers generic arguments that turned out to be lifetimes (`Lines<[doc]>`,
     /// `Highlight<src>`).
-    pub lifetime_res_map: FxHashMap<Span, LifetimeRes>,
+    pub lifetime_res_map: FxHashMap<(LocalDefId, Span), LifetimeRes>,
     /// `break`/`continue` expression → the loop or block its label names.
     pub label_res_map: FxHashMap<NodeId, NodeId>,
     /// A flat receiver impl → the parameters its receiver type introduces
@@ -111,6 +112,27 @@ pub struct ResolverOutputs {
     /// The root of each crate loaded from metadata, in the order given:
     /// its definitions are numbered from there.
     pub loaded_roots: Vec<LocalDefId>,
+    /// The package and file each `macro` is defined in, by the span of its
+    /// name: what's private there can be used from its output.
+    pub macro_homes: FxHashMap<Span, (LocalDefId, usize)>,
+    /// This crate's macros that others can use, for writing metadata: each
+    /// with its package and file.
+    pub macros: Vec<(LocalDefId, usize, vsc_ast::LoadedMacro)>,
+}
+
+impl ResolverOutputs {
+    /// The package that the code at `span`, found in `package`, was written
+    /// in: a macro's own, for what comes from its body.
+    pub fn written_in(&self, span: Span, package: LocalDefId) -> LocalDefId {
+        written_in(&self.macro_homes, span, package)
+    }
+}
+
+fn written_in(homes: &FxHashMap<Span, (LocalDefId, usize)>, span: Span, package: LocalDefId) -> LocalDefId {
+    match span.ctxt().for_items().outer() {
+        Some((expn, _)) => homes.get(&expn.def_site).map_or(package, |h| h.0),
+        None => package,
+    }
 }
 
 pub(crate) struct Resolver<'a> {
@@ -127,7 +149,7 @@ pub(crate) struct Resolver<'a> {
     generics_of: FxHashMap<LocalDefId, Vec<(Symbol, DefKind)>>,
     visibilities: FxHashMap<LocalDefId, Visibility>,
     partial_res_map: FxHashMap<NodeId, PartialRes>,
-    lifetime_res_map: FxHashMap<Span, LifetimeRes>,
+    lifetime_res_map: FxHashMap<(LocalDefId, Span), LifetimeRes>,
     label_res_map: FxHashMap<NodeId, NodeId>,
     flat_receiver_params: FxHashMap<NodeId, Vec<LocalDefId>>,
     /// Loaded external crates by crate name → their root package `LocalDefId`.
@@ -138,6 +160,8 @@ pub(crate) struct Resolver<'a> {
     /// use without an import.
     prelude: Option<LocalDefId>,
     loaded_roots: Vec<LocalDefId>,
+    macro_homes: FxHashMap<Span, (LocalDefId, usize)>,
+    macros: Vec<(LocalDefId, usize, vsc_ast::LoadedMacro)>,
 }
 
 impl<'a> Resolver<'a> {
@@ -161,6 +185,8 @@ impl<'a> Resolver<'a> {
             missing_crates: FxHashSet::default(),
             prelude: None,
             loaded_roots: Vec::new(),
+            macro_homes: FxHashMap::default(),
+            macros: Vec::new(),
         }
     }
 
@@ -239,5 +265,7 @@ pub fn resolve_crate_with(psess: &ParseSess, krate: &Crate, loaded: &[LoadedCrat
         modules: r.modules,
         generics_of: r.generics_of,
         loaded_roots: r.loaded_roots,
+        macro_homes: r.macro_homes,
+        macros: r.macros,
     }
 }

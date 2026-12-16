@@ -21,7 +21,7 @@ impl<'a> Parser<'a> {
         Ok(P::new(Block { stmts, id: DUMMY_NODE_ID, rules: BlockCheckMode::Default, span: lo.to(self.prev_token.span) }))
     }
 
-    fn parse_stmts_until_close(&mut self) -> Vec<Stmt> {
+    pub(super) fn parse_stmts_until_close(&mut self) -> Vec<Stmt> {
         let mut stmts = Vec::new();
         loop {
             while self.eat(TokenKind::Semi) {}

@@ -1,0 +1,92 @@
+error: `$x` is followed by `$y`, which is not allowed for `expr` fragments
+ --> $DIR/definitions.vs:3:25
+  |
+3 | macro badFollow($x:expr $y:expr) { 0 } //~ ERROR `$x` is followed by `$y`, which is not allowed for `expr` fragments
+  |                         ^^^^^^^ not allowed after `expr` fragments
+  |
+  = note: allowed there are: `=>`, `,` or `;`
+
+error: `$t` is followed by `+`, which is not allowed for `ty` fragments
+ --> $DIR/definitions.vs:8:24
+  |
+8 | macro badType { ($t:ty + $u:ty) => {} } //~ ERROR `$t` is followed by `+`, which is not allowed for `ty` fragments
+  |                        ^ not allowed after `ty` fragments
+  |
+  = note: allowed there are: `{`, `[`, `=>`, `,`, `>`, `=`, `:`, `;`, `|`, `as` or `where`
+
+error: invalid fragment specifier `thing`
+  --> $DIR/definitions.vs:10:22
+   |
+10 | macro badFragment($x:thing) { 0 } //~ ERROR invalid fragment specifier `thing`
+   |                      ^^^^^
+   |
+   = help: valid fragment specifiers are `ident`, `block`, `stmt`, `expr`, `pat`, `pat_param`, `ty`, `lifetime`, `literal`, `path`, `meta`, `tt`, `item` and `vis`
+
+error: missing fragment specifier for `$x`: write `$x:expr`, say
+  --> $DIR/definitions.vs:12:18
+   |
+12 | macro noFragment($x) { 0 } //~ ERROR missing fragment specifier for `$x`
+   |                  ^^
+
+error: a macro needs at least one arm: `(…) => { … }`
+  --> $DIR/definitions.vs:14:7
+   |
+14 | macro noArms {} //~ ERROR a macro needs at least one arm
+   |       ^^^^^^
+
+error: expected `=>` after a macro's matcher
+  --> $DIR/definitions.vs:16:27
+   |
+16 | macro noArrow { ($x:expr) { 0 } } //~ ERROR expected `=>` after a macro's matcher
+   |                           ^
+
+error: a macro's output must be delimited: `{ … }`
+  --> $DIR/definitions.vs:18:31
+   |
+18 | macro noOutput { ($x:expr) => 0 } //~ ERROR a macro's output must be delimited
+   |                               ^
+
+error: duplicate matcher binding `a`
+  --> $DIR/definitions.vs:20:23
+   |
+20 | macro twice($a:expr, $a:expr) { $a } //~ ERROR duplicate matcher binding `a`
+   |                       ^
+
+error: repetition matches empty token tree
+  --> $DIR/definitions.vs:22:18
+   |
+22 | macro forever { ($($v:vis)*) => {} }
+   |                  ^^^^^^^^^^
+
+error: `$v` is followed by `$v`, which is not allowed for `vis` fragments
+  --> $DIR/definitions.vs:22:20
+   |
+22 | macro forever { ($($v:vis)*) => {} }
+   |                    ^^^^^^ not allowed after `vis` fragments
+   |
+   = note: allowed there are: `,`, an identifier or a type
+
+error: expected one of: `*`, `+`, or `?` after `$( … )`
+  --> $DIR/definitions.vs:26:19
+   |
+26 | macro noKleene { ($($x:expr)) => {} } //~ ERROR expected one of: `*`, `+`, or `?` after `$( … )`
+   |                   ^^^^^^^^^^
+
+error: the `?` macro repetition operator does not take a separator
+  --> $DIR/definitions.vs:28:29
+   |
+28 | macro optional { ($($x:expr),?) => {} } //~ ERROR the `?` macro repetition operator does not take a separator
+   |                             ^
+
+error[E0428]: the name `f` is defined multiple times
+  --> $DIR/definitions.vs:31:7
+   |
+30 | func f() {}
+   |      - previous definition of the function `f` here
+31 | macro f() {} //~ ERROR the name `f` is defined multiple times
+   |       ^ `f` redefined here
+   |
+   = note: `f` must be defined only once in the value namespace of this package
+
+error: aborting due to 13 previous errors
+

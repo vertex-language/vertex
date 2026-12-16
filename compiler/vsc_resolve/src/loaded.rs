@@ -28,6 +28,8 @@ pub struct LoadedCrate {
     /// `None` is public; `Some(d)` restricts to the package `d`.
     pub visibilities: Vec<(u32, Option<DefId>)>,
     pub generics_of: Vec<(u32, Vec<(Symbol, DefKind)>)>,
+    /// Where each macro is defined: its name's span, its package and file.
+    pub macro_homes: Vec<(Span, u32, u32)>,
 }
 
 pub struct LoadedDef {
@@ -46,7 +48,7 @@ pub struct LoadedModule {
     pub bindings: Vec<(Symbol, Namespace, Res, Option<DefId>, Span)>,
     pub children: Vec<(Symbol, DefId)>,
     /// Each file's imports; kept only for a `prelude` package, whose
-    /// imports are what it exports.
+    /// imports are what it exports, and for files that define macros.
     pub files: Vec<Vec<(Symbol, Namespace, Res, Span)>>,
 }
 
@@ -118,6 +120,9 @@ pub(crate) fn add_loaded_crates(r: &mut Resolver<'_>, loaded: &[LoadedCrate]) {
         }
         for (def, params) in &krate.generics_of {
             r.generics_of.insert(map.local(slot_def_id(0, *def as usize)), params.clone());
+        }
+        for &(span, module, file) in &krate.macro_homes {
+            r.macro_homes.insert(span, (map.local(slot_def_id(0, module as usize)), file as usize));
         }
         for m in &krate.modules {
             let mut bindings = FxIndexMap::default();

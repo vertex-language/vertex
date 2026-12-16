@@ -1,0 +1,24 @@
+error[E0599]: no method named `len` found for type `{integer}` in the current scope
+  --> $DIR/types.vs:4:22
+   |
+ 4 |     let n: uint = $x.len() //~ ERROR no method named `len` found
+   |                      ^^^ method not found in `{integer}`
+...
+14 |     let a = length(5)
+   |             --------- in this macro call
+   |
+   = note: this error originates in the macro `length`
+
+error[E0308]: mismatched types
+  --> $DIR/types.vs:9:20
+   |
+ 9 |     let s: int32 = "text" //~ ERROR mismatched types
+   |                    ^^^^^^ expected `int32`, found `&string`
+...
+15 |     let b = wrong()
+   |             ------- in this macro call
+   |
+   = note: this error originates in the macro `wrong`
+
+error: aborting due to 2 previous errors
+

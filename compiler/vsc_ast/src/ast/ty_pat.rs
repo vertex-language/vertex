@@ -3,7 +3,7 @@
 use vsc_span::{Ident, Span};
 
 use super::{
-    AnonConst, AttrVec, Expr, Extern, FnDecl, GenericBounds, GenericParam, Lifetime, Mutability, P,
+    AnonConst, AttrVec, Expr, Extern, FnDecl, GenericBounds, GenericParam, Lifetime, MacCallIn, Mutability, P,
     Path, QSelf, Safety,
 };
 use crate::node_id::NodeId;
@@ -52,6 +52,8 @@ pub enum TyKind {
     ImplicitSelf,
     /// `...` as the last parameter of a C variadic function.
     CVarArgs,
+    /// `name(…)`, until expansion settles whether `name` is a macro.
+    MacCall(P<MacCallIn<Ty>>),
     /// A type the parser already reported an error for.
     Err,
 }
@@ -123,6 +125,8 @@ pub enum PatKind {
     Rest,
     /// `(pat)`
     Paren(P<Pat>),
+    /// `name(…)`, until expansion settles whether `name` is a macro.
+    MacCall(P<MacCallIn<Pat>>),
     /// A pattern the parser already reported an error for.
     Err,
 }

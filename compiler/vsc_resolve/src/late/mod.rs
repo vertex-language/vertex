@@ -28,6 +28,9 @@ enum RibKind {
     /// A function literal or `async` block, for labels: the labels outside
     /// can't be reached from inside.
     FnLiteral,
+    /// After the `macro` whose name is at this span: code from its body goes
+    /// on looking from here as if it were written here.
+    MacroDefinition(Span),
 }
 
 struct Rib<R> {
@@ -38,6 +41,45 @@ struct Rib<R> {
 impl<R> Rib<R> {
     fn new(kind: RibKind) -> Rib<R> {
         Rib { kind, bindings: FxHashMap::default() }
+    }
+}
+
+/// A name on its way out through the ribs.
+struct RibName {
+    /// As a variable, and as an item: a procedural macro's `mixedSite` names
+    /// differ.
+    local: Ident,
+    item: Ident,
+    local_key: Symbol,
+    item_key: Symbol,
+}
+
+impl RibName {
+    fn new(ident: Ident) -> RibName {
+        let (local, item) = if ident.span.ctxt().is_root() { (ident, ident) } else { (ident.for_locals(), ident.for_items()) };
+        RibName { local, item, local_key: local.local_key(), item_key: item.item_key() }
+    }
+
+    fn find(&self, rib: &Rib<Res>) -> Option<Res> {
+        if self.local_key == self.item_key {
+            return rib.bindings.get(&self.item_key).copied();
+        }
+        rib.bindings
+            .get(&self.local_key)
+            .filter(|r| matches!(r, Res::Local(_)))
+            .or_else(|| rib.bindings.get(&self.item_key).filter(|r| !matches!(r, Res::Local(_))))
+            .copied()
+    }
+
+    fn leave_macro(&mut self, def: Span) {
+        if let Some(i) = self.local.leave_macro(def) {
+            self.local = i.for_locals();
+            self.local_key = self.local.local_key();
+        }
+        if let Some(i) = self.item.leave_macro(def) {
+            self.item = i.for_items();
+            self.item_key = self.item.item_key();
+        }
     }
 }
 
@@ -120,6 +162,8 @@ struct LateResolutionVisitor<'r, 'a> {
     r: &'r mut Resolver<'a>,
     package: LocalDefId,
     file: usize,
+    /// The item, or associated item, being resolved.
+    owner: LocalDefId,
     ribs: PerNS<Vec<Rib<Res>>>,
     lifetime_ribs: Vec<Rib<LifetimeRes>>,
     label_ribs: Vec<Rib<NodeId>>,
@@ -134,6 +178,7 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
             r,
             package,
             file,
+            owner: package,
             ribs: PerNS::default(),
             lifetime_ribs: Vec::new(),
             label_ribs: Vec::new(),
@@ -152,8 +197,19 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
         r
     }
 
-    /// A barrier in every kind of rib: the start of a nested item.
-    fn with_item_ribs<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+    fn with_owner<T>(&mut self, id: NodeId, f: impl FnOnce(&mut Self) -> T) -> T {
+        let outside = std::mem::replace(&mut self.owner, self.r.local_def_id(id));
+        let r = f(self);
+        self.owner = outside;
+        r
+    }
+
+    /// A barrier in every kind of rib: the start of the nested item `id`.
+    fn with_item_ribs<T>(&mut self, id: NodeId, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.with_owner(id, |this| this.with_item_barrier(f))
+    }
+
+    fn with_item_barrier<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         self.ribs.type_ns.push(Rib::new(RibKind::Item));
         self.ribs.value_ns.push(Rib::new(RibKind::Item));
         self.lifetime_ribs.push(Rib::new(RibKind::Item));
@@ -187,9 +243,10 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
     fn lookup(&mut self, ident: Ident, ns: Namespace, locals: bool) -> Option<Res> {
         let mut crossed_item = false;
         let mut crossed_const = false;
+        let mut name = RibName::new(ident);
         for i in (0..self.ribs.get(ns).len()).rev() {
             let rib = &self.ribs.get(ns)[i];
-            if let Some(&res) = rib.bindings.get(&ident.name) {
+            if let Some(res) = name.find(rib) {
                 let is_local = matches!(res, Res::Local(_));
                 if is_local && !locals {
                     // Keep looking for an item of the same name.
@@ -230,15 +287,22 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
             match rib.kind {
                 RibKind::Item => crossed_item = true,
                 RibKind::Constant => crossed_const = true,
+                RibKind::MacroDefinition(def) => name.leave_macro(def),
                 // Only labels have function-literal barriers.
                 RibKind::Normal | RibKind::FnLiteral => {}
             }
         }
-        if let Some(b) = self.r.module_binding(self.package, ident.name, ns) {
-            return Some(b.res);
-        }
-        if let Some(res) = self.r.import_res(self.package, self.file, ident.name, ns) {
-            return Some(res);
+        for (key, expansion) in name.item.item_scopes() {
+            // In a macro's output, the names mean what they mean where the
+            // macro is.
+            let home = expansion.and_then(|e| self.r.macro_homes.get(&e.def_site).copied());
+            let (package, file) = home.unwrap_or((self.package, self.file));
+            if let Some(b) = self.r.module_binding(package, key, ns) {
+                return Some(b.res);
+            }
+            if let Some(res) = self.r.import_res(package, file, key, ns) {
+                return Some(res);
+            }
         }
         if let Some(res) = self.r.prelude_res(ident.name, ns) {
             return Some(res);
@@ -252,15 +316,18 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
     /// The value ribs only, for locals: exception 7's first step.
     fn lookup_local(&self, ident: Ident) -> Option<Res> {
         let mut crossed_item = false;
+        let mut name = RibName::new(ident);
         for rib in self.ribs.value_ns.iter().rev() {
-            if let Some(&res) = rib.bindings.get(&ident.name) {
+            if let Some(res) = name.find(rib) {
                 if matches!(res, Res::Local(_)) {
                     return (!crossed_item).then_some(res);
                 }
                 return None;
             }
-            if rib.kind == RibKind::Item {
-                crossed_item = true;
+            match rib.kind {
+                RibKind::Item => crossed_item = true,
+                RibKind::MacroDefinition(def) => name.leave_macro(def),
+                _ => {}
             }
         }
         None
@@ -326,14 +393,14 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
                     let module = def.expect_local();
                     let want = if last { ns } else { Namespace::TypeNS };
                     let other = if want == Namespace::TypeNS { Namespace::ValueNS } else { Namespace::TypeNS };
-                    let found = self.r.module_binding(module, seg.name, want).or_else(|| {
+                    let found = self.r.module_binding_of(module, seg, want).or_else(|| {
                         // An intermediate value (`pkg.Const.field`), or the
                         // wrong namespace at the end, reported below.
-                        self.r.module_binding(module, seg.name, other)
+                        self.r.module_binding_of(module, seg, other)
                     });
                     match found {
                         Some(b) => {
-                            if !self.r.is_accessible_from(b.vis, self.package) {
+                            if !self.r.is_accessible_from(b.vis, self.r.written_in(seg.span, self.package)) {
                                 self.r
                                     .dcx()
                                     .struct_span_err(seg.span, format!("{} `{seg}` is private", b.res.descr()))

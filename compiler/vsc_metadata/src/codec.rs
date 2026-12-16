@@ -257,7 +257,7 @@ enums! {
     DefKind {
         Mod, Struct, Class, Union, Enum, Variant, Trait, TyAlias, ForeignTy, TyParam, LifetimeParam, AssocTy,
         Fn, Const, ConstParam, Static { mutability }, Ctor(of, kind), AssocFn, AssocConst,
-        Impl { of_trait }, ForeignMod, GlobalAsm, Field, Closure, Coroutine, OpaqueTy, AnonConst, InlineConst,
+        Impl { of_trait }, ForeignMod, GlobalAsm, Macro, Field, Closure, Coroutine, OpaqueTy, AnonConst, InlineConst,
     }
     PrimTy { Int(i), Uint(u), Float(f), Bool, Char, Str }
 }

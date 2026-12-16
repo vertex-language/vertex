@@ -178,6 +178,7 @@ impl LoweringContext<'_> {
                 hir::ExprKind::Struct(qpath, fields, tail)
             }
             K::Try(x) => return self.lower_expr_try(e, x),
+            K::MacCall(_) => unreachable!("macro calls are settled by expansion"),
             K::Err => hir::ExprKind::Err,
         };
         let hir_id = self.lower_node_id(e.id);

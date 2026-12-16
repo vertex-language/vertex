@@ -26,13 +26,57 @@ pub fn expand_builtins(psess: &ParseSess, krate: &mut Crate, debug_assertions: b
     BuiltinExpander { psess, debug_assertions }.visit_crate(krate);
 }
 
+/// `name(…)` isn't a macro's call: it's what it looks like. Reports what was
+/// held back while parsing it.
+pub fn settle_expr(psess: &ParseSess, e: &mut Expr) {
+    while let ExprKind::MacCall(m) = &mut e.kind {
+        report_held(psess, &mut m.held);
+        let attrs = std::mem::take(&mut e.attrs);
+        let ExprKind::MacCall(m) = std::mem::replace(&mut e.kind, ExprKind::Err) else { unreachable!() };
+        *e = Expr { attrs, ..*m.parse };
+    }
+}
+
+pub fn settle_pat(psess: &ParseSess, p: &mut Pat) {
+    while let PatKind::MacCall(m) = &mut p.kind {
+        report_held(psess, &mut m.held);
+        let PatKind::MacCall(m) = std::mem::replace(&mut p.kind, PatKind::Err) else { unreachable!() };
+        *p = *m.parse;
+    }
+}
+
+pub fn settle_ty(psess: &ParseSess, t: &mut Ty) {
+    while let TyKind::MacCall(m) = &mut t.kind {
+        report_held(psess, &mut m.held);
+        let TyKind::MacCall(m) = std::mem::replace(&mut t.kind, TyKind::Err) else { unreachable!() };
+        *t = *m.parse;
+    }
+}
+
+fn report_held(psess: &ParseSess, held: &mut Vec<vsc_errors::DiagInner>) {
+    for d in std::mem::take(held) {
+        psess.dcx.emit_diagnostic(d);
+    }
+}
+
 struct BuiltinExpander<'a> {
     psess: &'a ParseSess,
     debug_assertions: bool,
 }
 
 impl MutVisitor for BuiltinExpander<'_> {
+    fn visit_pat(&mut self, p: &mut Pat) {
+        settle_pat(self.psess, p);
+        mut_visit::walk_pat(self, p);
+    }
+
+    fn visit_ty(&mut self, t: &mut Ty) {
+        settle_ty(self.psess, t);
+        mut_visit::walk_ty(self, t);
+    }
+
     fn visit_expr(&mut self, e: &mut Expr) {
+        settle_expr(self.psess, e);
         mut_visit::walk_expr(self, e);
         let ExprKind::Call(callee, args) = &e.kind else { return };
         let ExprKind::Path(None, path) = &callee.kind else { return };

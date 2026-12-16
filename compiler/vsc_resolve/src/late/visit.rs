@@ -9,7 +9,7 @@ use super::{LateResolutionVisitor, PathSource, Rib, RibKind};
 
 impl<'ast> Visitor<'ast> for LateResolutionVisitor<'_, '_> {
     fn visit_item(&mut self, item: &'ast Item) {
-        self.with_item_ribs(|this| match &item.kind {
+        self.with_item_ribs(item.id, |this| match &item.kind {
             ItemKind::Fn(f) => {
                 this.with_generics(&f.generics, &[], |this| this.resolve_fn_decl_and_body(&f.sig.decl, f.body.as_deref()))
             }
@@ -81,6 +81,7 @@ impl<'ast> Visitor<'ast> for LateResolutionVisitor<'_, '_> {
                 }
             }
             ItemKind::GlobalAsm(asm) => this.visit_inline_asm(asm),
+            ItemKind::MacroDef(_) | ItemKind::MacCall(_) => {}
         });
     }
 
@@ -88,17 +89,17 @@ impl<'ast> Visitor<'ast> for LateResolutionVisitor<'_, '_> {
         for a in &item.attrs {
             self.visit_attribute(a);
         }
-        match &item.kind {
+        self.with_owner(item.id, |this| match &item.kind {
             AssocItemKind::Fn(f) => {
-                self.with_generics(&f.generics, &[], |this| this.resolve_fn_decl_and_body(&f.sig.decl, f.body.as_deref()))
+                this.with_generics(&f.generics, &[], |this| this.resolve_fn_decl_and_body(&f.sig.decl, f.body.as_deref()))
             }
             AssocItemKind::Const(c) => {
-                self.visit_ty(&c.ty);
+                this.visit_ty(&c.ty);
                 if let Some(e) = &c.expr {
-                    self.with_rib(Namespace::ValueNS, RibKind::Constant, |this| this.visit_expr(e));
+                    this.with_rib(Namespace::ValueNS, RibKind::Constant, |this| this.visit_expr(e));
                 }
             }
-            AssocItemKind::Type(t) => self.with_generics(&t.generics, &[], |this| {
+            AssocItemKind::Type(t) => this.with_generics(&t.generics, &[], |this| {
                 for b in &t.bounds {
                     this.visit_param_bound(b);
                 }
@@ -106,11 +107,11 @@ impl<'ast> Visitor<'ast> for LateResolutionVisitor<'_, '_> {
                     this.visit_ty(ty);
                 }
             }),
-        }
+        })
     }
 
     fn visit_foreign_item(&mut self, item: &'ast ForeignItem) {
-        self.with_item_ribs(|this| match &item.kind {
+        self.with_item_ribs(item.id, |this| match &item.kind {
             ForeignItemKind::Fn(f) => this.with_generics(&f.generics, &[], |this| this.resolve_fn_decl_and_body(&f.sig.decl, None)),
             ForeignItemKind::Static(s) => this.visit_ty(&s.ty),
             ForeignItemKind::TyAlias(_) => {}
@@ -139,7 +140,7 @@ impl<'ast> Visitor<'ast> for LateResolutionVisitor<'_, '_> {
         self.ribs.type_ns.push(Rib::new(RibKind::Normal));
         for gp in bound_generic_params {
             let def = self.r.local_def_id(gp.id);
-            self.bind_generic_param(gp.ident.name, def);
+            self.bind_generic_param(gp.ident, def);
         }
         self.visit_ty(bounded_ty);
         for b in bounds {
@@ -154,7 +155,7 @@ impl<'ast> Visitor<'ast> for LateResolutionVisitor<'_, '_> {
         self.ribs.type_ns.push(Rib::new(RibKind::Normal));
         for gp in &t.bound_generic_params {
             let def = self.r.local_def_id(gp.id);
-            self.bind_generic_param(gp.ident.name, def);
+            self.bind_generic_param(gp.ident, def);
         }
         self.visit_trait_ref(&t.trait_ref);
         self.ribs.type_ns.pop();
@@ -200,7 +201,7 @@ impl<'ast> Visitor<'ast> for LateResolutionVisitor<'_, '_> {
                 self.lifetime_ribs.push(Rib::new(RibKind::Normal));
                 for gp in &f.generic_params {
                     let def = self.r.local_def_id(gp.id);
-                    self.bind_generic_param(gp.ident.name, def);
+                    self.bind_generic_param(gp.ident, def);
                 }
                 for p in &f.decl.inputs {
                     self.visit_ty(&p.ty);
@@ -212,7 +213,7 @@ impl<'ast> Visitor<'ast> for LateResolutionVisitor<'_, '_> {
                 self.lifetime_ribs.push(Rib::new(RibKind::Normal));
                 for gp in &f.generic_params {
                     let def = self.r.local_def_id(gp.id);
-                    self.bind_generic_param(gp.ident.name, def);
+                    self.bind_generic_param(gp.ident, def);
                 }
                 for p in &f.decl.inputs {
                     self.visit_ty(&p.ty);
@@ -230,16 +231,34 @@ impl<'ast> Visitor<'ast> for LateResolutionVisitor<'_, '_> {
 
     fn visit_block(&mut self, b: &'ast Block) {
         let (types, values) = self.block_items_rib(b);
+        let outside = (self.ribs.type_ns.len(), self.ribs.value_ns.len());
         self.ribs.type_ns.push(types);
         self.ribs.value_ns.push(values);
+        let macros = |s: &Stmt| match &s.kind {
+            StmtKind::Item(item) => match &item.kind {
+                ItemKind::MacroDef(m) => Some(m.ident.span),
+                _ => None,
+            },
+            _ => None,
+        };
+        // A macro can be called before its definition, but then only the
+        // block's items are in scope in it.
+        for def in b.stmts.iter().filter_map(macros) {
+            self.ribs.type_ns.push(Rib::new(RibKind::MacroDefinition(def)));
+            self.ribs.value_ns.push(Rib::new(RibKind::MacroDefinition(def)));
+        }
         // Bindings from `let` statements.
         self.ribs.value_ns.push(Rib::new(RibKind::Normal));
         for s in &b.stmts {
+            if let Some(def) = macros(s) {
+                self.ribs.value_ns.push(Rib::new(RibKind::MacroDefinition(def)));
+                self.ribs.value_ns.push(Rib::new(RibKind::Normal));
+                continue;
+            }
             self.visit_stmt(s);
         }
-        self.ribs.value_ns.pop();
-        self.ribs.value_ns.pop();
-        self.ribs.type_ns.pop();
+        self.ribs.type_ns.truncate(outside.0);
+        self.ribs.value_ns.truncate(outside.1);
     }
 
     fn visit_local(&mut self, l: &'ast Local) {

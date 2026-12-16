@@ -3,10 +3,11 @@
 use vsc_span::{Ident, Span, Symbol};
 
 use super::{
-    AnonConst, AttrVec, Block, Expr, GenericBounds, Generics, InlineAsm, P, Pat, PatKind,
+    AnonConst, AttrVec, Block, Expr, GenericBounds, Generics, InlineAsm, P, Pat, PatKind, Path,
     TraitRef, Ty, TyKind,
 };
 use crate::node_id::NodeId;
+use crate::tokenstream::TokenGroup;
 
 // ---------------------------------------------------------------------------
 // Items
@@ -108,6 +109,36 @@ pub enum ItemKind {
     ForeignMod(ForeignMod),
     /// `globalAsm(…)`
     GlobalAsm(P<InlineAsm>),
+    /// `macro name { (matcher) => { output } … }`
+    MacroDef(P<MacroDef>),
+    /// `name(…)` or `name {…}` where an item goes: always a macro call.
+    MacCall(P<ItemMacCall>),
+}
+
+/// A declarative macro: Rust's `macro` item.
+#[derive(Clone, Debug)]
+pub struct MacroDef {
+    pub ident: Ident,
+    /// `macro name(matcher) { output }`: one arm, its matcher here.
+    pub params: Option<TokenGroup>,
+    pub body: TokenGroup,
+}
+
+/// A package's macro, as another crate needs it.
+#[derive(Clone, Debug)]
+pub struct LoadedMacro {
+    /// The package's path, crate first: `json`, `json/value`.
+    pub package: String,
+    pub public: bool,
+    pub def: MacroDef,
+    /// The imports of its file, which the names in it may mean.
+    pub imports: Vec<super::Import>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ItemMacCall {
+    pub path: Path,
+    pub args: TokenGroup,
 }
 
 impl ItemKind {
@@ -121,7 +152,8 @@ impl ItemKind {
             ItemKind::Const(c) => Some(c.ident),
             ItemKind::Static(s) => Some(s.ident),
             ItemKind::Trait(t) => Some(t.ident),
-            ItemKind::Impl(_) | ItemKind::ForeignMod(_) | ItemKind::GlobalAsm(_) => None,
+            ItemKind::MacroDef(m) => Some(m.ident),
+            ItemKind::Impl(_) | ItemKind::ForeignMod(_) | ItemKind::GlobalAsm(_) | ItemKind::MacCall(_) => None,
         }
     }
 
@@ -139,6 +171,8 @@ impl ItemKind {
             ItemKind::Impl(_) => "implementation",
             ItemKind::ForeignMod(_) => "extern block",
             ItemKind::GlobalAsm(_) => "global asm",
+            ItemKind::MacroDef(_) => "macro",
+            ItemKind::MacCall(_) => "macro call",
         }
     }
 }

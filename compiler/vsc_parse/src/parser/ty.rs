@@ -1,9 +1,9 @@
 //! Types.
 
-use vsc_ast::token::{Delimiter, TokenKind};
+use vsc_ast::token::{Delimiter, Fragment, TokenKind};
 use vsc_ast::{
     AnonConst, DUMMY_NODE_ID, Extern, FnDecl, FnPtrTy, FnRetTy, FuncValueTy, GenericBound, GenericParam, MutTy,
-    Mutability, Lifetime, P, Param, Pat, PatKind, Safety, Ty, TyKind,
+    Mutability, Lifetime, MacCallIn, P, Param, Pat, PatKind, Safety, Ty, TyKind,
 };
 use vsc_errors::Applicability;
 use vsc_span::{Ident, Span, kw, sym};
@@ -75,6 +75,25 @@ impl<'a> Parser<'a> {
         } else if self.token.is_keyword(sym::never) && self.look_ahead(1).kind != TokenKind::Dot {
             self.bump();
             TyKind::Never
+        } else if self.check(TokenKind::OpenInvisible(Fragment::Ty)) {
+            let t = self.parse_invisible(Fragment::Ty, |this| this.parse_ty())?;
+            TyKind::Paren(t)
+        } else if self.check_macro_call(&[TokenKind::OpenParen]) {
+            let start = self.pos;
+            let name = self.parse_path(PathStyle::Mod)?;
+            let (parse, args, held) = self.parse_tentative(
+                |this| {
+                    this.pos = start;
+                    this.token = this.buf.tokens[start];
+                    let path = this.parse_path(PathStyle::Type)?;
+                    Ok(this.mk_ty(TyKind::Path(None, path), lo.to(this.prev_token.span)))
+                },
+                |this| this.mk_ty(TyKind::Err, lo.to(this.prev_token.span)),
+            );
+            match args {
+                Some(args) => TyKind::MacCall(P::new(MacCallIn { path: name, parse, args, held })),
+                None => TyKind::Err,
+            }
         } else if self.check_path_segment_ident() {
             let path = self.parse_path(PathStyle::Type)?;
             if allow_plus && self.check(TokenKind::Plus) && !self.at_line_break() {

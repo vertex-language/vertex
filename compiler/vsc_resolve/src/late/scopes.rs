@@ -15,8 +15,9 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
         if ident.name == kw::Static {
             return Some(LifetimeRes::Static);
         }
+        let key = ident.item_key();
         for rib in self.lifetime_ribs.iter().rev() {
-            if let Some(&res) = rib.bindings.get(&ident.name) {
+            if let Some(&res) = rib.bindings.get(&key) {
                 return Some(res);
             }
             if rib.kind == RibKind::Item {
@@ -40,7 +41,7 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
                 LifetimeRes::Err
             }
         };
-        self.r.lifetime_res_map.insert(ident.span, res);
+        self.r.lifetime_res_map.insert((self.owner, ident.span), res);
     }
 
     /// Whether a bare name is a type, and so can't be a lifetime. A package
@@ -60,7 +61,7 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
         }
         match self.lookup_lifetime(ident) {
             Some(res) if ident.name != kw::Static => {
-                self.r.lifetime_res_map.insert(ident.span, res);
+                self.r.lifetime_res_map.insert((self.owner, ident.span), res);
                 true
             }
             _ => false,
@@ -79,7 +80,7 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
         self.lifetime_ribs.push(Rib::new(RibKind::Normal));
         let mut seen: FxHashMap<Symbol, Span> = FxHashMap::default();
         for p in &generics.params {
-            if let Some(&prev) = seen.get(&p.ident.name) {
+            if let Some(&prev) = seen.get(&p.ident.item_key()) {
                 self.r
                     .dcx()
                     .struct_span_err(p.ident.span, format!("the name `{}` is already used for a generic parameter", p.ident))
@@ -89,13 +90,14 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
                     .emit();
                 continue;
             }
-            seen.insert(p.ident.name, p.ident.span);
+            seen.insert(p.ident.item_key(), p.ident.span);
             let def = self.r.local_def_id(p.id);
-            self.bind_generic_param(p.ident.name, def);
+            self.bind_generic_param(p.ident, def);
         }
         for &def in extra {
-            if let Some(name) = self.r.defs[def].name {
-                self.bind_generic_param(name, def);
+            let data = &self.r.defs[def];
+            if let Some(name) = data.name {
+                self.bind_generic_param(Ident::new(name, data.span), def);
             }
         }
         for p in &generics.params {
@@ -123,7 +125,8 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
         r
     }
 
-    pub(super) fn bind_generic_param(&mut self, name: Symbol, def: LocalDefId) {
+    pub(super) fn bind_generic_param(&mut self, name: Ident, def: LocalDefId) {
+        let name = name.item_key();
         let kind = self.r.defs[def].kind;
         let res = Res::Def(kind, def.to_def_id());
         match kind {
@@ -264,10 +267,10 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
                         if !set.contains_key(&name) {
                             self.r
                                 .dcx()
-                                .struct_span_err(alts[i].span, format!("variable `{name}` is not bound in all patterns"))
+                                .struct_span_err(alts[i].span, format!("variable `{}` is not bound in all patterns", name.unmarked()))
                                 .with_code(ErrCode(408))
                                 .with_span_label(bound_at, "variable not in all patterns")
-                                .with_span_label(alts[i].span, format!("pattern doesn't bind `{name}`"))
+                                .with_span_label(alts[i].span, format!("pattern doesn't bind `{}`", name.unmarked()))
                                 .emit();
                         }
                     }
@@ -315,6 +318,7 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
                     self.visit_expr(e);
                 }
             }
+            PatKind::MacCall(_) => unreachable!("macro calls are settled by expansion"),
             PatKind::Wild | PatKind::Rest | PatKind::Err => {}
         }
     }
@@ -324,7 +328,7 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
             self.r.report_builtin_redeclared(ident);
         }
         if let Some(set) = self.pat_bindings.last_mut() {
-            if let Some(&(_, prev)) = set.get(&ident.name) {
+            if let Some(&(_, prev)) = set.get(&ident.local_key()) {
                 self.r
                     .dcx()
                     .struct_span_err(ident.span, format!("identifier `{ident}` is bound more than once in the same pattern"))
@@ -334,10 +338,10 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
                     .emit();
                 return;
             }
-            set.insert(ident.name, (id, ident.span));
+            set.insert(ident.local_key(), (id, ident.span));
         }
         self.record(id, PartialRes::new(Res::Local(id)));
-        self.bind(Namespace::ValueNS, ident.name, Res::Local(id));
+        self.bind(Namespace::ValueNS, ident.local_key(), Res::Local(id));
     }
 
     pub(super) fn resolve_qself_path(&mut self, qself: &Option<P<QSelf>>, path: &Path, id: NodeId, source: PathSource) {
@@ -374,7 +378,7 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
     pub(super) fn with_label<T>(&mut self, label: Option<&Label>, target: NodeId, f: impl FnOnce(&mut Self) -> T) -> T {
         let Some(label) = label else { return f(self) };
         let mut rib = Rib::new(RibKind::Normal);
-        rib.bindings.insert(label.ident.name, target);
+        rib.bindings.insert(label.ident.local_key(), target);
         self.label_ribs.push(rib);
         let r = f(self);
         self.label_ribs.pop();
@@ -387,8 +391,9 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
     /// Rust's E0767. Returns whether it reported.
 
     pub(super) fn resolve_label(&mut self, label: &Label, use_id: NodeId) {
+        let key = label.ident.local_key();
         for rib in self.label_ribs.iter().rev() {
-            if let Some(&target) = rib.bindings.get(&label.ident.name) {
+            if let Some(&target) = rib.bindings.get(&key) {
                 self.r.label_res_map.insert(use_id, target);
                 return;
             }
@@ -418,31 +423,35 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
             let res = Res::Def(self.r.defs[def].kind, def.to_def_id());
             match &item.kind {
                 ItemKind::Fn(f) => {
-                    values.bindings.insert(f.ident.name, res);
+                    values.bindings.insert(f.ident.item_key(), res);
                 }
                 ItemKind::Const(c) => {
-                    values.bindings.insert(c.ident.name, res);
+                    values.bindings.insert(c.ident.item_key(), res);
                 }
                 ItemKind::Static(st) => {
-                    values.bindings.insert(st.ident.name, res);
+                    values.bindings.insert(st.ident.item_key(), res);
                 }
                 ItemKind::Struct(ident, _, data) => {
-                    types.bindings.insert(ident.name, res);
+                    types.bindings.insert(ident.item_key(), res);
                     if let Some(ctor) = crate::build_reduced_graph::ctor_id(data) {
                         let cdef = self.r.local_def_id(ctor);
-                        values.bindings.insert(ident.name, Res::Def(self.r.defs[cdef].kind, cdef.to_def_id()));
+                        values.bindings.insert(ident.item_key(), Res::Def(self.r.defs[cdef].kind, cdef.to_def_id()));
                     }
                 }
                 ItemKind::Class(ident, ..) | ItemKind::Union(ident, ..) | ItemKind::Enum(ident, ..) => {
-                    types.bindings.insert(ident.name, res);
+                    types.bindings.insert(ident.item_key(), res);
                 }
                 ItemKind::Trait(t) => {
-                    types.bindings.insert(t.ident.name, res);
+                    types.bindings.insert(t.ident.item_key(), res);
                 }
                 ItemKind::TyAlias(t) => {
-                    types.bindings.insert(t.ident.name, res);
+                    types.bindings.insert(t.ident.item_key(), res);
                 }
-                ItemKind::Impl(_) | ItemKind::ForeignMod(_) | ItemKind::GlobalAsm(_) => {}
+                ItemKind::Impl(_)
+                | ItemKind::ForeignMod(_)
+                | ItemKind::GlobalAsm(_)
+                | ItemKind::MacroDef(_)
+                | ItemKind::MacCall(_) => {}
             }
         }
         (types, values)

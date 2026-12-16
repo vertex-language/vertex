@@ -1,0 +1,36 @@
+error[E0425]: cannot find value `hidden` in this scope
+  --> $DIR/hygiene.vs:3:23
+   |
+ 3 | macro usesCallers() { hidden } //~ ERROR cannot find value `hidden` in this scope
+   |                       ^^^^^^ not found in this scope
+...
+21 |     usesCallers()
+   |     ------------- in this macro call
+   |
+   = note: this error originates in the macro `usesCallers`
+
+error[E0425]: cannot find value `inside` in this scope
+  --> $DIR/hygiene.vs:23:13
+   |
+23 |     let x = inside //~ ERROR cannot find value `inside` in this scope
+   |             ^^^^^^ not found in this scope
+
+error[E0425]: cannot find value `made` in this scope
+  --> $DIR/hygiene.vs:24:5
+   |
+24 |     made() //~ ERROR cannot find value `made` in this scope
+   |     ^^^^ not found in this scope
+
+error[E0425]: cannot find value `missing` in this scope
+  --> $DIR/hygiene.vs:15:17
+   |
+15 | macro inner() { missing() } //~ ERROR cannot find value `missing` in this scope
+   |                 ^^^^^^^ not found in this scope
+...
+26 |     outer()
+   |     ------- in this macro call
+   |
+   = note: this error originates in the macro `inner`, which comes from the expansion of the macro `outer`
+
+error: aborting due to 4 previous errors
+

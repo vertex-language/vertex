@@ -7,7 +7,7 @@ use vsc_span::def_id::DefId;
 use vsc_span::{Symbol, sym};
 
 /// The two namespaces names live in, as in Rust. (Rust's third, for macros,
-/// isn't needed: Vertex has no user macros.)
+/// isn't needed: a macro is called as a function is, so it's a value.)
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Namespace {
     /// Packages, types, traits, type parameters.
@@ -96,6 +96,8 @@ pub enum DefKind {
     Impl { of_trait: bool },
     ForeignMod,
     GlobalAsm,
+    /// A `macro` item. Nothing after name resolution uses it.
+    Macro,
     Field,
     /// A function literal (exception 14).
     Closure,
@@ -135,6 +137,7 @@ impl DefKind {
             DefKind::Impl { .. } => "implementation",
             DefKind::ForeignMod => "extern block",
             DefKind::GlobalAsm => "global asm",
+            DefKind::Macro => "macro",
             DefKind::Field => "field",
             DefKind::Closure => "function literal",
             DefKind::Coroutine => "async coroutine",
@@ -159,7 +162,8 @@ impl DefKind {
             | DefKind::TyParam
             | DefKind::LifetimeParam
             | DefKind::AssocTy => Some(Namespace::TypeNS),
-            DefKind::Fn
+            DefKind::Macro
+            | DefKind::Fn
             | DefKind::Const
             | DefKind::ConstParam
             | DefKind::Static { .. }

@@ -19,6 +19,7 @@ use vsc_middle::mir::{Body, CoroutineLayout};
 use vsc_middle::ty::{
     AdtDefData, AssocItem, ClosureKind, GenericPredicates, Generics, PolyFnSig, TraitRef, Ty, TyCtxt, TyKind,
 };
+use vsc_ast::LoadedMacro;
 use vsc_resolve::{LoadedCrate, LoadedDef, LoadedModule, slot_def_id};
 use vsc_span::def_id::{DefId, LocalDefId};
 use vsc_span::{BytePos, FileName, SourceMap, Span, Symbol, DUMMY_SP};
@@ -37,6 +38,7 @@ struct Root {
     entries: usize,
     lang_items: usize,
     native_libs: usize,
+    macros: usize,
 }
 
 /// One crate's metadata, loaded.
@@ -102,6 +104,7 @@ impl CrateMetadata {
             entries: next(),
             lang_items: next(),
             native_libs: next(),
+            macros: next(),
         };
         let symbols_pos = next();
         // Find each symbol's string without interning it yet.
@@ -189,6 +192,23 @@ impl CrateMetadata {
         DecodeContext { opaque: Decoder::new(&self.blob, pos), cdata: self, crates, tcx, ty_cache }
     }
 
+    /// Its macros, for expansion.
+    pub fn macros(&self, crates: &[CrateMetadata]) -> Vec<LoadedMacro> {
+        self.macros_and_homes(crates).into_iter().map(|(_, _, m)| m).collect()
+    }
+
+    fn macros_and_homes(&self, crates: &[CrateMetadata]) -> Vec<(u32, u32, LoadedMacro)> {
+        let mut d = self.decoder(crates, self.root.macros, None, None);
+        let n = d.opaque.usize();
+        (0..n)
+            .map(|_| {
+                let package = d.opaque.u32();
+                let file = d.opaque.u32();
+                (package, file, LoadedMacro::dec(&mut d))
+            })
+            .collect()
+    }
+
     /// What the resolver needs. `crates` is the list this crate is in.
     pub fn resolver_data(&self, crates: &[CrateMetadata]) -> LoadedCrate {
         let mut d = self.decoder(crates, self.root.defs, None, None);
@@ -260,7 +280,10 @@ impl CrateMetadata {
             })
             .collect();
 
-        LoadedCrate { name: self.name, deps: self.deps.clone(), defs, modules, visibilities, generics_of }
+        let macro_homes =
+            self.macros_and_homes(crates).into_iter().map(|(package, file, m)| (m.def.ident.span, package, file)).collect();
+
+        LoadedCrate { name: self.name, deps: self.deps.clone(), defs, modules, visibilities, generics_of, macro_homes }
     }
 
     /// Where definition `index`'s part `tag` is, if written.

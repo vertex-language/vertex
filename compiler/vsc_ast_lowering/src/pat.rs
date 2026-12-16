@@ -90,6 +90,7 @@ impl LoweringContext<'_> {
                     .emit();
                 hir::PatKind::Err
             }
+            K::MacCall(_) => unreachable!("macro calls are settled by expansion"),
             K::Err => hir::PatKind::Err,
         };
         hir::Pat { hir_id: self.lower_node_id(p.id), kind, span: p.span }

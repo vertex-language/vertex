@@ -6,5 +6,6 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+vsc_errors.workspace = true
 vsc_index.workspace = true
 vsc_span.workspace = true

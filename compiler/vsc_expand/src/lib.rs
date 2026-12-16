@@ -10,6 +10,8 @@
 //! 4. Every node gets its `NodeId`.
 
 pub mod config;
+pub mod expand;
+mod mbe;
 pub mod module;
 pub mod test_harness;
 
@@ -17,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use vsc_ast::mut_visit::MutVisitor;
 use vsc_ast::node_id::{CRATE_NODE_ID, NodeId};
-use vsc_ast::{Crate, DUMMY_NODE_ID, Package};
+use vsc_ast::{Crate, DUMMY_NODE_ID, LoadedMacro, Package};
 use vsc_session::ParseSess;
 use vsc_session::config::Cfg;
 use vsc_span::Symbol;
@@ -47,13 +49,14 @@ pub fn expand_crate_with_externs(
     externs: &[(String, PathBuf)],
     std_libs: &[(&str, &Path)],
 ) -> std::io::Result<Crate> {
-    expand_crate_with_metadata(psess, root, ecfg, externs, std_libs, &[])
+    expand_crate_with_metadata(psess, root, ecfg, externs, std_libs, &[], &mut |_| Vec::new())
 }
 
 /// As [`expand_crate_with_externs`], where the crates named in `metadata`
 /// will be loaded from their `.vmeta` files rather than parsed. A standard
 /// library crate in it is still only used if the root wants it; the ones
-/// to load end up in `Crate::loaded_crates`.
+/// to load end up in `Crate::loaded_crates`, and `load` loads them, before
+/// anything is expanded, and returns their macros.
 pub fn expand_crate_with_metadata(
     psess: &ParseSess,
     root: &Path,
@@ -61,6 +64,7 @@ pub fn expand_crate_with_metadata(
     externs: &[(String, PathBuf)],
     std_libs: &[(&str, &Path)],
     metadata: &[&str],
+    load: &mut dyn FnMut(&Crate) -> Vec<LoadedMacro>,
 ) -> std::io::Result<Crate> {
     let mut krate = module::load_crate(psess, root, ecfg.crate_name)?;
     let root_name = krate.root.name.name.as_str().to_string();
@@ -103,6 +107,8 @@ pub fn expand_crate_with_metadata(
         }
     }
     config::StripUnconfigured { psess, cfg: ecfg.cfg }.visit_crate(&mut krate);
+    let macros = load(&krate);
+    expand::expand_macros(psess, ecfg.cfg, &mut krate, macros);
     for ext in &mut krate.extern_crates {
         test_harness::strip_tests(ext);
     }

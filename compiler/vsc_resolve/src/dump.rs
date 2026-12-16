@@ -12,7 +12,7 @@ use vsc_span::{Ident, SourceMap, Span};
 use crate::ResolverOutputs;
 
 pub fn dump_resolutions(krate: &Crate, out: &ResolverOutputs, sm: &SourceMap) -> String {
-    let mut d = Dumper { out, sm, lines: Vec::new() };
+    let mut d = Dumper { out, sm, owner: vsc_span::def_id::CRATE_DEF_ID, lines: Vec::new() };
     d.visit_crate(krate);
     d.lines.sort_by_key(|(span, _)| span.lo());
     let mut text = String::new();
@@ -25,6 +25,7 @@ pub fn dump_resolutions(krate: &Crate, out: &ResolverOutputs, sm: &SourceMap) ->
 struct Dumper<'a> {
     out: &'a ResolverOutputs,
     sm: &'a SourceMap,
+    owner: LocalDefId,
     lines: Vec<(Span, String)>,
 }
 
@@ -81,7 +82,7 @@ impl Dumper<'_> {
     }
 
     fn lifetime(&mut self, ident: Ident) {
-        let Some(res) = self.out.lifetime_res_map.get(&ident.span) else { return };
+        let Some(res) = self.out.lifetime_res_map.get(&(self.owner, ident.span)) else { return };
         let target = match *res {
             LifetimeRes::Param(def) => format!("lifetime parameter `{}`", self.def_path(def)),
             LifetimeRes::Static => "static".to_string(),
@@ -92,6 +93,24 @@ impl Dumper<'_> {
 }
 
 impl<'ast> Visitor<'ast> for Dumper<'_> {
+    fn visit_item(&mut self, item: &'ast Item) {
+        let outside = std::mem::replace(&mut self.owner, self.out.node_id_to_def_id[&item.id]);
+        visit::walk_item(self, item);
+        self.owner = outside;
+    }
+
+    fn visit_assoc_item(&mut self, item: &'ast AssocItem, ctxt: visit::AssocCtxt) {
+        let outside = std::mem::replace(&mut self.owner, self.out.node_id_to_def_id[&item.id]);
+        visit::walk_assoc_item(self, item, ctxt);
+        self.owner = outside;
+    }
+
+    fn visit_foreign_item(&mut self, item: &'ast ForeignItem) {
+        let outside = std::mem::replace(&mut self.owner, self.out.node_id_to_def_id[&item.id]);
+        visit::walk_foreign_item(self, item);
+        self.owner = outside;
+    }
+
     fn visit_expr(&mut self, e: &'ast Expr) {
         match &e.kind {
             ExprKind::Path(_, path) => self.path(path, e.id, "value"),
@@ -147,7 +166,7 @@ impl<'ast> Visitor<'ast> for Dumper<'_> {
                 _ => None,
             };
             if let Some(ident) = ident {
-                if self.out.lifetime_res_map.contains_key(&ident.span) {
+                if self.out.lifetime_res_map.contains_key(&(self.owner, ident.span)) {
                     self.lifetime(ident);
                     return;
                 }
@@ -156,6 +175,3 @@ impl<'ast> Visitor<'ast> for Dumper<'_> {
         visit::walk_generic_arg(self, arg);
     }
 }
-
-#[allow(dead_code)]
-fn _unused(_: LocalDefId) {}

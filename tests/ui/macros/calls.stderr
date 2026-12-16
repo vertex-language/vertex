@@ -1,0 +1,110 @@
+error: expected expression, found `}`
+  --> $DIR/calls.vs:16:20
+   |
+16 |     func g() { 1 + } //~ ERROR expected expression, found `}`
+   |                    ^ expected expression
+...
+19 | brokenItem()
+   | ------------ in this macro call
+   |
+   = note: this error originates in the macro `brokenItem`
+
+error: cannot find macro `unknownThing` in this scope
+ --> $DIR/calls.vs:3:1
+  |
+3 | unknownThing(1, 2) //~ ERROR cannot find macro `unknownThing` in this scope
+  | ^^^^^^^^^^^^
+  |
+  = note: only a macro can be called where an item goes
+
+error: recursion limit reached while expanding `forever`
+  --> $DIR/calls.vs:5:26
+   |
+ 5 | macro forever($x:expr) { forever($x) } //~ ERROR recursion limit reached while expanding `forever`
+   |                          ^^^^^^^^^^^
+...
+24 |     let a = forever(1)
+   |             ---------- in this macro call
+   |
+   = help: consider increasing it with `@recursionLimit(256)` above `package`
+   = note: this error originates in the macro `forever`
+
+error: no arm of macro `one` expected `,`
+  --> $DIR/calls.vs:25:18
+   |
+25 |     let b = one(1, 2) //~ ERROR no arm of macro `one` expected `,`
+   |                  ^ no arm expected this token in the macro call
+note: the macro `one` is defined here
+  --> $DIR/calls.vs:7:7
+   |
+ 7 | macro one($x:expr) { $x }
+   |       ^^^
+
+error: unexpected end of the arguments of macro `one`
+  --> $DIR/calls.vs:26:13
+   |
+26 |     let c = one() //~ ERROR unexpected end of the arguments of macro `one`
+   |             ^^^^^ missing tokens in macro arguments
+note: the macro `one` is defined here
+  --> $DIR/calls.vs:7:7
+   |
+ 7 | macro one($x:expr) { $x }
+   |       ^^^
+
+error: variable `x` is still repeating at this depth
+ --> $DIR/calls.vs:9:30
+  |
+9 | macro depth($($x:expr),*) { $x } //~ ERROR variable `x` is still repeating at this depth
+  |                              ^
+
+error: meta-variable `x` repeats 2 times, but `y` repeats 1 time
+  --> $DIR/calls.vs:11:44
+   |
+11 | macro pairs($($x:expr),*; $($y:expr),*) { ($($x + $y),*) } //~ ERROR meta-variable `x` repeats 2 times, but `y` repeats 1 time
+   |                                            ^^^^^^^^^^^^
+
+error: expected expression, found end of macro arguments
+  --> $DIR/calls.vs:29:20
+   |
+29 |     let g = one(1 +) //~ ERROR expected expression, found end of macro arguments
+   |                 -  ^ expected expression
+   |                 |
+   |                 while parsing argument for this `expr` macro fragment
+
+error: no arm of macro `one` expected keyword `let`
+  --> $DIR/calls.vs:30:17
+   |
+30 |     let h = one(let) //~ ERROR no arm of macro `one` expected keyword `let`
+   |                 ^^^ no arm expected this token in the macro call
+note: the macro `one` is defined here
+  --> $DIR/calls.vs:7:7
+   |
+ 7 | macro one($x:expr) { $x }
+   |       ^^^
+
+error: local ambiguity when calling macro `unclear`: multiple parsing options: `ident` (`$a`) or `ident` (`$b`)
+  --> $DIR/calls.vs:31:21
+   |
+31 |     let i = unclear(a b) //~ ERROR local ambiguity when calling macro `unclear`
+   |                     ^
+
+error: macro expansion ignores `2` and anything after it
+  --> $DIR/calls.vs:21:24
+   |
+21 | macro brokenExpr() { 1 2 } //~ ERROR macro expansion ignores `2` and anything after it
+   |                        ^
+...
+32 |     let j = brokenExpr()
+   |             ------------ in this macro call
+   |
+   = note: the macro is used as an expression, so it must expand to just one
+   = note: this error originates in the macro `brokenExpr`
+
+error[E0423]: expected value, found macro `one`
+  --> $DIR/calls.vs:33:13
+   |
+33 |     let k = one //~ ERROR expected value, found macro `one`
+   |             ^^^ not a value
+
+error: aborting due to 12 previous errors
+

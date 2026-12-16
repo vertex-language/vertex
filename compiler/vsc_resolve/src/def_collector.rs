@@ -15,6 +15,7 @@ pub(crate) fn collect_definitions(r: &mut Resolver<'_>, krate: &Crate) {
     r.node_id_to_def_id.insert(krate.id, root);
     r.visibilities.insert(root, Visibility::Public);
     collect_package(r, &krate.root, root, root, None);
+    collect_macros(r, &krate.root, &krate.root.name.to_string());
 
     for ext in &krate.extern_crates {
         let ext_def = r.create_def(Some(root), ext.id, Some(ext.name.name), DefKind::Mod, ext.span);
@@ -54,6 +55,26 @@ fn collect_package(
         r.visibilities.insert(child_def, Visibility::Public);
         r.modules.get_mut(&def).unwrap().children.insert(child.name.name, child_def);
         collect_package(r, child, crate_root, child_def, Some(def));
+    }
+}
+
+/// The macros for this crate's metadata.
+fn collect_macros(r: &mut Resolver<'_>, pkg: &Package, path: &str) {
+    let module = r.local_def_id(pkg.id);
+    for (index, file) in pkg.files.iter().enumerate() {
+        for item in &file.items {
+            let ItemKind::MacroDef(def) = &item.kind else { continue };
+            // One that a macro made can only be used in what else it made.
+            if !def.ident.span.ctxt().is_root() {
+                continue;
+            }
+            let public = matches!(item.vis.kind, VisibilityKind::Public);
+            let m = LoadedMacro { package: path.to_string(), public, def: (**def).clone(), imports: file.imports.clone() };
+            r.macros.push((module, index, m));
+        }
+    }
+    for child in &pkg.children {
+        collect_macros(r, child, &format!("{path}/{}", child.name));
     }
 }
 
@@ -136,6 +157,11 @@ impl<'ast> Visitor<'ast> for DefCollector<'_, '_> {
             ItemKind::Impl(i) => DefKind::Impl { of_trait: i.of_trait.is_some() },
             ItemKind::ForeignMod(_) => DefKind::ForeignMod,
             ItemKind::GlobalAsm(_) => DefKind::GlobalAsm,
+            ItemKind::MacroDef(m) => {
+                self.r.macro_homes.insert(m.ident.span, (self.package, self.file));
+                DefKind::Macro
+            }
+            ItemKind::MacCall(_) => unreachable!("macro calls are settled by expansion"),
         };
         let def = self.create(item.id, ident, kind, item.span);
         let vis = self.vis(&item.vis);

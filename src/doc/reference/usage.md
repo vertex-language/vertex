@@ -40,8 +40,9 @@ Vertex. It covers `.vs` source files. The formal grammar is
 24. [`unsafe` and C](#unsafe-and-c)
 25. [Using Vertex from Rust](#using-vertex-from-rust)
 26. [Built-ins](#built-ins)
-27. [A complete program](#a-complete-program)
-28. [Quick reference](#quick-reference)
+27. [Macros](#macros)
+28. [A complete program](#a-complete-program)
+29. [Quick reference](#quick-reference)
 
 ---
 
@@ -62,7 +63,7 @@ Everything not in this table is written as in Rust.
 | 9 | `#[derive(Debug)]` | `@derive(Debug)` | Swift |
 | 10 | `;`, commas after fields, variants and arms | line breaks (`;` only to share a line) | Swift, Scala, Go |
 | 11 | `snake_case` | `camelCase` (`PascalCase` for types, traits, variants) | TypeScript, Swift |
-| 12 | `println!`, `format!`, `vec!` | `println`, `format`, `vec` | Go |
+| 12 | `println!`, `format!`, `vec!`, `macro_rules!` | `println`, `format`, `vec`, `macro` | Go |
 | 13 | `'a`, `&'a T`, `&'static str`, `'outer:` | `a`, `&a T`, `&static string`, `outer:` | Go, Swift |
 | 14 | `move \|x\| x + 1`, `Rc<dyn Fn(u32)>` | `func(x) { x + 1 }`, `func(uint32)` | Go |
 
@@ -2572,7 +2573,84 @@ reserved.
 | `matches!(x, Pat)` | `if let` or `match` |
 | `write!(f, "…", x)`, `writeln!(f, "…", x)` | `write(f, "…", x)`, `writeln(f, "…", x)` |
 
-There are no user-defined macros.
+Vertex's own macros are written with `macro`, below.
+
+---
+
+## Macros
+
+```rust
+// Rust
+macro_rules! square {
+    ($x:expr) => { $x * $x };
+}
+
+#[macro_export]
+macro_rules! sum {
+    () => { 0 };
+    ($first:expr $(, $rest:expr)* $(,)?) => { $first + sum!($($rest),*) };
+}
+
+fn main() {
+    println!("{}", square!(1 + 2));
+    println!("{}", sum!(1, 2, 3));
+}
+```
+
+```vertex
+// Vertex
+package main
+
+macro square($x:expr) { $x * $x }
+
+public macro sum {
+    () => { 0 }
+    ($first:expr $(, $rest:expr)* $(,)?) => { $first + sum($($rest),*) }
+}
+
+func main() {
+    println("{}", square(1 + 2))
+    println("{}", sum(1, 2, 3))
+}
+```
+
+A `macro` is Rust's `macro_rules!`: the same matchers, fragments (`expr`, `ty`, `ident`,
+`pat`, `stmt`, `block`, `item`, `path`, `tt`, `literal`, `lifetime`, `meta`, `vis`),
+repetitions and follow-set rules. Arms are separated by line breaks, not `;`, and a macro
+with one arm can be written `macro name(matcher) { output }`. A call has no `!` and looks
+like an ordinary call, with `(…)`, `[…]` or `{…}`. It can go where an expression,
+statement, item, type or pattern goes. Line breaks between a macro's arguments count only
+where a fragment parses statements, as in `{ $($s:stmt)* }`.
+
+Names work as they do in Rust 2.0 `macro` items, not `macro_rules!`:
+
+- A name in a macro's body means what it means where the macro is written: its own
+  package's functions, imports and private items, never the caller's. So there's no
+  `$crate`; write `helper()`, not `$crate::helper()`.
+- Variables, labels and items the body makes are its own. The caller can't see them, and
+  they never hide the caller's. Names passed in as arguments keep the caller's meaning,
+  so `newType(Meters, float64)` makes a `Meters` the caller can use.
+- A variable or parameter hides a macro of the same name, and a macro defined in a block
+  is seen from there to the end of the block.
+
+Visibility is the same as for other items. A plain `macro` is seen in its package and
+those inside it, an `internal` one in the whole module, and a `public` one by other
+modules (Rust's `#[macro_export]`). Another module's macro is called through its package,
+or imported by name:
+
+```vertex
+import "json"
+import { value } from "json"
+
+let a = json.value({ "name": name, "tags": ["x", "y"] })
+let b = value([1, 2, 3])
+```
+
+An error in a macro's output points where it went wrong, with "in this macro call" at the
+call. When the macro is another module's, it points at the call. A macro's output can
+call macros 128 deep, as in Rust; `@recursionLimit(256)` above `package` raises that, like
+`#![recursion_limit = "256"]`. Built-in names such as `println` and `vec` are reserved
+and can't be defined as macros.
 
 ---
 
@@ -2949,6 +3027,10 @@ async func main() -> Result<(), StoreError> {
 | `enum E { A, B(i32) }` | `enum E { A; B(int32) }` |
 | `A => 1,` | `A => 1` |
 | `println!`, `format!`, `vec![…]` | `println`, `format`, `vec[…]` |
+| `macro_rules! m { ($x:expr) => { … }; }` | `macro m($x:expr) { … }`, or arms on their own lines |
+| `#[macro_export]` | `public macro` |
+| `m!(x)`, `other_crate::m!(x)` | `m(x)`, `other.m(x)` or `import { m } from "other"` |
+| `#![recursion_limit = "256"]` | `@recursionLimit(256)` on `package` |
 | `fn f<'a>(x: &'a str) -> &'a str` | `func f<a>(x: &a string) -> &a string` |
 | `struct S<'a> { r: &'a str }` | `struct S<a> { r: &a string }` |
 | `&'static str` | `&static string` |

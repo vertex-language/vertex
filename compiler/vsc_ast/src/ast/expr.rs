@@ -5,6 +5,7 @@ use vsc_span::{Ident, Span, Symbol};
 use super::{AttrVec, FnDecl, Item, Mutability, P, Pat, Path, PathSegment, QSelf, Ty};
 use crate::node_id::NodeId;
 use crate::token;
+use crate::tokenstream::TokenGroup;
 
 // ---------------------------------------------------------------------------
 // Expressions
@@ -94,8 +95,46 @@ pub enum ExprKind {
     Paren(P<Expr>),
     /// `x?`
     Try(P<Expr>),
+    /// `name(…)`, `name[…]` or `name {…}`, until expansion settles whether
+    /// `name` is a macro.
+    MacCall(P<MacCall>),
     /// An expression the parser already reported an error for.
     Err,
+}
+
+/// A call that may be a macro's. Macros are called like functions, so the
+/// parser can't tell: it keeps the tokens, and parses them as usual too.
+#[derive(Clone, Debug)]
+pub struct MacCall {
+    /// The expression if `name` isn't a macro: a `Call`, `Index` or `Struct`
+    /// whose callee, base or type is the plain path `name`.
+    pub parse: P<Expr>,
+    pub args: TokenGroup,
+    /// What went wrong parsing the arguments as code, to report if that's
+    /// what they are.
+    pub held: Vec<vsc_errors::DiagInner>,
+}
+
+/// As [`MacCall`], where a type or a pattern goes: `name(…)`.
+#[derive(Clone, Debug)]
+pub struct MacCallIn<T> {
+    pub path: Path,
+    pub parse: P<T>,
+    pub args: TokenGroup,
+    pub held: Vec<vsc_errors::DiagInner>,
+}
+
+impl MacCall {
+    pub fn path(&self) -> &Path {
+        match &self.parse.kind {
+            ExprKind::Call(e, _) | ExprKind::Index(e, ..) => match &e.kind {
+                ExprKind::Path(None, p) => p,
+                _ => unreachable!("a macro call's name is a path"),
+            },
+            ExprKind::Struct(s) => &s.path,
+            _ => unreachable!("a macro call is a call, an index or a struct literal"),
+        }
+    }
 }
 
 impl Expr {

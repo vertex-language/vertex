@@ -47,7 +47,7 @@ impl<'a> Parser<'a> {
         {
             return true;
         }
-        if self.check_fn_front_matter() {
+        if self.check_fn_front_matter() || self.check_macro_item() {
             return true;
         }
         if t.is_keyword(sym::globalAsm) && next.kind == TokenKind::OpenParen {
@@ -159,7 +159,7 @@ impl<'a> Parser<'a> {
 
     fn parse_item_in_list(&mut self) -> PResult<'a, P<Item>> {
         let attrs = self.parse_outer_attributes()?;
-        if !self.is_item_start() {
+        if !self.is_item_start() && !self.check_item_mac_call() {
             let mut err = self.expected_found("item");
             if self.check_keyword(kw::Let) || self.check_keyword(kw::Var) || self.token.can_begin_expr() {
                 err.note("statements and expressions go inside a function body");
@@ -279,6 +279,10 @@ impl<'a> Parser<'a> {
             ItemKind::ForeignMod(self.parse_foreign_mod()?)
         } else if self.token.is_keyword(sym::globalAsm) {
             ItemKind::GlobalAsm(self.parse_asm()?)
+        } else if self.check_macro_item() {
+            self.parse_item_macro()?
+        } else if self.check_item_mac_call() {
+            self.parse_item_mac_call()?
         } else if self.check_keyword(kw::Mod) {
             let mut err = self.expected_found("item");
             err.help("a Vertex package is a folder: put the code in a subfolder and `import` it (exception 1)");

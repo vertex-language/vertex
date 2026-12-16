@@ -1,14 +1,26 @@
 //! Looking names up in packages and files (rustc's `ident.rs`).
 
-use vsc_hir::def::{Namespace, PrimTy, Res};
+use vsc_hir::def::{DefKind, Namespace, PrimTy, Res};
 use vsc_span::def_id::{CRATE_DEF_ID, LocalDefId};
-use vsc_span::{Symbol, sym};
+use vsc_span::{Ident, Span, Symbol, sym};
 
 use crate::{Binding, Resolver, Visibility};
 
 impl Resolver<'_> {
     pub(crate) fn module_binding(&self, module: LocalDefId, name: Symbol, ns: Namespace) -> Option<Binding> {
         self.modules.get(&module)?.bindings.get(&(name, ns)).copied()
+    }
+
+    /// As [`Self::module_binding`], for a name that may be a macro's.
+    pub(crate) fn module_binding_of(&self, module: LocalDefId, ident: Ident, ns: Namespace) -> Option<Binding> {
+        if ident.span.ctxt().is_root() || self.modules.get(&module)?.kind != DefKind::Mod {
+            return self.module_binding(module, ident.name, ns);
+        }
+        ident.item_scopes().into_iter().find_map(|(key, _)| self.module_binding(module, key, ns))
+    }
+
+    pub(crate) fn written_in(&self, span: Span, package: LocalDefId) -> LocalDefId {
+        crate::written_in(&self.macro_homes, span, package)
     }
 
     /// The `prelude` package of `std` (or of `core`, until `std` can be

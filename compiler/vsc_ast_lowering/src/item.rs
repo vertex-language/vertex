@@ -43,7 +43,10 @@ impl LoweringContext<'_> {
     fn lower_mod(&mut self, pkg: &ast::Package) -> hir::Mod {
         let mut item_ids = Vec::new();
         for item in pkg.items() {
-            item_ids.push(self.lower_item(item));
+            // Macros have done their work.
+            if !matches!(item.kind, ast::ItemKind::MacroDef(_)) {
+                item_ids.push(self.lower_item(item));
+            }
         }
         for child in &pkg.children {
             item_ids.push(self.lower_package_item(child));
@@ -163,6 +166,7 @@ impl LoweringContext<'_> {
                 hir::ItemKind::ForeignMod { abi: m.abi.map(|a| a.symbol), items }
             }
             ast::ItemKind::GlobalAsm(asm) => hir::ItemKind::GlobalAsm(self.lower_inline_asm(asm)),
+            ast::ItemKind::MacroDef(_) | ast::ItemKind::MacCall(_) => unreachable!("macros are gone after name resolution"),
         }
     }
 

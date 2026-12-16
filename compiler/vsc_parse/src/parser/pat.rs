@@ -2,7 +2,7 @@
 
 use vsc_ast::token::{Delimiter, TokenKind};
 use vsc_ast::{
-    BindingMode, ByRef, DUMMY_NODE_ID, Expr, ExprKind, Mutability, P, Pat, PatField, PatFieldsRest, PatKind,
+    BindingMode, ByRef, DUMMY_NODE_ID, Expr, ExprKind, MacCallIn, Mutability, P, Pat, PatField, PatFieldsRest, PatKind,
     RangeEnd,
 };
 use vsc_errors::Applicability;
@@ -146,6 +146,18 @@ impl<'a> Parser<'a> {
         path: vsc_ast::Path,
     ) -> PResult<'a, PatKind> {
         if self.check(TokenKind::OpenParen) {
+            if qself.is_none() && super::mac::is_plain(&path) {
+                let name = path.clone();
+                let (parse, args, held) = self.parse_tentative(
+                    |this| {
+                        let (pats, _) = this.parse_delim_comma_seq(Delimiter::Parenthesis, |p| p.parse_pat_allow_top_alt())?;
+                        Ok(this.mk_pat(PatKind::TupleStruct(None, path, pats), lo.to(this.prev_token.span)))
+                    },
+                    |this| this.mk_pat(PatKind::TupleStruct(None, name.clone(), vec![]), lo.to(this.prev_token.span)),
+                );
+                let Some(args) = args else { return Ok(parse.kind) };
+                return Ok(PatKind::MacCall(P::new(MacCallIn { path: name, parse, args, held })));
+            }
             let (pats, _) = self.parse_delim_comma_seq(Delimiter::Parenthesis, |p| p.parse_pat_allow_top_alt())?;
             return Ok(PatKind::TupleStruct(qself, path, pats));
         }

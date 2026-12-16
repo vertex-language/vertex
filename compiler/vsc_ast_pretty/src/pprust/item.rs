@@ -139,6 +139,14 @@ impl Printer {
                 self.w("}");
             }
             ItemKind::GlobalAsm(asm) => self.inline_asm(asm),
+            ItemKind::MacroDef(m) => {
+                let params = m.params.as_ref().map(super::group_to_string).unwrap_or_default();
+                self.w(&format!("macro {}{params} {}", m.ident, super::group_to_string(&m.body)));
+            }
+            ItemKind::MacCall(m) => {
+                self.path(&m.path, false);
+                self.w(&super::group_to_string(&m.args));
+            }
         }
     }
 

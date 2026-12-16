@@ -228,8 +228,8 @@ fn resolve_import(r: &mut Resolver<'_>, module: LocalDefId, file: usize, import:
             match res {
                 Res::Def(DefKind::Mod | DefKind::Enum, def) => {
                     let target = def.expect_local();
-                    let ty_b = r.module_binding(target, item.ident.name, Namespace::TypeNS);
-                    let val_b = r.module_binding(target, item.ident.name, Namespace::ValueNS);
+                    let ty_b = r.module_binding_of(target, item.ident, Namespace::TypeNS);
+                    let val_b = r.module_binding_of(target, item.ident, Namespace::ValueNS);
                     if ty_b.is_none() && val_b.is_none() {
                         let pkg = r.modules[&target].name;
                         r.dcx()

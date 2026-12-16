@@ -228,7 +228,7 @@ impl<'a> LoweringContext<'a> {
     }
 
     pub(crate) fn lifetime_res(&self, ident: Ident) -> LifetimeRes {
-        self.resolver.lifetime_res_map.get(&ident.span).copied().unwrap_or(LifetimeRes::Err)
+        self.resolver.lifetime_res_map.get(&(self.current_hir_id_owner, ident.span)).copied().unwrap_or(LifetimeRes::Err)
     }
 
     /// One named lifetime: a generic argument or bound that turned out to be
@@ -243,7 +243,7 @@ impl<'a> LoweringContext<'a> {
     fn generic_arg_lifetime(&self, ty: &ast::Ty) -> Option<Ident> {
         let ast::TyKind::Path(None, p) = &ty.kind else { return None };
         let ident = p.as_ident()?;
-        let is_lifetime = self.resolver.lifetime_res_map.contains_key(&ident.span) && !self.resolver.partial_res_map.contains_key(&ty.id);
+        let is_lifetime = self.resolver.lifetime_res_map.contains_key(&(self.current_hir_id_owner, ident.span)) && !self.resolver.partial_res_map.contains_key(&ty.id);
         is_lifetime.then_some(ident)
     }
 
@@ -333,6 +333,7 @@ impl<'a> LoweringContext<'a> {
                 self.dcx().struct_span_err(t.span, "only foreign functions can be C-variadic").with_code(ErrCode(45)).emit();
                 hir::TyKind::Err
             }
+            T::MacCall(_) => unreachable!("macro calls are settled by expansion"),
             T::Err => hir::TyKind::Err,
         };
         hir::Ty { hir_id: self.lower_node_id(t.id), kind, span: t.span }
@@ -578,7 +579,7 @@ impl<'a> LoweringContext<'a> {
         // `a: [b]`: name resolution found `a` to be a lifetime.
         if let ast::TyKind::Path(None, p) = &bounded_ty.kind {
             if let Some(ident) = p.as_ident() {
-                if self.resolver.lifetime_res_map.contains_key(&ident.span)
+                if self.resolver.lifetime_res_map.contains_key(&(self.current_hir_id_owner, ident.span))
                     && !self.resolver.partial_res_map.contains_key(&bounded_ty.id)
                 {
                     let lifetime = self.lifetime_from_ident(ident, ident.span);

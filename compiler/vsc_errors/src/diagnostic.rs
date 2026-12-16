@@ -148,6 +148,51 @@ pub struct DiagInner {
 }
 
 impl DiagInner {
+    /// Points at the macro calls that made the code this is about, as rustc
+    /// does: a library's macro is shown as the call to it, one of this
+    /// crate's where it went wrong, with the outermost call. A note names the
+    /// macros in between.
+    pub(crate) fn add_macro_backtrace(&mut self) {
+        let origin = std::iter::once(&self.span)
+            .chain(self.children.iter().map(|c| &c.span))
+            .flat_map(|ms| ms.primary_spans.iter())
+            .map(|sp| sp.macro_backtrace())
+            .find(|calls| !calls.is_empty());
+        for ms in std::iter::once(&mut self.span).chain(self.children.iter_mut().map(|c| &mut c.span)) {
+            for sp in ms.primary_spans.iter_mut().chain(ms.labels.iter_mut().map(|(sp, _)| sp)) {
+                *sp = sp.leave_imported_macros();
+            }
+            let spans: Vec<Span> = ms.primary_spans.iter().copied().chain(ms.labels.iter().map(|l| l.0)).collect();
+            for sp in spans {
+                let Some(call) = sp.macro_backtrace().pop() else { continue };
+                let label = match call.kind {
+                    vsc_span::MacroKind::Bang => "in this macro call".to_string(),
+                    kind => format!("in this {}'s output", kind.descr()),
+                };
+                if !call.call_site.contains(sp) && !ms.labels.iter().any(|(s, l)| *s == call.call_site && *l == label) {
+                    ms.push_span_label(call.call_site, label);
+                }
+            }
+        }
+        // A fix can't be made in a library's source.
+        self.suggestions.retain(|s| s.span.leave_imported_macros() == s.span);
+        if let Some(calls) = origin {
+            let name = |m: &vsc_span::ExpnData| format!("the {} `{}`", m.kind.descr(), m.macro_name);
+            let (inner, outer) = (calls.first().unwrap(), calls.last().unwrap());
+            let last = if calls.len() > 1 && outer.macro_name != inner.macro_name {
+                format!(", which comes from the expansion of {}", name(outer))
+            } else {
+                String::new()
+            };
+            let what = if self.level == Level::Warning { "warning" } else { "error" };
+            self.children.push(Subdiag {
+                level: Level::Note,
+                message: format!("this {what} originates in {}{last}", name(inner)),
+                span: MultiSpan::new(),
+            });
+        }
+    }
+
     pub fn new(level: Level, message: impl Into<String>) -> DiagInner {
         DiagInner {
             level,
@@ -175,6 +220,11 @@ pub struct Diag<'a> {
 impl<'a> Diag<'a> {
     pub fn new(dcx: &'a DiagCtxt, level: Level, message: impl Into<String>) -> Diag<'a> {
         Diag { dcx, diag: Some(Box::new(DiagInner::new(level, message))) }
+    }
+
+    /// A diagnostic that was held back (`DiagCtxt::capture`), to add to it.
+    pub fn from_inner(dcx: &'a DiagCtxt, inner: DiagInner) -> Diag<'a> {
+        Diag { dcx, diag: Some(Box::new(inner)) }
     }
 
     fn inner(&mut self) -> &mut DiagInner {

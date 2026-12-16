@@ -12,7 +12,10 @@ pub mod classify {
     /// Does `e` end in a struct literal or block, so that in a condition it
     /// would swallow the body's `{`?
     pub fn expr_trailing_brace(e: &Expr) -> bool {
-        matches!(e.kind, ExprKind::Struct(..))
+        match &e.kind {
+            ExprKind::MacCall(m) => expr_trailing_brace(&m.parse),
+            k => matches!(k, ExprKind::Struct(..)),
+        }
     }
 }
 

@@ -347,6 +347,7 @@ impl Printer {
                 self.expr(e);
                 self.w("?");
             }
+            ExprKind::MacCall(m) => self.expr(&m.parse),
             ExprKind::Err => self.w("/*error*/"),
         }
     }

@@ -7,22 +7,8 @@
 //! the parser always sees balanced groups.
 
 use vsc_ast::token::{Delimiter, Token, TokenKind};
+use vsc_ast::tokenstream::TokenBuffer;
 use vsc_session::ParseSess;
-
-/// Every token of a file, ending with `Eof`, with matching delimiters linked.
-pub(crate) struct TokenBuffer {
-    pub tokens: Vec<Token>,
-    /// For an opening delimiter, the index of its closer, and the other way
-    /// round. `u32::MAX` for other tokens.
-    pub matching: Vec<u32>,
-}
-
-impl TokenBuffer {
-    pub fn partner(&self, index: usize) -> Option<usize> {
-        let m = *self.matching.get(index)?;
-        (m != u32::MAX).then_some(m as usize)
-    }
-}
 
 pub(crate) fn balance(psess: &ParseSess, input: Vec<Token>) -> TokenBuffer {
     let mut tokens: Vec<Token> = Vec::with_capacity(input.len());
@@ -83,16 +69,5 @@ pub(crate) fn balance(psess: &ParseSess, input: Vec<Token>) -> TokenBuffer {
         }
     }
 
-    let mut matching = vec![u32::MAX; tokens.len()];
-    let mut opens = Vec::new();
-    for (i, tok) in tokens.iter().enumerate() {
-        if tok.kind.open_delim().is_some() {
-            opens.push(i);
-        } else if tok.kind.close_delim().is_some() {
-            let open = opens.pop().expect("token buffer is balanced");
-            matching[open] = i as u32;
-            matching[i] = open as u32;
-        }
-    }
-    TokenBuffer { tokens, matching }
+    TokenBuffer::new(tokens)
 }

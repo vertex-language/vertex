@@ -47,7 +47,10 @@ impl Resolver<'_> {
             return;
         }
         let m = self.modules.get_mut(&module).unwrap();
-        if let Some(prev) = m.bindings.get(&(ident.name, ns)).copied() {
+        // Variants and associated items are named through their type, by name
+        // alone.
+        let key = if m.kind == DefKind::Mod { ident.item_key() } else { ident.name };
+        if let Some(prev) = m.bindings.get(&(key, ns)).copied() {
             let in_what = match m.kind {
                 DefKind::Enum => "enum",
                 DefKind::Trait => "trait",
@@ -62,7 +65,7 @@ impl Resolver<'_> {
                 .emit();
             return;
         }
-        m.bindings.insert((ident.name, ns), Binding { res, vis, span: ident.span });
+        m.bindings.insert((key, ns), Binding { res, vis, span: ident.span });
     }
 }
 
@@ -120,7 +123,9 @@ fn add_item(r: &mut Resolver<'_>, module: LocalDefId, item: &Item) {
                 }
             }
         }
-        ItemKind::Impl(_) | ItemKind::GlobalAsm(_) => {}
+        // With the functions: `name(…)` can't be both.
+        ItemKind::MacroDef(m) => r.define(module, m.ident, Namespace::ValueNS, res, vis),
+        ItemKind::Impl(_) | ItemKind::GlobalAsm(_) | ItemKind::MacCall(_) => {}
     }
 }
 

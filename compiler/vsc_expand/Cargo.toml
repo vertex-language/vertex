@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 vsc_ast.workspace = true
 vsc_builtin_macros.workspace = true
+vsc_data_structures.workspace = true
 vsc_errors.workspace = true
 vsc_lexer.workspace = true
 vsc_parse.workspace = true

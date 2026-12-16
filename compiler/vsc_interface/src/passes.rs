@@ -105,12 +105,19 @@ pub fn parse(sess: &Session, input: &Input) -> (vsc_ast::Crate, Vec<CrateMetadat
     let mut opened = crate::metadata::open_externs(sess);
     opened.extend(sess.time("find std metadata", || crate::metadata::std_metadata(sess, &cfg)));
     let names: Vec<&str> = opened.iter().map(|c| c.name.as_str()).collect();
-    let krate = match vsc_expand::expand_crate_with_metadata(&sess.psess, path, &ecfg, &externs, &std_libs, &names) {
+    let names: Vec<String> = names.into_iter().map(str::to_string).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut crates = Vec::new();
+    let mut load = |krate: &vsc_ast::Crate| {
+        let parsed: Vec<Symbol> = krate.extern_crates.iter().map(|p| p.name.name).chain([krate.root.name.name]).collect();
+        let opened = std::mem::take(&mut opened);
+        crates = sess.time("load metadata", || crate::metadata::load(sess, &cfg, &krate.loaded_crates, &parsed, opened));
+        crates.iter().flat_map(|c| c.macros(&crates)).collect()
+    };
+    let krate = match vsc_expand::expand_crate_with_metadata(&sess.psess, path, &ecfg, &externs, &std_libs, &names, &mut load) {
         Ok(krate) => krate,
         Err(err) => sess.dcx().fatal(format!("couldn't read `{}`: {err}", path.display())),
     };
-    let parsed: Vec<Symbol> = krate.extern_crates.iter().map(|p| p.name.name).chain([krate.root.name.name]).collect();
-    let crates = sess.time("load metadata", || crate::metadata::load(sess, &cfg, &krate.loaded_crates, &parsed, opened));
     (krate, crates)
 }
 

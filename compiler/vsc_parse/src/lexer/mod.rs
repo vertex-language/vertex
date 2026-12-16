@@ -12,7 +12,7 @@ mod unescape_error_reporting;
 mod unicode_chars;
 
 pub(crate) use line_breaks::continues_line;
-pub(crate) use tokentrees::TokenBuffer;
+use vsc_ast::tokenstream::TokenBuffer;
 
 /// Balances an already-cooked token list (for re-parsing token trees).
 pub(crate) fn balance_tokens(psess: &ParseSess, tokens: Vec<Token>) -> TokenBuffer {

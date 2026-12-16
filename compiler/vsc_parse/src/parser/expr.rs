@@ -1,6 +1,6 @@
 //! Expressions.
 
-use vsc_ast::token::{Delimiter, IdentIsRaw, Lit, LitKind, TokenKind};
+use vsc_ast::token::{Delimiter, Fragment, IdentIsRaw, Lit, LitKind, TokenKind};
 use vsc_ast::util::parser::{AssocOp, ExprPrecedence, Fixity};
 use vsc_ast::{
     AnonConst, Arm, AttrVec, Block, BlockCheckMode, BorrowKind, CaptureBy, Closure, DUMMY_NODE_ID, Expr,
@@ -283,18 +283,46 @@ impl<'a> Parser<'a> {
                 break;
             }
             if self.check(TokenKind::OpenParen) && !self.at_line_break() {
-                let (args, _) =
-                    self.with_res(Restrictions::NONE, |this| this.parse_delim_comma_seq(Delimiter::Parenthesis, |p| p.parse_expr()))?;
+                let args = |this: &mut Self| {
+                    this.with_res(Restrictions::NONE, |this| this.parse_delim_comma_seq(Delimiter::Parenthesis, |p| p.parse_expr()))
+                };
+                if self.is_macro_name(&e) {
+                    let name = e.clone();
+                    e = self.parse_tentative_call(
+                        |this| {
+                            let (args, _) = args(this)?;
+                            Ok(this.mk_expr(lo.to(this.prev_token.span), ExprKind::Call(e, args)))
+                        },
+                        |this| this.mk_expr(lo.to(this.prev_token.span), ExprKind::Call(name, Vec::new())),
+                    );
+                    continue;
+                }
+                let (args, _) = args(self)?;
                 e = self.mk_expr(lo.to(self.prev_token.span), ExprKind::Call(e, args));
                 continue;
             }
             if self.check(TokenKind::OpenBracket) && !self.at_line_break() {
                 let bracket_lo = self.token.span;
-                self.bump();
-                let index = self.with_nl(false, |this| this.with_res(Restrictions::NONE, |this| this.parse_expr()))?;
-                self.with_nl(false, |this| this.expect(TokenKind::CloseBracket))?;
-                let span = bracket_lo.to(self.prev_token.span);
-                e = self.mk_expr(lo.to(self.prev_token.span), ExprKind::Index(e, index, span));
+                let index = |this: &mut Self, base: P<Expr>| {
+                    this.bump();
+                    let index = this.with_nl(false, |this| this.with_res(Restrictions::NONE, |this| this.parse_expr()))?;
+                    this.with_nl(false, |this| this.expect(TokenKind::CloseBracket))?;
+                    let span = bracket_lo.to(this.prev_token.span);
+                    Ok(this.mk_expr(lo.to(this.prev_token.span), ExprKind::Index(base, index, span)))
+                };
+                if self.is_macro_name(&e) {
+                    let name = e.clone();
+                    e = self.parse_tentative_call(
+                        |this| index(this, e),
+                        |this| {
+                            let span = bracket_lo.to(this.prev_token.span);
+                            let index = this.mk_expr_err(span);
+                            this.mk_expr(lo.to(this.prev_token.span), ExprKind::Index(name, index, span))
+                        },
+                    );
+                    continue;
+                }
+                e = index(self, e)?;
                 continue;
             }
             break;
@@ -389,6 +417,10 @@ impl<'a> Parser<'a> {
             TokenKind::Lt | TokenKind::Shl => {
                 let (qself, path) = self.parse_qpath(PathStyle::Expr)?;
                 return Ok(self.mk_expr(lo.to(self.prev_token.span), ExprKind::Path(Some(qself), path)));
+            }
+            TokenKind::OpenInvisible(Fragment::Expr) => {
+                let e = self.parse_invisible(Fragment::Expr, |this| this.parse_expr())?;
+                return Ok(self.mk_expr(e.span, ExprKind::Paren(e)));
             }
             TokenKind::Pound => {
                 return Err(self.expected_found("expression"));
@@ -551,7 +583,17 @@ impl<'a> Parser<'a> {
             && !self.restrictions.contains(Restrictions::NO_STRUCT_LITERAL)
             && !self.at_line_break()
         {
-            return self.parse_expr_struct(None, path);
+            if path.segments.iter().any(|s| s.args.is_some() || s.ident.is_reserved()) {
+                return self.parse_expr_struct(None, path);
+            }
+            let name = path.clone();
+            return Ok(self.parse_tentative_call(
+                |this| this.parse_expr_struct(None, path),
+                |this| {
+                    let literal = StructExpr { qself: None, path: name, fields: Vec::new(), rest: StructRest::None };
+                    this.mk_expr(lo.to(this.prev_token.span), ExprKind::Struct(P::new(literal)))
+                },
+            ));
         }
         Ok(self.mk_expr(lo.to(path.span), ExprKind::Path(None, path)))
     }

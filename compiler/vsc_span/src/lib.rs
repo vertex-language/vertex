@@ -1,13 +1,16 @@
 //! Source positions, spans, the source map and interned symbols (rustc's
 //! `rustc_span`).
 //!
-//! Vertex has one edition and no user macros, so there is no `Edition` and no
-//! hygiene: a `Span` is just a byte range into the [`SourceMap`].
+//! A `Span` is a byte range into the [`SourceMap`], and the macro expansions
+//! it came through ([`hygiene`]). Vertex has one edition, so there is no
+//! `Edition`.
 
 pub mod def_id;
+pub mod hygiene;
 mod source_map;
 mod symbol;
 
+pub use hygiene::{ExpnData, ExpnId, MacroKind, SyntaxContext, Transparency};
 pub use source_map::{FileName, Loc, SourceFile, SourceMap};
 pub use symbol::{Ident, Symbol, kw, sym};
 
@@ -59,19 +62,35 @@ impl fmt::Debug for BytePos {
 pub struct Span {
     lo: BytePos,
     hi: BytePos,
+    ctxt: SyntaxContext,
 }
 
 /// A span that points nowhere. Position 0 is never inside a file, because
 /// the source map starts its first file at 1.
-pub const DUMMY_SP: Span = Span { lo: BytePos(0), hi: BytePos(0) };
+pub const DUMMY_SP: Span = Span { lo: BytePos(0), hi: BytePos(0), ctxt: SyntaxContext::ROOT };
 
 impl Span {
     #[inline]
-    pub fn new(mut lo: BytePos, mut hi: BytePos) -> Span {
+    pub fn new(lo: BytePos, hi: BytePos) -> Span {
+        Span::in_ctxt(lo, hi, SyntaxContext::ROOT)
+    }
+
+    #[inline]
+    fn in_ctxt(mut lo: BytePos, mut hi: BytePos, ctxt: SyntaxContext) -> Span {
         if lo > hi {
             std::mem::swap(&mut lo, &mut hi);
         }
-        Span { lo, hi }
+        Span { lo, hi, ctxt }
+    }
+
+    #[inline]
+    pub fn ctxt(self) -> SyntaxContext {
+        self.ctxt
+    }
+
+    #[inline]
+    pub fn with_ctxt(self, ctxt: SyntaxContext) -> Span {
+        Span { ctxt, ..self }
     }
 
     #[inline]
@@ -86,12 +105,12 @@ impl Span {
 
     #[inline]
     pub fn with_lo(self, lo: BytePos) -> Span {
-        Span::new(lo, self.hi)
+        Span::in_ctxt(lo, self.hi, self.ctxt)
     }
 
     #[inline]
     pub fn with_hi(self, hi: BytePos) -> Span {
-        Span::new(self.lo, hi)
+        Span::in_ctxt(self.lo, hi, self.ctxt)
     }
 
     #[inline]
@@ -113,29 +132,32 @@ impl Span {
         if end.is_dummy() {
             return self;
         }
-        Span::new(self.lo.min(end.lo), self.hi.max(end.hi))
+        let (a, b) = self.prepare_to_combine(end);
+        Span::in_ctxt(a.lo.min(b.lo), a.hi.max(b.hi), a.ctxt)
     }
 
     /// The span between the end of `self` and the start of `end`.
     #[inline]
     pub fn between(self, end: Span) -> Span {
-        Span::new(self.hi, end.lo)
+        let (a, b) = self.prepare_to_combine(end);
+        Span::in_ctxt(a.hi, b.lo, a.ctxt)
     }
 
     /// The span from the start of `self` to the start of `end`.
     #[inline]
     pub fn until(self, end: Span) -> Span {
-        Span::new(self.lo, end.lo)
+        let (a, b) = self.prepare_to_combine(end);
+        Span::in_ctxt(a.lo, b.lo, a.ctxt)
     }
 
     #[inline]
     pub fn shrink_to_lo(self) -> Span {
-        Span::new(self.lo, self.lo)
+        Span::in_ctxt(self.lo, self.lo, self.ctxt)
     }
 
     #[inline]
     pub fn shrink_to_hi(self) -> Span {
-        Span::new(self.hi, self.hi)
+        Span::in_ctxt(self.hi, self.hi, self.ctxt)
     }
 
     #[inline]

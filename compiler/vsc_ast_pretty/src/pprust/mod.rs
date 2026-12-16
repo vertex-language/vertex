@@ -241,3 +241,32 @@ pub fn tts_to_string(tts: &[TokenTree]) -> String {
     }
     out
 }
+
+/// A delimited group as source text.
+pub fn group_to_string(group: &vsc_ast::tokenstream::TokenGroup) -> String {
+    let d = group.delim();
+    format!("{}{}{}", d.open(), tokens_to_string(group.inner()), d.close())
+}
+
+/// Tokens as source text, on one line.
+pub fn tokens_to_string(tokens: &[vsc_ast::token::Token]) -> String {
+    let mut out = String::new();
+    let mut prev: Option<TokenKind> = None;
+    for t in tokens {
+        if matches!(t.kind, TokenKind::OpenInvisible(_) | TokenKind::CloseInvisible(_) | TokenKind::Eof) {
+            continue;
+        }
+        if let Some(p) = prev {
+            use TokenKind::*;
+            let no_space = matches!(t.kind, Comma | Semi | Dot | Question | Colon | CloseParen | CloseBracket)
+                || matches!(p, Dot | At | OpenParen | OpenBracket | Dollar | And | Bang)
+                || (matches!(t.kind, OpenParen | OpenBracket) && matches!(p, Ident(..) | CloseParen | Dollar));
+            if !no_space {
+                out.push(' ');
+            }
+        }
+        out.push_str(&t.kind.as_string());
+        prev = Some(t.kind);
+    }
+    out
+}

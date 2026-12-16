@@ -18,6 +18,7 @@ impl LoweringContext<'_> {
         for (i, s) in b.stmts.iter().enumerate() {
             let kind = match &s.kind {
                 ast::StmtKind::Let(l) => hir::StmtKind::Let(Box::new(self.lower_local(l))),
+                ast::StmtKind::Item(item) if matches!(item.kind, ast::ItemKind::MacroDef(_)) => continue,
                 ast::StmtKind::Item(item) => hir::StmtKind::Item(self.lower_item(item)),
                 ast::StmtKind::Expr(e) => {
                     // `@cfg(gpu = …)` kept for some targets only

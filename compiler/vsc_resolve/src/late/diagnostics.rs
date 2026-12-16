@@ -128,7 +128,7 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
         }
         let mut crossed = false;
         for rib in self.label_ribs.iter().rev() {
-            if rib.bindings.contains_key(&ident.name) {
+            if rib.bindings.contains_key(&ident.local_key()) {
                 if crossed {
                     self.r
                         .dcx()

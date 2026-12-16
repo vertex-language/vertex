@@ -11,22 +11,26 @@ mod diagnostics;
 mod expr;
 mod generics;
 mod item;
+mod mac;
 mod package;
 mod pat;
 mod path;
 mod stmt;
 mod ty;
 
+pub use mac::needs_grouping;
 pub use path::PathStyle;
 
+use std::sync::Arc;
+
 use vsc_ast::token::{Delimiter, IdentIsRaw, Lit, LitKind, Token, TokenKind};
-use vsc_ast::tokenstream::{DelimSpan, TokenTree};
+use vsc_ast::tokenstream::{DelimSpan, TokenBuffer, TokenTree};
 use vsc_ast::{DelimArgs, StrLit};
 use vsc_errors::{Applicability, Diag};
 use vsc_session::ParseSess;
 use vsc_span::{BytePos, Ident, Span, Symbol, kw};
 
-use crate::lexer::{TokenBuffer, continues_line};
+use crate::lexer::continues_line;
 
 pub type PResult<'a, T> = Result<T, Diag<'a>>;
 
@@ -58,7 +62,7 @@ impl Restrictions {
 
 pub struct Parser<'a> {
     pub psess: &'a ParseSess,
-    buf: TokenBuffer,
+    pub(super) buf: Arc<TokenBuffer>,
     /// Index of `token` in `buf`.
     pos: usize,
     /// The current token. It differs from `buf.tokens[pos]` after a compound
@@ -74,7 +78,8 @@ pub struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    pub(crate) fn new(psess: &'a ParseSess, buf: TokenBuffer) -> Parser<'a> {
+    pub fn new(psess: &'a ParseSess, buf: impl Into<Arc<TokenBuffer>>) -> Parser<'a> {
+        let buf = buf.into();
         let token = buf.tokens[0];
         Parser {
             psess,

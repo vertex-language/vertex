@@ -24,6 +24,16 @@ pub enum Delimiter {
     Brace,
     /// `[ … ]`
     Bracket,
+    /// Around a fragment a macro pasted (`$e:expr`), so that it stays one
+    /// expression whatever is next to it. Never written in source.
+    Invisible(Fragment),
+}
+
+/// What an invisible group holds.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Fragment {
+    Expr,
+    Ty,
 }
 
 impl Delimiter {
@@ -32,6 +42,7 @@ impl Delimiter {
             Delimiter::Parenthesis => '(',
             Delimiter::Brace => '{',
             Delimiter::Bracket => '[',
+            Delimiter::Invisible(_) => '∅',
         }
     }
 
@@ -40,6 +51,7 @@ impl Delimiter {
             Delimiter::Parenthesis => ')',
             Delimiter::Brace => '}',
             Delimiter::Bracket => ']',
+            Delimiter::Invisible(_) => '∅',
         }
     }
 }
@@ -177,6 +189,8 @@ pub enum TokenKind {
     CloseBrace,
     OpenBracket,
     CloseBracket,
+    OpenInvisible(Fragment),
+    CloseInvisible(Fragment),
     Literal(Lit),
     /// An identifier or keyword.
     Ident(Symbol, IdentIsRaw),
@@ -192,6 +206,7 @@ impl TokenKind {
             TokenKind::OpenParen => Some(Delimiter::Parenthesis),
             TokenKind::OpenBrace => Some(Delimiter::Brace),
             TokenKind::OpenBracket => Some(Delimiter::Bracket),
+            TokenKind::OpenInvisible(f) => Some(Delimiter::Invisible(f)),
             _ => None,
         }
     }
@@ -201,6 +216,7 @@ impl TokenKind {
             TokenKind::CloseParen => Some(Delimiter::Parenthesis),
             TokenKind::CloseBrace => Some(Delimiter::Brace),
             TokenKind::CloseBracket => Some(Delimiter::Bracket),
+            TokenKind::CloseInvisible(f) => Some(Delimiter::Invisible(f)),
             _ => None,
         }
     }
@@ -210,6 +226,7 @@ impl TokenKind {
             Delimiter::Parenthesis => TokenKind::OpenParen,
             Delimiter::Brace => TokenKind::OpenBrace,
             Delimiter::Bracket => TokenKind::OpenBracket,
+            Delimiter::Invisible(f) => TokenKind::OpenInvisible(f),
         }
     }
 
@@ -218,6 +235,7 @@ impl TokenKind {
             Delimiter::Parenthesis => TokenKind::CloseParen,
             Delimiter::Brace => TokenKind::CloseBrace,
             Delimiter::Bracket => TokenKind::CloseBracket,
+            Delimiter::Invisible(f) => TokenKind::CloseInvisible(f),
         }
     }
 
@@ -276,6 +294,7 @@ impl TokenKind {
             CloseBrace => "}",
             OpenBracket => "[",
             CloseBracket => "]",
+            OpenInvisible(_) | CloseInvisible(_) => "",
             Literal(lit) => return lit.to_string(),
             Ident(name, IdentIsRaw::No) => return name.to_string(),
             Ident(name, IdentIsRaw::Yes) => return format!("r#{name}"),
@@ -380,7 +399,7 @@ impl Token {
         match self.kind {
             Ident(name, is_raw) => ident_can_begin_expr(name, is_raw),
             OpenParen | OpenBrace | OpenBracket | Literal(..) | Bang | Minus | Star | And | AndAnd
-            | DotDot | DotDotDot | DotDotEq | Lt | Shl | Lifetime(..) | At => true,
+            | DotDot | DotDotDot | DotDotEq | Lt | Shl | Lifetime(..) | At | OpenInvisible(_) => true,
             _ => false,
         }
     }
@@ -390,7 +409,7 @@ impl Token {
         use TokenKind::*;
         match self.kind {
             Ident(name, is_raw) => ident_can_begin_type(name, is_raw),
-            OpenParen | OpenBracket | Bang | Star | And | AndAnd | Question | Lt | Shl => true,
+            OpenParen | OpenBracket | Bang | Star | And | AndAnd | Question | Lt | Shl | OpenInvisible(Fragment::Ty) => true,
             _ => false,
         }
     }
@@ -398,7 +417,13 @@ impl Token {
     /// The token's text in backticks, for "expected …, found `x`" messages.
     pub fn to_descr(&self) -> String {
         match self.kind {
+            // A macro's output ends in its own context, and its arguments at
+            // their closing delimiter.
+            TokenKind::Eof if !self.span.ctxt().is_root() => "end of the macro's output".to_string(),
+            TokenKind::Eof if self.span.lo() != self.span.hi() => "end of macro arguments".to_string(),
             TokenKind::Eof => "end of file".to_string(),
+            TokenKind::OpenInvisible(Fragment::Expr) | TokenKind::CloseInvisible(Fragment::Expr) => "an expression".to_string(),
+            TokenKind::OpenInvisible(Fragment::Ty) | TokenKind::CloseInvisible(Fragment::Ty) => "a type".to_string(),
             TokenKind::Ident(name, IdentIsRaw::No) if name.is_strict_keyword() => format!("keyword `{name}`"),
             TokenKind::Ident(name, IdentIsRaw::No) if name.is_reserved_keyword() => {
                 format!("reserved keyword `{name}`")

@@ -262,6 +262,7 @@ impl Printer {
             TyKind::Infer => self.w("_"),
             TyKind::ImplicitSelf => self.w("Self"),
             TyKind::CVarArgs => self.w("..."),
+            TyKind::MacCall(m) => self.ty(&m.parse),
             TyKind::Err => self.w("/*error*/"),
         }
     }
@@ -381,6 +382,7 @@ impl Printer {
                 self.pat(inner);
                 self.w(")");
             }
+            PatKind::MacCall(m) => self.pat(&m.parse),
             PatKind::Err => self.w("/*error*/"),
         }
     }

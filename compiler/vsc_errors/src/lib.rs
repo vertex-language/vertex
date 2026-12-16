@@ -46,6 +46,8 @@ struct DiagCtxtInner {
     emitter: Box<dyn Emitter + Send>,
     err_count: usize,
     warn_count: usize,
+    /// Diagnostics being held back, innermost last (see `capture`).
+    captured: Vec<Vec<DiagInner>>,
 }
 
 /// Collects and prints diagnostics (rustc's `DiagCtxt`).
@@ -55,7 +57,7 @@ pub struct DiagCtxt {
 
 impl DiagCtxt {
     pub fn new(emitter: Box<dyn Emitter + Send>) -> DiagCtxt {
-        DiagCtxt { inner: Mutex::new(DiagCtxtInner { emitter, err_count: 0, warn_count: 0 }) }
+        DiagCtxt { inner: Mutex::new(DiagCtxtInner { emitter, err_count: 0, warn_count: 0, captured: Vec::new() }) }
     }
 
     /// Prints to stderr in rustc's human format.
@@ -120,8 +122,24 @@ impl DiagCtxt {
         panic!("internal compiler error")
     }
 
-    pub fn emit_diagnostic(&self, diag: DiagInner) -> Option<ErrorGuaranteed> {
+    /// Runs `f`, holding back what it reports. The parser uses this inside
+    /// `name(…)`, which may be a macro call whose arguments aren't code:
+    /// what was held is reported only if `name` turns out not to be one.
+    pub fn capture<T>(&self, f: impl FnOnce() -> T) -> (T, Vec<DiagInner>) {
+        self.inner.lock().unwrap().captured.push(Vec::new());
+        let r = f();
+        let held = self.inner.lock().unwrap().captured.pop().unwrap_or_default();
+        (r, held)
+    }
+
+    pub fn emit_diagnostic(&self, mut diag: DiagInner) -> Option<ErrorGuaranteed> {
         let mut inner = self.inner.lock().unwrap();
+        if let Some(held) = inner.captured.last_mut() {
+            let is_error = matches!(diag.level, Level::Bug | Level::Fatal | Level::Error);
+            held.push(diag);
+            return is_error.then_some(ErrorGuaranteed(()));
+        }
+        diag.add_macro_backtrace();
         let guar = match diag.level {
             Level::Bug | Level::Fatal | Level::Error => {
                 inner.err_count += 1;
