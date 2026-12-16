@@ -112,6 +112,35 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             return;
         }
         let site_id = self.cx.register_gpu_panic_site(self.span.get(), msg);
+        // One tail per function, taking the site's number: a GPU runs a panic path with
+        // only the lanes that take it, and each path of its own would cost the AMD back end
+        // a lane mask kept through the function.
+        let existing = self.cx.gpu_panic_tails.borrow().get(&self.func_sym).copied();
+        let tail = match existing {
+            Some(b) => b,
+            None => {
+                let here = self.cur_block.get();
+                let tail = self.with_func(|func| func.new_block("gpu_panic", &[ir::Type::I32]));
+                self.cx.gpu_panic_tails.borrow_mut().insert(self.func_sym, tail);
+                self.emit_gpu_panic_tail(ObsBlock { func_sym: self.func_sym, block: tail });
+                self.position_at_end(ObsBlock { func_sym: self.func_sym, block: here });
+                tail
+            }
+        };
+        let site = self.cx.const_u32(site_id);
+        self.with_func(|func| {
+            let ObsVal::Scalar(s) = site else { unreachable!("a constant is a scalar") };
+            let v = materialize_scalar(func, s);
+            func.br(tail, &[v]);
+        });
+    }
+
+    /// The shared panic path of a device function (`codegen_gpu_panic`): claims the error
+    /// record with one atomic exchange, so the first failing thread wins, writes the site and
+    /// the thread there, and ends the thread.
+    fn emit_gpu_panic_tail(&mut self, tail: ObsBlock) {
+        self.position_at_end(tail);
+        let site = ObsVal::ssa(self.with_func(|f| f.block_param_slice(tail.block)[0]), ir::Type::I32);
         let err_ptr = self.gpu_err_ptr();
         let old = self.atomic_rmw(
             ir::AtomicRmwOp::Xchg,
@@ -127,7 +156,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         self.position_at_end(write_bb);
         let align4 = Align::FOUR;
         let p_site = self.ptradd(err_ptr, 4);
-        self.store(self.cx.const_u32(site_id), p_site, align4);
+        self.store(site, p_site, align4);
         let tx = ObsVal::ssa(
             self.with_func(|f| f.gpu_query(ir::GpuOp::ThreadIdX)),
             ir::Type::I32,

@@ -28,6 +28,9 @@ pub struct CodegenCx<'tcx> {
     pub fn_sigs: RefCell<Vec<ObsFnSig>>,
     pub sym_fn_sigs: RefCell<HashMap<ir::Sym, u32>>,
     pub entry_block_claimed: RefCell<HashSet<ir::Sym>>,
+    /// Per device function: the block its GPU panics branch to, with the site's number
+    /// (`Builder::codegen_gpu_panic`).
+    pub gpu_panic_tails: RefCell<HashMap<ir::Sym, ir::Block>>,
     pub type_lowering: RefCell<HashMap<Ty<'tcx>, ObsType>>,
     pub scalar_type_lowering: RefCell<HashMap<Ty<'tcx>, ObsType>>,
     pub instances: RefCell<HashMap<Instance<'tcx>, ObsVal>>,
@@ -83,6 +86,7 @@ impl<'tcx> CodegenCx<'tcx> {
             fn_sigs: RefCell::new(Vec::new()),
             sym_fn_sigs: RefCell::new(HashMap::new()),
             entry_block_claimed: RefCell::new(HashSet::new()),
+            gpu_panic_tails: RefCell::new(HashMap::new()),
             type_lowering: RefCell::new(HashMap::new()),
             scalar_type_lowering: RefCell::new(HashMap::new()),
             instances: RefCell::new(HashMap::new()),
