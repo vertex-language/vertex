@@ -3,7 +3,7 @@
 /// events, per-buffer pending-work tracking, and the host CPU fallback.
 ///
 /// On macOS and iOS this drives Metal (`metal.vs`), on Linux the NVIDIA CUDA
-/// driver (`cuda.vs`), and on every platform the CPU fallback (`cpu.vs`) is
+/// driver (`cuda.vs`) or AMD's HIP runtime (`hip.vs`), and on every platform the CPU fallback (`cpu.vs`) is
 /// available automatically when no GPU is present or when `VERTEX_GPU=cpu` is
 /// set. GPU libraries are loaded with `dlopen`, never linked.
 package gpu
@@ -455,12 +455,33 @@ func shouldFallbackKernelToCpu(kernel: &KernelInfo, queue: uint64) -> bool {
     queue == 0 && envSelectedBackend().isNone() && !hwHasKernelBlob(kernel) && kernel.cpuEntry != null<c_void>()
 }
 
+/// Whether any argument of a launch is a GPU buffer, which a kernel run on
+/// the CPU can't read (an AMD kernel the compiler left out runs there).
+func hasDeviceBuffers(kernel: &KernelInfo, args: *const PackedArg, argCount: uint) -> bool {
+    let ps = unsafe { resolveParams(kernel, args, argCount) }
+    for p in ps.iter() {
+        if p.isDeviceBuffer {
+            return true
+        }
+    }
+    false
+}
+
+/// The error for a kernel the GPU has no code for, given GPU buffers.
+func noKernelForGpu(kernel: &KernelInfo) -> Error {
+    let _ = kernel
+    Error.Unsupported("this kernel isn't built for this GPU (the compiler said why when it built the program), and its GPU buffers can't go to the CPU")
+}
+
 // ---------------------------------------------------------------------------
 // Extern hooks called from `core/gpu/launch.vs`
 // ---------------------------------------------------------------------------
 
 @unsafe(exportName = "__vertex_gpu_launch")
 func launchEntry(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> Result<()> {
+    if !useCpuForQueue(queue) && shouldFallbackKernelToCpu(kernel, queue) && hasDeviceBuffers(kernel, args, argCount) {
+        return Err(noKernelForGpu(kernel))
+    }
     if useCpuForQueue(queue) || shouldFallbackKernelToCpu(kernel, queue) {
         return cpuLaunch(kernel, queue, grid, args, argCount)
     }
@@ -482,6 +503,9 @@ func submitEntry(
     if gridIsEmpty(grid) {
         unsafe { *outHandle = 0 }
         return Ok(())
+    }
+    if !useCpuForQueue(queue) && shouldFallbackKernelToCpu(kernel, queue) && hasDeviceBuffers(kernel, args, argCount) {
+        return Err(noKernelForGpu(kernel))
     }
     if useCpuForQueue(queue) || shouldFallbackKernelToCpu(kernel, queue) {
         cpuLaunch(kernel, queue, grid, args, argCount)?
@@ -707,58 +731,111 @@ func hwEventElapsedNanos(startHandle: uint64, endHandle: uint64) -> Result<uint6
 @cfg(any(target_os = "macos", target_os = "ios"))
 func hwDestroyEvent(eventHandle: uint64) { metalDestroyEvent(eventHandle) }
 
+// On Linux the GPU is NVIDIA's (CUDA) or AMD's (HIP), chosen once:
+// `VERTEX_GPU=cuda` or `hip` if set, else CUDA if it finds a GPU, else HIP
+// (`proposed_vertex_amd.md` §5.2).
 @cfg(target_os = "linux")
-func hwBackendTag() -> uint { BACKEND_CUDA }
+static LINUX_BACKEND: OnceLock<uint> = OnceLock.new()
+
 @cfg(target_os = "linux")
-func hwHasKernelBlob(kernel: &KernelInfo) -> bool { !kernel.cuda.isEmpty() }
+func linuxBackend() -> uint {
+    *LINUX_BACKEND.getOrInit(func() -> uint {
+        match envSelectedBackend() {
+            Some(b) => {
+                if b == BACKEND_HIP {
+                    return BACKEND_HIP
+                }
+                if b == BACKEND_CUDA {
+                    return BACKEND_CUDA
+                }
+            }
+            None => {}
+        }
+        if cudaDefaultDevice().isOk() {
+            BACKEND_CUDA
+        } else if hipAvailable() {
+            BACKEND_HIP
+        } else {
+            BACKEND_CUDA
+        }
+    })
+}
+
+@cfg(target_os = "linux")
+func onHip() -> bool { linuxBackend() == BACKEND_HIP }
+
+@cfg(target_os = "linux")
+func hwBackendTag() -> uint { linuxBackend() }
+@cfg(target_os = "linux")
+func hwHasKernelBlob(kernel: &KernelInfo) -> bool {
+    if onHip() { hipHasKernel(kernel) } else { !kernel.cuda.isEmpty() }
+}
 @cfg(target_os = "linux")
 func hwLaunch(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> Result<()> {
-    cudaLaunch(kernel, queue, grid, args, argCount)
+    if onHip() { hipLaunch(kernel, queue, grid, args, argCount) } else { cudaLaunch(kernel, queue, grid, args, argCount) }
 }
 @cfg(target_os = "linux")
 func hwSubmit(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> Result<Arc<PendingLaunch>> {
-    cudaSubmit(kernel, queue, grid, args, argCount)
+    if onHip() { hipSubmit(kernel, queue, grid, args, argCount) } else { cudaSubmit(kernel, queue, grid, args, argCount) }
 }
 @cfg(target_os = "linux")
-func backendWaitToken(deviceIndex: uint, token: uint64) { cudaWaitToken(deviceIndex, token) }
+func backendWaitToken(deviceIndex: uint, token: uint64) {
+    if onHip() { hipWaitToken(deviceIndex, token) } else { cudaWaitToken(deviceIndex, token) }
+}
 @cfg(target_os = "linux")
-func backendFinish(entry: &PendingLaunch, copyBack: bool) -> Result<()> { cudaFinish(entry, copyBack) }
+func backendFinish(entry: &PendingLaunch, copyBack: bool) -> Result<()> {
+    if onHip() { hipFinish(entry, copyBack) } else { cudaFinish(entry, copyBack) }
+}
 @cfg(target_os = "linux")
-func hwDevices() -> Vec<DeviceDesc> { cudaDevices() }
+func hwDevices() -> Vec<DeviceDesc> { if onHip() { hipDevices() } else { cudaDevices() } }
 @cfg(target_os = "linux")
-func hwDefaultDevice() -> Result<DeviceDesc> { cudaDefaultDevice() }
+func hwDefaultDevice() -> Result<DeviceDesc> { if onHip() { hipDefaultDevice() } else { cudaDefaultDevice() } }
 @cfg(target_os = "linux")
-func hwDefaultQueueHandle(deviceIndex: uint) -> uint64 { cudaDefaultQueueHandle(deviceIndex) }
+func hwDefaultQueueHandle(deviceIndex: uint) -> uint64 {
+    if onHip() { hipDefaultQueueHandle(deviceIndex) } else { cudaDefaultQueueHandle(deviceIndex) }
+}
 @cfg(target_os = "linux")
-func hwCreateQueue(deviceIndex: uint) -> Result<uint64> { cudaCreateQueue(deviceIndex) }
+func hwCreateQueue(deviceIndex: uint) -> Result<uint64> { if onHip() { hipCreateQueue(deviceIndex) } else { cudaCreateQueue(deviceIndex) } }
 @cfg(target_os = "linux")
-func hwDestroyQueue(queueHandle: uint64) { cudaDestroyQueue(queueHandle) }
+func hwDestroyQueue(queueHandle: uint64) { if onHip() { hipDestroyQueue(queueHandle) } else { cudaDestroyQueue(queueHandle) } }
 @cfg(target_os = "linux")
-func hwSyncQueue(queueHandle: uint64) -> Result<()> { cudaSyncQueue(queueHandle) }
+func hwSyncQueue(queueHandle: uint64) -> Result<()> { if onHip() { hipSyncQueue(queueHandle) } else { cudaSyncQueue(queueHandle) } }
 @cfg(target_os = "linux")
-func hwAllocBuffer(deviceIndex: uint, byteLen: uint, initData: *const uint8) -> Result<(uint64, uint64)> { cudaAllocBuffer(deviceIndex, byteLen, initData) }
+func hwAllocBuffer(deviceIndex: uint, byteLen: uint, initData: *const uint8) -> Result<(uint64, uint64)> {
+    if onHip() { hipAllocBuffer(deviceIndex, byteLen, initData) } else { cudaAllocBuffer(deviceIndex, byteLen, initData) }
+}
 @cfg(target_os = "linux")
-func hwFreeBuffer(deviceIndex: uint, handle: uint64) { cudaFreeBuffer(deviceIndex, handle) }
+func hwFreeBuffer(deviceIndex: uint, handle: uint64) { if onHip() { hipFreeBuffer(deviceIndex, handle) } else { cudaFreeBuffer(deviceIndex, handle) } }
 @cfg(target_os = "linux")
-func hwUploadBuffer(deviceIndex: uint, handle: uint64, src: *const uint8, byteLen: uint) -> Result<()> { cudaUploadBuffer(deviceIndex, handle, src, byteLen) }
+func hwUploadBuffer(deviceIndex: uint, handle: uint64, src: *const uint8, byteLen: uint) -> Result<()> {
+    if onHip() { hipUploadBuffer(deviceIndex, handle, src, byteLen) } else { cudaUploadBuffer(deviceIndex, handle, src, byteLen) }
+}
 @cfg(target_os = "linux")
-func hwDownloadBuffer(deviceIndex: uint, handle: uint64, dst: *mut uint8, byteLen: uint) -> Result<()> { cudaDownloadBuffer(deviceIndex, handle, dst, byteLen) }
+func hwDownloadBuffer(deviceIndex: uint, handle: uint64, dst: *mut uint8, byteLen: uint) -> Result<()> {
+    if onHip() { hipDownloadBuffer(deviceIndex, handle, dst, byteLen) } else { cudaDownloadBuffer(deviceIndex, handle, dst, byteLen) }
+}
 @cfg(target_os = "linux")
-func hwCopyBuffer(deviceIndex: uint, dstHandle: uint64, srcHandle: uint64, byteLen: uint) -> Result<()> { cudaCopyBuffer(deviceIndex, dstHandle, srcHandle, byteLen) }
+func hwCopyBuffer(deviceIndex: uint, dstHandle: uint64, srcHandle: uint64, byteLen: uint) -> Result<()> {
+    if onHip() { hipCopyBuffer(deviceIndex, dstHandle, srcHandle, byteLen) } else { cudaCopyBuffer(deviceIndex, dstHandle, srcHandle, byteLen) }
+}
 @cfg(target_os = "linux")
 func hwBufferContents(_deviceIndex: uint, _handle: uint64) -> *mut uint8 { nullMut<uint8>() }
 @cfg(target_os = "linux")
-func hwRecordEvent(queueHandle: uint64) -> Result<uint64> { cudaRecordEvent(queueHandle) }
+func hwRecordEvent(queueHandle: uint64) -> Result<uint64> { if onHip() { hipRecordEvent(queueHandle) } else { cudaRecordEvent(queueHandle) } }
 @cfg(target_os = "linux")
-func hwQueueWaitEvent(queueHandle: uint64, eventHandle: uint64) -> Result<()> { cudaQueueWaitEvent(queueHandle, eventHandle) }
+func hwQueueWaitEvent(queueHandle: uint64, eventHandle: uint64) -> Result<()> {
+    if onHip() { hipQueueWaitEvent(queueHandle, eventHandle) } else { cudaQueueWaitEvent(queueHandle, eventHandle) }
+}
 @cfg(target_os = "linux")
-func hwEventWait(eventHandle: uint64) -> Result<()> { cudaEventWait(eventHandle) }
+func hwEventWait(eventHandle: uint64) -> Result<()> { if onHip() { hipEventWait(eventHandle) } else { cudaEventWait(eventHandle) } }
 @cfg(target_os = "linux")
-func hwEventReady(eventHandle: uint64) -> bool { cudaEventReady(eventHandle) }
+func hwEventReady(eventHandle: uint64) -> bool { if onHip() { hipEventReady(eventHandle) } else { cudaEventReady(eventHandle) } }
 @cfg(target_os = "linux")
-func hwEventElapsedNanos(startHandle: uint64, endHandle: uint64) -> Result<uint64> { cudaEventElapsedNanos(startHandle, endHandle) }
+func hwEventElapsedNanos(startHandle: uint64, endHandle: uint64) -> Result<uint64> {
+    if onHip() { hipEventElapsedNanos(startHandle, endHandle) } else { cudaEventElapsedNanos(startHandle, endHandle) }
+}
 @cfg(target_os = "linux")
-func hwDestroyEvent(eventHandle: uint64) { cudaDestroyEvent(eventHandle) }
+func hwDestroyEvent(eventHandle: uint64) { if onHip() { hipDestroyEvent(eventHandle) } else { cudaDestroyEvent(eventHandle) } }
 
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
 func hwBackendTag() -> uint { BACKEND_UNKNOWN }

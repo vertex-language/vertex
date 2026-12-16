@@ -52,7 +52,7 @@ pub fn build_cpu_module<'tcx>(
     kernels: &[Instance<'tcx>],
     panic_sites: &mut Vec<(String, String)>,
 ) -> (ModuleCodegen<OwnedObsModule>, std::collections::HashMap<String, CpuKernelMeta>) {
-    let items = vsc_monomorphize::collector::collect_device_mono_items_for_backend(tcx, kernels, true);
+    let items = vsc_monomorphize::collector::collect_device_mono_items_for_backend(tcx, kernels, vsc_session::gpu_target::CPU);
     let mut sorted: Vec<(String, MonoItem<'tcx>)> = items
         .into_iter()
         .map(|item| (item.symbol_name(tcx).name.to_string(), item))
@@ -63,6 +63,7 @@ pub fn build_cpu_module<'tcx>(
     let target = obsidian_target_for_spec(&tcx.target_spec);
     let mut cx = CodegenCx::new_for_target(tcx, &name, target);
     cx.cpu_kernel_mode = true;
+    cx.gpu_target = Some(vsc_session::gpu_target::CPU);
     cx.cpu_check = tcx.options.unstable_opts.gpu_check;
     *cx.gpu_panic_sites.borrow_mut() = panic_sites.clone();
 
@@ -195,7 +196,7 @@ fn codegen_cpu_kernel<'tcx>(cx: &CodegenCx<'tcx>, instance: Instance<'tcx>) -> C
     cx.cpu_group_bytes.set(0);
     cx.cpu_barrier_id.set(0);
 
-    let reach = vsc_monomorphize::device_check::gpu_backend_reach(tcx, body, true);
+    let reach = vsc_monomorphize::device_check::gpu_backend_reach(tcx, body, Some(vsc_session::gpu_target::CPU));
     // Find all yield points (`gpu.barrier()` / `subgroup.*`) and their resume blocks
     // among blocks reachable on the CPU fallback backend.
     let mut resume_targets: Vec<usize> = Vec::new();

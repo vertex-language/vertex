@@ -52,6 +52,9 @@ pub struct CodegenCx<'tcx> {
     pub gpu_panic_sites: RefCell<Vec<(String, String)>>,
     /// True while compiling kernels for the host CPU fallback (`crate::cpu_kernel`).
     pub cpu_kernel_mode: bool,
+    /// The target a device module beside a host program is built for, which
+    /// `gpuTargetIn` folds against; `None` elsewhere.
+    pub gpu_target: Option<vsc_session::gpu_target::GpuTarget>,
     /// True when `-Z gpu-check` is active in `cpu_kernel_mode`.
     pub cpu_check: bool,
     /// Running `group var` byte size for the current CPU fallback kernel.
@@ -97,6 +100,7 @@ impl<'tcx> CodegenCx<'tcx> {
             gpu_error_reporting: false,
             gpu_panic_sites: RefCell::new(Vec::new()),
             cpu_kernel_mode: false,
+            gpu_target: None,
             cpu_check: false,
             cpu_group_bytes: Cell::new(0),
             cpu_barrier_id: Cell::new(0),

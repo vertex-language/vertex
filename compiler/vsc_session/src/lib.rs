@@ -1,6 +1,7 @@
 //! Compiler options and the state shared by a compilation (rustc's `rustc_session`).
 
 pub mod config;
+pub mod gpu_target;
 pub mod parse;
 pub mod session;
 #[cfg(test)]

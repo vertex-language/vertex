@@ -51,7 +51,8 @@ kernel func subgroupOps(out: &mut [uint32]) {
 }
 
 // Subgroup-uniform collective inside one subgroup followed by a workgroup barrier.
-@groupSize(64)
+// (128 threads: at least two subgroups, of 32 or of 64.)
+@groupSize(128)
 kernel func mixedSubgroupBarrier(out: &mut [uint32]) {
     group var slot: [uint32; 2]
     let sg = gpu.subgroupId()
@@ -60,7 +61,7 @@ kernel func mixedSubgroupBarrier(out: &mut [uint32]) {
         if subgroup.isFirst() {
             slot[1] = s
         }
-    } else {
+    } else if sg == 0 {
         if subgroup.isFirst() {
             slot[0] = 7
         }
@@ -97,7 +98,7 @@ async func main() -> gpu.Result<()> {
     println("ops={:?}", ops)
 
     var mixed: Vec<uint32> = vec[0; 2]
-    mixedSubgroupBarrier.launchBlocking(gpu.Grid.groups(1, 64), (&mut mixed,))?
+    mixedSubgroupBarrier.launchBlocking(gpu.Grid.groups(1, 128), (&mut mixed,))?
     println("mixed={} nonzero={}", mixed[0], mixed[1] > 0)
 
     // 16 workgroups × 64 threads = 1024 elements.

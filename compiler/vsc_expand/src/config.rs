@@ -11,6 +11,7 @@ use vsc_ast::{AttrArgs, AttrKind, AttrVec, Attribute, Block, NormalAttr, Path, S
 use vsc_errors::ErrorGuaranteed;
 use vsc_session::ParseSess;
 use vsc_session::config::Cfg;
+use vsc_session::gpu_target::{self, GpuTarget};
 use vsc_span::{Ident, Span, Symbol, kw, sym};
 
 /// A parsed configuration predicate.
@@ -125,27 +126,27 @@ fn pred_mentions_gpu(pred: &CfgPred) -> bool {
     }
 }
 
-fn host_gpu_cfgs(cfg: &Cfg) -> (Option<Cfg>, Cfg) {
-    let mut cpu_cfg = cfg.clone();
-    cpu_cfg.insert("gpu", Some("cpu"));
+/// The targets a host build carries kernels for, each with the cfg its
+/// code sees (`gpu_target::host_targets`).
+fn host_gpu_cfgs(cfg: &Cfg) -> Vec<(GpuTarget, Cfg)> {
     let os_sym = Symbol::intern("target_os");
-    let hw_cfg = if cfg.contains(os_sym, Some(Symbol::intern("macos")))
-        || cfg.contains(os_sym, Some(Symbol::intern("ios")))
-    {
-        let mut c = cfg.clone();
-        c.insert("gpu", Some("metal"));
-        c.insert("gpuArch", Some("apple7"));
-        Some(c)
-    } else if cfg.contains(os_sym, Some(Symbol::intern("linux"))) {
-        let mut c = cfg.clone();
-        c.insert("gpu", Some("cuda"));
-        c.insert("gpuArch", Some("sm_75"));
-        Some(c)
-    } else {
-        None
-    };
-    (hw_cfg, cpu_cfg)
+    let os = ["macos", "ios", "linux"].into_iter().find(|os| cfg.contains(os_sym, Some(Symbol::intern(os)))).unwrap_or("");
+    gpu_target::host_targets(os)
+        .iter()
+        .map(|t| {
+            let mut c = cfg.clone();
+            c.insert("gpu", Some(t.gpu));
+            if let Some(arch) = t.arch {
+                c.insert("gpuArch", Some(arch));
+            }
+            (*t, c)
+        })
+        .collect()
 }
+
+/// The marker on a statement kept for some of a host build's targets only:
+/// `__vscGpuCfg_<mask>`, which lowering makes `if gpuTargetIn(mask)`.
+pub const GPU_CFG_MARKER: &str = "__vscGpuCfg_";
 
 fn make_marker_attr(name: &str, span: Span) -> Attribute {
     Attribute {
@@ -170,9 +171,10 @@ impl StripUnconfigured<'_> {
         !self.cfg.contains(Symbol::intern("target_family"), Some(Symbol::intern("gpu")))
     }
 
-    /// Evaluates `@cfg` attributes on a node in a host build for both the host's
-    /// hardware GPU target and the CPU fallback target. Returns `(any_gpu_pred, keep_hw, keep_cpu)`.
-    fn eval_host_gpu_attrs(&self, attrs: &AttrVec) -> (bool, bool, bool) {
+    /// Evaluates `@cfg` attributes on a node in a host build for each target
+    /// the build carries kernels for. Returns `(any_gpu_pred, kept, all)`:
+    /// the bits of the targets it is kept for, and of every target.
+    fn eval_host_gpu_attrs(&self, attrs: &AttrVec) -> (bool, u64, u64) {
         let mut any_gpu = false;
         let mut preds = Vec::new();
         for attr in attrs.iter() {
@@ -187,22 +189,12 @@ impl StripUnconfigured<'_> {
         }
         if !any_gpu {
             let ok = preds.iter().all(|p| p.eval(self.cfg));
-            return (false, ok, ok);
+            return (false, u64::from(ok), 1);
         }
-        let (hw_cfg, cpu_cfg) = host_gpu_cfgs(self.cfg);
-        let mut keep_hw = hw_cfg.is_some();
-        let mut keep_cpu = true;
-        for pred in &preds {
-            if pred_mentions_gpu(pred) {
-                keep_hw &= hw_cfg.as_ref().is_some_and(|c| pred.eval(c));
-                keep_cpu &= pred.eval(&cpu_cfg);
-            } else {
-                let ok = pred.eval(self.cfg);
-                keep_hw &= ok;
-                keep_cpu &= ok;
-            }
-        }
-        (true, keep_hw, keep_cpu)
+        let targets = host_gpu_cfgs(self.cfg);
+        let all = targets.iter().fold(0, |m, (t, _)| m | 1 << t.id);
+        let kept = targets.iter().filter(|(_, c)| preds.iter().all(|p| p.eval(c))).fold(0, |m, (t, _)| m | 1 << t.id);
+        (true, kept, all)
     }
 
     /// Expands `@cfgAttr(pred, a, b)` into `@a @b` where `pred` holds.
@@ -242,9 +234,11 @@ impl MutVisitor for StripUnconfigured<'_> {
     fn keep(&mut self, attrs: &mut AttrVec) -> bool {
         self.expand_cfg_attrs(attrs);
         if self.is_host_build() {
-            let (any_gpu, keep_hw, keep_cpu) = self.eval_host_gpu_attrs(attrs);
+            let (any_gpu, kept, _) = self.eval_host_gpu_attrs(attrs);
             if any_gpu {
-                if !keep_hw && !keep_cpu {
+                // (An item kept for any target is kept: §4.2 of
+                // `proposed_vertex_amd.md`.)
+                if kept == 0 {
                     return false;
                 }
                 attrs.retain(|a| a.name() != Some(sym::cfg));
@@ -274,17 +268,16 @@ impl MutVisitor for StripUnconfigured<'_> {
                     StmtKind::Expr(e) => (true, &mut e.attrs),
                 };
                 self.expand_cfg_attrs(attrs);
-                let (any_gpu, keep_hw, keep_cpu) = self.eval_host_gpu_attrs(attrs);
+                let (any_gpu, kept, all) = self.eval_host_gpu_attrs(attrs);
                 if !any_gpu {
                     return true;
                 }
                 attrs.retain(|a| a.name() != Some(sym::cfg));
-                if !keep_hw && !keep_cpu {
+                if kept == 0 {
                     return false;
                 }
-                if is_expr && keep_hw != keep_cpu {
-                    let marker = if keep_hw { "__vscGpuCfgHw" } else { "__vscGpuCfgCpu" };
-                    attrs.push(make_marker_attr(marker, span));
+                if is_expr && kept != all {
+                    attrs.push(make_marker_attr(&format!("{GPU_CFG_MARKER}{kept}"), span));
                 }
                 true
             });

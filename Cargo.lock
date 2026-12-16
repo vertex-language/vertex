@@ -13,12 +13,13 @@ version = "0.1.2"
 [[package]]
 name = "obsidian"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 dependencies = [
  "obsidian-abi",
  "obsidian-ar",
  "obsidian-codegen-aarch64",
  "obsidian-codegen-air",
+ "obsidian-codegen-amdgpu",
  "obsidian-codegen-m68k",
  "obsidian-codegen-nvptx",
  "obsidian-codegen-systemz",
@@ -26,8 +27,10 @@ dependencies = [
  "obsidian-coff",
  "obsidian-dwarf",
  "obsidian-elf",
+ "obsidian-hsaco",
  "obsidian-ir",
  "obsidian-isa-aarch64",
+ "obsidian-isa-amdgpu",
  "obsidian-isa-m68k",
  "obsidian-isa-systemz",
  "obsidian-isa-x86",
@@ -45,7 +48,7 @@ dependencies = [
 [[package]]
 name = "obsidian-abi"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 dependencies = [
  "obsidian-ir",
  "obsidian-isa-aarch64",
@@ -57,7 +60,7 @@ dependencies = [
 [[package]]
 name = "obsidian-ar"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 dependencies = [
  "obsidian-ir",
  "obsidian-obj",
@@ -66,7 +69,7 @@ dependencies = [
 [[package]]
 name = "obsidian-codegen-aarch64"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 dependencies = [
  "obsidian-abi",
  "obsidian-ir",
@@ -78,7 +81,7 @@ dependencies = [
 [[package]]
 name = "obsidian-codegen-air"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 dependencies = [
  "obsidian-gpu",
  "obsidian-ir",
@@ -87,9 +90,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "obsidian-codegen-amdgpu"
+version = "0.1.0"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
+dependencies = [
+ "obsidian-gpu",
+ "obsidian-hsaco",
+ "obsidian-ir",
+ "obsidian-isa-amdgpu",
+ "obsidian-opt",
+]
+
+[[package]]
 name = "obsidian-codegen-m68k"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 dependencies = [
  "obsidian-abi",
  "obsidian-ir",
@@ -101,7 +116,7 @@ dependencies = [
 [[package]]
 name = "obsidian-codegen-nvptx"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 dependencies = [
  "obsidian-gpu",
  "obsidian-ir",
@@ -110,7 +125,7 @@ dependencies = [
 [[package]]
 name = "obsidian-codegen-systemz"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 dependencies = [
  "obsidian-abi",
  "obsidian-ir",
@@ -122,7 +137,7 @@ dependencies = [
 [[package]]
 name = "obsidian-codegen-x86"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 dependencies = [
  "obsidian-abi",
  "obsidian-ir",
@@ -134,7 +149,7 @@ dependencies = [
 [[package]]
 name = "obsidian-coff"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 dependencies = [
  "obsidian-ir",
  "obsidian-obj",
@@ -143,7 +158,7 @@ dependencies = [
 [[package]]
 name = "obsidian-dwarf"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 dependencies = [
  "obsidian-ir",
  "obsidian-obj",
@@ -152,7 +167,7 @@ dependencies = [
 [[package]]
 name = "obsidian-elf"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 dependencies = [
  "obsidian-ir",
  "obsidian-obj",
@@ -161,7 +176,16 @@ dependencies = [
 [[package]]
 name = "obsidian-gpu"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
+dependencies = [
+ "obsidian-ir",
+ "obsidian-opt",
+]
+
+[[package]]
+name = "obsidian-hsaco"
+version = "0.1.0"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 dependencies = [
  "obsidian-ir",
 ]
@@ -169,32 +193,37 @@ dependencies = [
 [[package]]
 name = "obsidian-ir"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 
 [[package]]
 name = "obsidian-isa-aarch64"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
+
+[[package]]
+name = "obsidian-isa-amdgpu"
+version = "0.1.0"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 
 [[package]]
 name = "obsidian-isa-m68k"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 
 [[package]]
 name = "obsidian-isa-systemz"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 
 [[package]]
 name = "obsidian-isa-x86"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 
 [[package]]
 name = "obsidian-ld"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 dependencies = [
  "obsidian-ar",
  "obsidian-coff",
@@ -209,12 +238,12 @@ dependencies = [
 [[package]]
 name = "obsidian-llvm-bc"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 
 [[package]]
 name = "obsidian-macho"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 dependencies = [
  "obsidian-ir",
  "obsidian-obj",
@@ -223,12 +252,12 @@ dependencies = [
 [[package]]
 name = "obsidian-metallib"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 
 [[package]]
 name = "obsidian-obj"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 dependencies = [
  "obsidian-ir",
 ]
@@ -236,7 +265,7 @@ dependencies = [
 [[package]]
 name = "obsidian-opt"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 dependencies = [
  "obsidian-ir",
 ]
@@ -244,7 +273,7 @@ dependencies = [
 [[package]]
 name = "obsidian-regalloc"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 dependencies = [
  "obsidian-abi",
  "obsidian-ir",
@@ -257,7 +286,7 @@ dependencies = [
 [[package]]
 name = "obsidian-sysroot"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 dependencies = [
  "obsidian-ir",
  "obsidian-macho",
@@ -266,7 +295,7 @@ dependencies = [
 [[package]]
 name = "obsidian-wasm-bin"
 version = "0.1.0"
-source = "git+https://github.com/vertex-language/obsidian#bf635b33ed814bb87155dbd717632d2022c542ec"
+source = "git+https://github.com/vertex-language/obsidian#2eb738b6570ba7d0f2032ec2d91c32acc535f04e"
 dependencies = [
  "obsidian-ir",
  "obsidian-obj",

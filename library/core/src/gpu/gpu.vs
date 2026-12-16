@@ -189,8 +189,10 @@ public func barrier() {
     barrierAll()
 }
 
-/// Compile-time backend selector lowered per codegen target (`false` on
-/// hardware GPU targets like Metal/CUDA, `true` on the CPU fallback).
-@lang("gpuIsCpuBackend")
-@intrinsic("gpu_is_cpu_backend")
-func gpuIsCpuBackend() -> bool { false }
+/// Whether the code is built for one of the targets in `mask`, a bit for
+/// each (`vsc_session::gpu_target`): the test a `@cfg(gpu = …)` statement
+/// becomes in a program built for a CPU, folded when each target's module
+/// is built.
+@lang("gpuTargetIn")
+@intrinsic("gpu_target_in")
+func gpuTargetIn(mask: uint) -> bool { false }

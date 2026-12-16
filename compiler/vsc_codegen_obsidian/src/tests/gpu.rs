@@ -369,7 +369,9 @@ fn half_floats_and_casts_run_on_the_gpu() {
         // 65504 is infinity, which saturates.
         assert_eq!(ints(&out, 4), [-4, 4, min, max, min, 1, -2502, max]);
     }
-    assert!(!air.ir.contains("f64"), "nothing here should use f64 on Metal:\n{}", air.ir);
+    // (As a word: a symbol's hash can hold the letters.)
+    let uses_f64 = air.ir.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|w| w == "f64");
+    assert!(!uses_f64, "nothing here should use f64 on Metal:\n{}", air.ir);
 
     let ptx = build_for_gpu("halfdemo", HALVES, "nvptx64-nvidia-cuda");
     assert!(ptx.asm.contains(".f16"), "float16 should be native in PTX:\n{}", ptx.asm);
@@ -587,7 +589,10 @@ kernel func math(xs: &mut [float32], ds: &mut [float64]) {
 }
 "#;
     let ptx = build_for_gpu("libm", SRC, "nvptx64-nvidia-cuda");
-    assert!(!ptx.asm.contains("call"), "math should be inline in the PTX:\n{}", ptx.asm);
+    // Obsidian's precise math is functions of its own (`__obs_math_*`),
+    // in the PTX: nothing else is called.
+    let other_calls = ptx.asm.lines().filter(|l| l.trim_start().starts_with("call") && !l.contains("__obs_math_")).count();
+    assert_eq!(other_calls, 0, "the math should be in the PTX:\n{}", ptx.asm);
     assert!(!ptx.asm.contains("expf") && !ptx.asm.contains("tanh"), "{}", ptx.asm);
 
     // Apple GPUs have no `float64`.

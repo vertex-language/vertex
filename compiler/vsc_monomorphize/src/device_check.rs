@@ -8,7 +8,12 @@
 //! - Every GPU target: no C (`extern`) functions, no thread-locals.
 //! - Per target, from obsidian's capability table (§6.4): `air64` has no
 //!   recursion, no indirect calls (`func` values, `dyn`), no inline `asm` and
-//!   no `float64`. `nvptx64` has all four.
+//!   no `float64`. `nvptx64` has all four. AMD (`amdgpu-…`) has `float64`
+//!   and none of the other three.
+//!
+//! A kernel that fails for AMD in a program built for a CPU is left out of
+//! the AMD modules, with a warning (`proposed_vertex_amd.md` §4.3):
+//! [`kernel_problems`] returns what would have been errors.
 //!
 //! The heap needs no rule: a GPU target builds against `core` only, so
 //! `Vec`, `Box` and `string` don't resolve in the first place.
@@ -21,12 +26,15 @@ use vsc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
 use vsc_middle::mir::*;
 use vsc_middle::ty::{FloatTy, Instance, InstanceKind, Ty, TyCtxt, TyKind};
 use vsc_mir_dataflow::place_ty;
+use vsc_session::gpu_target::{self, GpuTarget};
 use vsc_span::Span;
 
 /// What a GPU target can do beyond the portable core.
 struct Caps {
     /// For messages: "Metal (air64)".
     name: &'static str,
+    /// The target, for folding `gpuTargetIn`.
+    target: GpuTarget,
     float64: bool,
     recursion: bool,
     indirect_calls: bool,
@@ -37,6 +45,7 @@ fn caps(arch: &str) -> Option<Caps> {
     match arch {
         "air64" => Some(Caps {
             name: "Metal (air64)",
+            target: gpu_target::METAL,
             float64: false,
             recursion: false,
             indirect_calls: false,
@@ -44,12 +53,23 @@ fn caps(arch: &str) -> Option<Caps> {
         }),
         "nvptx64" => Some(Caps {
             name: "NVIDIA (nvptx64)",
+            target: gpu_target::CUDA,
             float64: true,
             recursion: true,
             indirect_calls: true,
             inline_asm: true,
         }),
-        _ => None,
+        _ => {
+            let (target, _) = gpu_target::HIP_FAMILIES.iter().find(|(_, triple)| *triple == arch)?;
+            Some(Caps {
+                name: "AMD (amdgpu)",
+                target: *target,
+                float64: true,
+                recursion: false,
+                indirect_calls: false,
+                inline_asm: false,
+            })
+        }
     }
 }
 
@@ -70,6 +90,8 @@ struct Walk<'tcx> {
     edges: FxHashMap<Instance<'tcx>, Vec<(Instance<'tcx>, Span)>>,
     /// (function, rule) pairs already reported.
     reported: FxHashSet<(Instance<'tcx>, &'static str)>,
+    /// Where problems go instead of errors, for [`kernel_problems`].
+    collected: Option<Vec<String>>,
 }
 
 /// `k`, or `k<float16>` for an instance of a generic kernel.
@@ -92,30 +114,29 @@ pub fn is_host_target(tcx: TyCtxt<'_>) -> bool {
     caps(tcx.target.arch).is_none()
 }
 
-/// Result of folding compile-time `gpuIsCpuBackend()` branches in a MIR body
-/// for a specific backend (`is_cpu = false` on hardware GPUs, `true` on the
-/// CPU fallback).
+/// Result of folding compile-time `gpuTargetIn(mask)` branches in a MIR body
+/// for one target.
 pub struct GpuBackendReach {
     /// Whether each basic block is reachable on this backend.
     pub reachable: Vec<bool>,
     /// For any `SwitchInt` block whose discriminant evaluates to a compile-time
-    /// `gpuIsCpuBackend()` boolean, the single live target basic block.
+    /// `gpuTargetIn` boolean, the single live target basic block.
     pub folded_switch: Vec<Option<BasicBlock>>,
 }
 
-/// Computes which MIR basic blocks of `body` are reachable on a GPU hardware
-/// target (`is_cpu = false`) or the CPU fallback (`is_cpu = true`), folding
-/// `if gpuIsCpuBackend()` / `if !gpuIsCpuBackend()` branches emitted by
-/// `@cfg(gpu = ...)` in single-source builds.
-pub fn gpu_backend_reach<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, is_cpu: bool) -> GpuBackendReach {
+/// Computes which MIR basic blocks of `body` are reachable when it is built
+/// for `target` (`None`: for no one target, as host code is), folding the
+/// `if gpuTargetIn(mask)` branches `@cfg(gpu = ...)` leaves in single-source
+/// builds.
+pub fn gpu_backend_reach<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, target: Option<GpuTarget>) -> GpuBackendReach {
     let n = body.basic_blocks.len();
     let mut reachable = vec![false; n];
     let mut folded_switch = vec![None; n];
     if n == 0 {
         return GpuBackendReach { reachable, folded_switch };
     }
-    let gpu_is_cpu_def = tcx.lang_items().get(vsc_hir::LangItem::GpuIsCpuBackend);
-    // Quick check: if the body never calls `gpuIsCpuBackend`, every block is reachable.
+    let gpu_is_cpu_def = tcx.lang_items().get(vsc_hir::LangItem::GpuTargetIn);
+    // Quick check: if the body never calls `gpuTargetIn`, every block is reachable.
     let uses_flag = gpu_is_cpu_def.is_some_and(|flag_def| {
         body.basic_blocks.iter().any(|bb| {
             if let TerminatorKind::Call { func, .. } = &bb.terminator().kind {
@@ -135,7 +156,7 @@ pub fn gpu_backend_reach<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, is_cpu: boo
     }
 
     let flag_def = gpu_is_cpu_def.unwrap();
-    // Forward dataflow per block for locals holding a known `gpuIsCpuBackend` bool.
+    // Forward dataflow per block for locals holding a known `gpuTargetIn` bool.
     // These temps are SSA-like (written once before the SwitchInt).
     let mut known: Vec<Option<bool>> = vec![None; body.local_decls.len()];
     let mut queue = VecDeque::new();
@@ -163,15 +184,23 @@ pub fn gpu_backend_reach<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, is_cpu: boo
         }
         let term = data.terminator();
         match &term.kind {
-            TerminatorKind::Call { func, destination, target, .. } => {
+            TerminatorKind::Call { func, args, destination, target: next, .. } => {
                 let ty = match func {
                     Operand::Copy(p) | Operand::Move(p) => place_ty(tcx, body, p),
                     Operand::Constant(c) => c.ty,
                 };
                 if matches!(*ty.kind(), TyKind::FnDef(d, _) if d == flag_def) && destination.projection.is_empty() {
-                    known[destination.local.as_usize()] = Some(is_cpu);
+                    // The mask is a literal (`vsc_expand`'s `GPU_CFG_MARKER`).
+                    let mask = match args.first() {
+                        Some(Operand::Constant(c)) => match c.value {
+                            ConstValue::Scalar(m) => Some(m as u64),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    known[destination.local.as_usize()] = mask.map(|m| gpu_target::is_live(m, target));
                 }
-                if let Some(t) = *target {
+                if let Some(t) = *next {
                     let ti = t.as_usize();
                     if !reachable[ti] {
                         reachable[ti] = true;
@@ -268,10 +297,30 @@ pub fn check_kernel_instances<'tcx>(tcx: TyCtxt<'tcx>, arch: &str, kernels: &[In
             parent: FxHashMap::default(),
             edges: FxHashMap::default(),
             reported: FxHashSet::default(),
+            collected: None,
         };
         walk.run();
         crate::uniformity::check_kernel(tcx, kernel);
     }
+}
+
+/// What keeps `kernel` from running on the GPU `arch`, as the messages
+/// [`check_kernel_instances`] would report, without reporting them. (The
+/// uniformity check doesn't depend on the GPU: the first GPU's check does
+/// it.)
+pub fn kernel_problems<'tcx>(tcx: TyCtxt<'tcx>, arch: &str, kernel: Instance<'tcx>) -> Vec<String> {
+    let Some(caps) = caps(arch) else { return Vec::new() };
+    let mut walk = Walk {
+        tcx,
+        caps,
+        kernel,
+        parent: FxHashMap::default(),
+        edges: FxHashMap::default(),
+        reported: FxHashSet::default(),
+        collected: Some(Vec::new()),
+    };
+    walk.run();
+    walk.collected.unwrap_or_default()
 }
 
 impl<'tcx> Walk<'tcx> {
@@ -363,7 +412,7 @@ impl<'tcx> Walk<'tcx> {
             }
         }
 
-        let reach = gpu_backend_reach(tcx, body, false);
+        let reach = gpu_backend_reach(tcx, body, Some(self.caps.target));
         let mut used_locals = vec![false; body.local_decls.len()];
         for i in 0..=body.arg_count {
             if i < used_locals.len() {
@@ -560,6 +609,11 @@ impl<'tcx> Walk<'tcx> {
         } else {
             format!("`{}`, reached from kernel `{kernel}`, {what}", tcx.item_name(inst.def_id()))
         };
+        if let Some(out) = &mut self.collected {
+            let at = tcx.sess.source_map.span_to_location(span);
+            out.push(format!("{at}: {msg}"));
+            return;
+        }
         let mut diag = tcx.dcx().struct_span_err(span, msg);
         if inst != self.kernel {
             diag.note(format!("the path: {}", self.path(inst)));

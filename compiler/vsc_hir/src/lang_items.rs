@@ -178,7 +178,7 @@ lang_items! {
     GpuPlain: "gpuPlain", "trait";
     GpuGroupAlloc: "gpuGroupAlloc", "fn";
     GpuGroupZero: "gpuGroupZero", "fn";
-    GpuIsCpuBackend: "gpuIsCpuBackend", "fn";
+    GpuTargetIn: "gpuTargetIn", "fn";
     GpuMetalMatrix8x8F32: "gpuMetalMatrix8x8F32", "struct";
     GpuMetalMatrix8x8F16: "gpuMetalMatrix8x8F16", "struct";
 }

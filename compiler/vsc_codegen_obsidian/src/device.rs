@@ -5,11 +5,19 @@
 //! lowered a second time, from the kernels, into a module for each GPU the
 //! host can reach, and the result is embedded in the executable as
 //! read-only data, where std's `gpu` runtime finds it
-//! (`gpu_kernel_module_metal`, `gpu_kernel_module_cuda`):
+//! (`gpu_kernel_module_metal`, `gpu_kernel_module_cuda`,
+//! `gpu_kernel_module_hip`):
 //!
 //! - macOS and iOS: a `.metallib`;
 //! - Linux: PTX for `sm_75`, which the NVIDIA driver compiles for the GPU
-//!   it finds (every NVIDIA GPU CUDA 13 supports runs it).
+//!   it finds (every NVIDIA GPU CUDA 13 supports runs it), and a code object
+//!   for each AMD family (`gfx11-generic`, `gfx12-generic`,
+//!   `gfx9-4-generic`), machine code the HIP runtime loads as it is
+//!   (`proposed_vertex_amd.md`).
+//!
+//! A kernel that AMD can't run (recursion, `dyn`, inline assembly, or more
+//! registers than Obsidian can give it yet) is left out of the AMD modules
+//! it can't be in, with a warning, and runs on the CPU on such a GPU.
 //!
 //! The device module uses the host's types and layouts. The GPU targets
 //! share them for everything a kernel may use (scalars, `float16`, SIMD
@@ -25,6 +33,7 @@ use vsc_middle::middle::codegen_fn_attrs::Linkage;
 use vsc_middle::mono::{MonoItem, MonoItemData, Visibility};
 use vsc_middle::ty::TyCtxt;
 use vsc_monomorphize::device_check;
+use vsc_session::gpu_target;
 
 use crate::context::CodegenCx;
 use crate::mono_item::codegen_mono_item;
@@ -36,6 +45,11 @@ pub struct DeviceModules {
     pub metallib: Option<Rc<[u8]>>,
     /// PTX holding every kernel, NUL-terminated, on Linux.
     pub ptx: Option<Rc<[u8]>>,
+    /// The AMD modules, on Linux, in one blob ([`hip_blob`]).
+    pub hip: Option<Rc<[u8]>>,
+    /// For each kernel (by symbol), the AMD families whose module holds it:
+    /// bit `i` for `gpu_target::HIP_FAMILIES[i]`.
+    pub hip_families: Rc<std::collections::HashMap<String, u64>>,
     /// Packed table of `(location, message)` for 1-based GPU panic site IDs.
     pub panics: Rc<[u8]>,
     /// Per-kernel CPU fallback `(frame_size, group_bytes)` keyed by mangled symbol name.
@@ -72,7 +86,7 @@ pub fn build<'tcx>(tcx: TyCtxt<'tcx>, cgus: &[vsc_middle::mono::CodegenUnit<'tcx
             device_check::check_kernel_instances(tcx, "air64", &kernels);
             tcx.dcx().abort_if_errors();
             let target = if os == "ios" { ir::Target::air64_ios(16, 0) } else { ir::Target::air64_macos(14, 0) };
-            let (module, sites) = lower(tcx, &kernels, target);
+            let (module, sites) = lower(tcx, &kernels, target, gpu_target::METAL, false);
             let bytes = obsidian::codegen_air::compile_metallib(&module, &Default::default())
                 .unwrap_or_else(|e| tcx.dcx().fatal(format!("building the kernels for Metal failed: {e}")));
             dump(tcx, &module, "metallib", &bytes);
@@ -83,7 +97,7 @@ pub fn build<'tcx>(tcx: TyCtxt<'tcx>, cgus: &[vsc_middle::mono::CodegenUnit<'tcx
             device_check::check_kernel_instances(tcx, "nvptx64", &kernels);
             tcx.dcx().abort_if_errors();
             let target = ir::parse_nvptx_triple("nvptx64").expect("the default NVPTX target");
-            let (module, sites) = lower(tcx, &kernels, target);
+            let (module, sites) = lower(tcx, &kernels, target, gpu_target::CUDA, false);
             let text = obsidian::codegen_nvptx::compile_ptx(&module, &Default::default())
                 .unwrap_or_else(|e| tcx.dcx().fatal(format!("building the kernels for CUDA (PTX) failed: {e}")));
             dump(tcx, &module, "ptx", text.as_bytes());
@@ -92,6 +106,9 @@ pub fn build<'tcx>(tcx: TyCtxt<'tcx>, cgus: &[vsc_middle::mono::CodegenUnit<'tcx
             bytes.push(0);
             out.ptx = Some(bytes.into());
             panic_sites = sites;
+            let (blob, families) = build_hip(tcx, &kernels);
+            out.hip = Some(blob.into());
+            out.hip_families = Rc::new(families);
         }
         if !kernels.is_empty() {
             if !matches!(os, "macos" | "ios" | "linux") {
@@ -139,13 +156,120 @@ fn kernels<'tcx>(tcx: TyCtxt<'tcx>, cgus: &[vsc_middle::mono::CodegenUnit<'tcx>]
     kernels
 }
 
+/// The AMD modules: for each family, the kernels it can run, compiled, with
+/// the table of their panic sites (each module numbers its own), packed by
+/// [`hip_blob`]; and for each kernel the families that hold it.
+fn build_hip<'tcx>(tcx: TyCtxt<'tcx>, kernels: &[vsc_middle::ty::Instance<'tcx>]) -> (Vec<u8>, std::collections::HashMap<String, u64>) {
+    let name = |k: &vsc_middle::ty::Instance<'tcx>| device_check::instance_name(tcx, *k);
+    let mut families = std::collections::HashMap::new();
+    let mut entries = Vec::new();
+    // What the device check finds is the same for every family: report it once.
+    let mut problems = Vec::new();
+    let mut fine = Vec::new();
+    for &k in kernels {
+        let found = device_check::kernel_problems(tcx, gpu_target::HIP_FAMILIES[0].1, k);
+        if found.is_empty() {
+            fine.push(k);
+        } else {
+            problems.push((k, found));
+        }
+    }
+    // On a GPU without the kernel, a launch runs it on the CPU, as without
+    // a GPU; but not with `Buffer`s, whose memory is the GPU's.
+    let where_ = "on one, it runs on the CPU when launched with host memory, and a launch with `gpu.Buffer`s fails";
+    for (k, found) in &problems {
+        let mut diag = tcx.dcx().struct_warn(format!("kernel `{}` isn't built for AMD GPUs", name(k)));
+        for p in found {
+            diag.note(p.clone());
+        }
+        diag.note(where_);
+        diag.emit();
+    }
+    // Kernels a family's back end refused, for one warning each.
+    let mut refused: Vec<(vsc_middle::ty::Instance<'tcx>, Vec<&str>, String)> = Vec::new();
+    for (i, (target, triple)) in gpu_target::HIP_FAMILIES.iter().enumerate() {
+        let family = target.arch.unwrap_or("");
+        let ir_target = ir::parse_amdgpu_triple(triple).expect("an AMD target Obsidian knows");
+        let compile = |ks: &[vsc_middle::ty::Instance<'tcx>], full_opt: bool| {
+            let (module, sites) = lower(tcx, ks, ir_target.clone(), *target, full_opt);
+            obsidian::codegen_amdgpu::compile(&module, &Default::default()).map(|c| (module, c, sites))
+        };
+        let mut included = fine.clone();
+        // Without `-O`, a kernel can need more registers than the back end
+        // has without spilling: the module is then optimized as with `-O`.
+        let mut full_opt = false;
+        let built = loop {
+            if included.is_empty() {
+                break None;
+            }
+            match compile(&included, full_opt) {
+                Ok(done) => break Some(done),
+                Err(_) if !full_opt => full_opt = true,
+                Err(e) => {
+                    // Find the kernels at fault: each alone.
+                    let bad: Vec<_> = included.iter().copied().filter(|k| compile(&[*k], true).is_err()).collect();
+                    let bad = if bad.is_empty() { included.clone() } else { bad };
+                    for k in &bad {
+                        let why = compile(&[*k], true).err().map_or_else(|| e.to_string(), |e| e.to_string());
+                        match refused.iter_mut().find(|(r, _, w)| r == k && *w == why) {
+                            Some((_, families, _)) => families.push(family),
+                            None => refused.push((*k, vec![family], why)),
+                        }
+                    }
+                    included.retain(|k| !bad.contains(k));
+                }
+            }
+        };
+        let Some((module, code, sites)) = built else { continue };
+        dump(tcx, &module, &format!("{family}.hsaco"), &code.bytes);
+        for k in &included {
+            *families.entry(tcx.symbol_name(*k).name.to_string()).or_insert(0) |= 1 << i;
+        }
+        entries.push((i as u32, code.bytes, encode_panic_table(&sites)));
+    }
+    for (k, fams, why) in refused {
+        tcx.dcx()
+            .struct_warn(format!("kernel `{}` isn't built for AMD {} GPUs", name(&k), fams.join(", ")))
+            .with_note(why)
+            .with_note(where_)
+            .emit();
+    }
+    (hip_blob(&entries), families)
+}
+
+/// The AMD modules as std's `hip.vs` reads them, all integers `u32` little
+/// endian: `"VXH1"`, the count, then for each its family (an index into
+/// `gpu_target::HIP_FAMILIES`), and the offset and size of its code object
+/// and of its panic table; then the bytes.
+fn hip_blob(entries: &[(u32, Vec<u8>, Vec<u8>)]) -> Vec<u8> {
+    let mut head = b"VXH1".to_vec();
+    head.extend((entries.len() as u32).to_le_bytes());
+    let mut at = (8 + 20 * entries.len()) as u32;
+    let mut body = Vec::new();
+    for (family, code, panics) in entries {
+        head.extend(family.to_le_bytes());
+        for part in [code, panics] {
+            head.extend(at.to_le_bytes());
+            head.extend((part.len() as u32).to_le_bytes());
+            at += part.len() as u32;
+            body.extend_from_slice(part);
+        }
+    }
+    head.extend(body);
+    head
+}
+
 /// `-Z dump-device-modules`: `<crate>.<arch>.obs` and `<crate>.<ext>` in
 /// the current folder.
 fn dump(tcx: TyCtxt<'_>, module: &ir::Module, ext: &str, bytes: &[u8]) {
     if !tcx.options.unstable_opts.dump_device_modules {
         return;
     }
-    let stem = format!("{}.{}", tcx.crate_name, module.target.arch.as_str());
+    // (One `.obs` for each AMD family.)
+    let stem = match ext.strip_suffix(".hsaco") {
+        Some(family) => format!("{}.{}-{family}", tcx.crate_name, module.target.arch.as_str()),
+        None => format!("{}.{}", tcx.crate_name, module.target.arch.as_str()),
+    };
     let written = std::fs::write(format!("{stem}.obs"), module.to_string())
         .and_then(|()| std::fs::write(format!("{}.{ext}", tcx.crate_name), bytes));
     if let Err(e) = written {
@@ -154,9 +278,17 @@ fn dump(tcx: TyCtxt<'_>, module: &ir::Module, ext: &str, bytes: &[u8]) {
 }
 
 /// `kernels` and what they reach, lowered into one optimized module for
-/// `target`, together with the table of panic sites recorded in it.
-fn lower<'tcx>(tcx: TyCtxt<'tcx>, kernels: &[vsc_middle::ty::Instance<'tcx>], target: ir::Target) -> (ir::Module, Vec<(String, String)>) {
-    let items = vsc_monomorphize::collector::collect_device_mono_items(tcx, kernels);
+/// `target` (`gpu`, for `gpuTargetIn`), together with the table of panic
+/// sites recorded in it. `full_opt` optimizes it as `-O` would whatever the
+/// build's level.
+fn lower<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    kernels: &[vsc_middle::ty::Instance<'tcx>],
+    target: ir::Target,
+    gpu: gpu_target::GpuTarget,
+    full_opt: bool,
+) -> (ir::Module, Vec<(String, String)>) {
+    let items = vsc_monomorphize::collector::collect_device_mono_items_for_backend(tcx, kernels, gpu);
     let mut sorted: Vec<(String, MonoItem<'tcx>)> =
         items.into_iter().map(|item| (item.symbol_name(tcx).name.to_string(), item)).collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
@@ -164,6 +296,7 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, kernels: &[vsc_middle::ty::Instance<'tcx>], ta
     let name = format!("{}.{}", tcx.crate_name, target.arch.as_str());
     let mut cx = CodegenCx::new_for_target(tcx, &name, target);
     cx.gpu_error_reporting = true;
+    cx.gpu_target = Some(gpu);
     let data = |item: &MonoItem<'tcx>| MonoItemData {
         inlined: false,
         // The kernels are the module's entry points; `declare` exports them.
@@ -185,13 +318,14 @@ fn lower<'tcx>(tcx: TyCtxt<'tcx>, kernels: &[vsc_middle::ty::Instance<'tcx>], ta
     // As for a GPU target: at least the basic passes, so parameter slots
     // become SSA values and pointer address spaces stay clean.
     let level = match tcx.options.cg.opt_level {
-        vsc_session::config::OptLevel::No => obsidian::opt::OptLevel::Basic,
+        vsc_session::config::OptLevel::No if !full_opt => obsidian::opt::OptLevel::Basic,
         _ => obsidian::opt::OptLevel::Default,
     };
     obsidian::opt::optimize_module(&mut module, level);
     // Inline small GPU helpers (e.g. `gpu.index`, `simd` lane indexing, pointer
     // helpers, and `air64` panic-exit paths) into kernels so GPU inner loops
     // keep accumulators in registers without device calls or `.local` spills.
+    // (The AMD back end inlines every call itself.)
     if matches!(target.arch, ir::Arch::Air64 | ir::Arch::NvPtx64) {
         for _ in 0..4 {
             if obsidian::opt::inline::inline_small_functions(&mut module, 256) == 0 {
@@ -311,7 +445,11 @@ impl<'a, 'tcx> crate::builder::Builder<'a, 'tcx> {
     /// - `gpu_kernel_module_metal() -> &[uint8]`: the crate's `.metallib`,
     ///   empty if it has none;
     /// - `gpu_kernel_module_cuda() -> &[uint8]`: its PTX, NUL-terminated,
-    ///   or empty.
+    ///   or empty;
+    /// - `gpu_kernel_module_hip() -> &[uint8]`: its AMD modules
+    ///   ([`hip_blob`]), or empty;
+    /// - `gpu_kernel_hip_families<K>() -> uint`: the AMD families whose
+    ///   module holds `K`, a bit for each.
     pub fn codegen_kernel_info_intrinsic(
         &mut self,
         name: &str,
@@ -328,6 +466,14 @@ impl<'a, 'tcx> crate::builder::Builder<'a, 'tcx> {
             let TyKind::FnDef(def, _) = *k.kind() else { return false };
             let n = cx.const_u64(tcx.codegen_fn_attrs(def).group_size as u64);
             self.store_operand(OperandValue::Immediate(n), dest);
+            return true;
+        }
+        if name == "gpu_kernel_hip_families" {
+            let Some(GenericArg::Type(k)) = fn_args.first() else { return false };
+            let TyKind::FnDef(def, args) = *k.kind() else { return false };
+            let Some(inst) = Instance::try_resolve(tcx, def, args) else { return false };
+            let bits = modules().hip_families.get(tcx.symbol_name(inst).name).copied().unwrap_or(0);
+            self.store_operand(OperandValue::Immediate(cx.const_u64(bits)), dest);
             return true;
         }
         if matches!(name, "gpu_kernel_cpu_entry" | "gpu_kernel_cpu_frame_size" | "gpu_kernel_cpu_group_bytes") {
@@ -350,13 +496,12 @@ impl<'a, 'tcx> crate::builder::Builder<'a, 'tcx> {
             return true;
         }
         let (ptr, len) = match name {
-            "gpu_kernel_module_metal" | "gpu_kernel_module_cuda" | "gpu_kernel_panics" => {
-                let (symbol, bytes) = if name == "gpu_kernel_module_metal" {
-                    ("__vertex_gpu_module_metal", modules().metallib)
-                } else if name == "gpu_kernel_module_cuda" {
-                    ("__vertex_gpu_module_cuda", modules().ptx)
-                } else {
-                    ("__vertex_gpu_panics", Some(modules().panics))
+            "gpu_kernel_module_metal" | "gpu_kernel_module_cuda" | "gpu_kernel_module_hip" | "gpu_kernel_panics" => {
+                let (symbol, bytes) = match name {
+                    "gpu_kernel_module_metal" => ("__vertex_gpu_module_metal", modules().metallib),
+                    "gpu_kernel_module_cuda" => ("__vertex_gpu_module_cuda", modules().ptx),
+                    "gpu_kernel_module_hip" => ("__vertex_gpu_module_hip", modules().hip),
+                    _ => ("__vertex_gpu_panics", Some(modules().panics)),
                 };
                 let bytes = bytes.unwrap_or_else(|| Rc::from(&[][..]));
                 (module_global(cx, symbol, &bytes), bytes.len() as u64)

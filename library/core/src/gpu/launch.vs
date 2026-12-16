@@ -463,6 +463,8 @@ public trait Kernel {
             groupSize: kernelGroupSize<Self>(),
             metal: metalModule(),
             cuda: cudaModule(),
+            hip: hipModule(),
+            hipFamilies: kernelHipFamilies<Self>(),
             panics: kernelPanics(),
             cpuEntry: kernelCpuEntry<Self>(),
             cpuFrameSize: kernelCpuFrameSize<Self>(),
@@ -524,6 +526,13 @@ public struct KernelInfo {
     /// The program's PTX, NUL-terminated, holding every kernel; empty if
     /// none.
     public cuda: &static [uint8]
+    /// The program's AMD code objects, one for each family, with their
+    /// panic tables, in one blob (std's `hip.vs` reads it); empty if none.
+    public hip: &static [uint8]
+    /// The AMD families whose code object holds this kernel, a bit for
+    /// each (bit 0: RDNA3, `gfx11`; 1: RDNA4, `gfx12`; 2: CDNA3, `gfx9-4`).
+    /// On another, the kernel runs on the CPU.
+    public hipFamilies: uint
     /// Packed table of `(location, message)` for 1-based GPU panic site IDs.
     public panics: &static [uint8]
     /// Host CPU fallback entry point (`unsafe extern "C" func(*mut uint8, *const *const uint8, int32) -> int32`).
@@ -553,6 +562,12 @@ func metalModule() -> &static [uint8] { &NO_MODULE }
 
 @intrinsic("gpu_kernel_module_cuda")
 func cudaModule() -> &static [uint8] { &NO_MODULE }
+
+@intrinsic("gpu_kernel_module_hip")
+func hipModule() -> &static [uint8] { &NO_MODULE }
+
+@intrinsic("gpu_kernel_hip_families")
+func kernelHipFamilies<K>() -> uint { 0 }
 
 @intrinsic("gpu_kernel_panics")
 func kernelPanics() -> &static [uint8] { &NO_MODULE }

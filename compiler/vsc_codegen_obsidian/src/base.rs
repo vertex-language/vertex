@@ -118,7 +118,7 @@ pub fn codegen_fn<'tcx>(
     }
 
     let gpu_reach = if cx.target.arch.is_gpu() || cx.cpu_kernel_mode {
-        Some(vsc_monomorphize::device_check::gpu_backend_reach(cx.tcx, body, cx.cpu_kernel_mode))
+        Some(vsc_monomorphize::device_check::gpu_backend_reach(cx.tcx, body, cx.gpu_target))
     } else {
         None
     };

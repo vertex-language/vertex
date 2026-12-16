@@ -519,7 +519,7 @@ fn eval_intrinsic_uniformity(
         | "gpu_grid_size_z"
         | "gpu_subgroup_size"
         | "gpu_subgroups"
-        | "gpu_is_cpu_backend" => (Uniformity::GroupUniform, Uniformity::GroupUniform, no_writes),
+        | "gpu_target_in" => (Uniformity::GroupUniform, Uniformity::GroupUniform, no_writes),
 
         // `group var` allocation: same pointer for the group, shared group memory behind it.
         "gpu_group_alloc" => (Uniformity::GroupUniform, Uniformity::NonUniform, no_writes),

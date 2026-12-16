@@ -20,28 +20,13 @@ impl LoweringContext<'_> {
                 ast::StmtKind::Let(l) => hir::StmtKind::Let(Box::new(self.lower_local(l))),
                 ast::StmtKind::Item(item) => hir::StmtKind::Item(self.lower_item(item)),
                 ast::StmtKind::Expr(e) => {
-                    let gpu_cfg_mode = e.attrs.iter().find_map(|a| {
-                        let n = a.name()?;
-                        if n.as_str() == "__vscGpuCfgHw" {
-                            Some(false)
-                        } else if n.as_str() == "__vscGpuCfgCpu" {
-                            Some(true)
-                        } else {
-                            None
-                        }
-                    });
+                    // `@cfg(gpu = …)` kept for some targets only
+                    // (`vsc_expand::config::GPU_CFG_MARKER`): `if gpuTargetIn(mask) { … }`.
+                    let gpu_cfg_mask = e.attrs.iter().find_map(|a| a.name()?.as_str().strip_prefix("__vscGpuCfg_")?.parse::<usize>().ok());
                     let mut lowered = self.lower_expr(e);
-                    if let Some(wants_cpu) = gpu_cfg_mode {
-                        let call = self.expr_call_lang_item_fn(s.span, LangItem::GpuIsCpuBackend, Vec::new());
-                        let cond = if wants_cpu {
-                            call
-                        } else {
-                            hir::Expr {
-                                hir_id: self.next_id(),
-                                kind: hir::ExprKind::Unary(hir::UnOp::Not, Box::new(call)),
-                                span: s.span,
-                            }
-                        };
+                    if let Some(mask) = gpu_cfg_mask {
+                        let mask = self.expr_uint(s.span, mask);
+                        let cond = self.expr_call_lang_item_fn(s.span, LangItem::GpuTargetIn, vec![mask]);
                         let then_block = hir::Block {
                             hir_id: self.next_id(),
                             stmts: vec![hir::Stmt {

@@ -594,6 +594,8 @@ func cudaSubmit(kernel: &KernelInfo, queueHandle: uint64, grid: &Grid, args: *co
                         groupSize: kernel.groupSize,
                         metal: kernel.metal,
                         cuda: kernel.cuda,
+                        hip: kernel.hip,
+                        hipFamilies: kernel.hipFamilies,
                         panics: kernel.panics,
                         cpuEntry: kernel.cpuEntry,
                         cpuFrameSize: kernel.cpuFrameSize,

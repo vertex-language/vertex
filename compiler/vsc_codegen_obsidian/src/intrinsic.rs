@@ -79,6 +79,8 @@ fn codegen_named_intrinsic<'a, 'tcx>(
         | "gpu_kernel_group_size"
         | "gpu_kernel_module_metal"
         | "gpu_kernel_module_cuda"
+        | "gpu_kernel_module_hip"
+        | "gpu_kernel_hip_families"
         | "gpu_kernel_panics"
         | "gpu_kernel_cpu_entry"
         | "gpu_kernel_cpu_frame_size"
@@ -173,8 +175,13 @@ fn codegen_named_intrinsic<'a, 'tcx>(
             bx.store_operand(OperandValue::Immediate(casted), dest);
             true
         }
-        "gpu_is_cpu_backend" => {
-            let val = bx.cx.const_bool(bx.cx.cpu_kernel_mode);
+        "gpu_target_in" => {
+            // The mask is a literal (`vsc_expand`'s `GPU_CFG_MARKER`).
+            let mask = match args.first().map(|a| a.val) {
+                Some(OperandValue::Immediate(crate::value::ObsVal::Scalar(crate::value::ObsScalar::ConstBits(_, m)))) => m,
+                _ => u64::MAX,
+            };
+            let val = bx.cx.const_bool(vsc_session::gpu_target::is_live(mask, bx.cx.gpu_target));
             bx.store_operand(OperandValue::Immediate(val), dest);
             true
         }

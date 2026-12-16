@@ -2,7 +2,7 @@
 // single-source GEMM with backend-specific tensor/matrix-unit paths
 // (`gpu/cuda` Tensor Core `mma.sync` + `ldmatrix`, `gpu/metal`
 // `simdgroup_matrix_8x8`) beside a portable tiled GEMM (`group var` +
-// `gpu.barrier()`), verified against each other on Metal, CUDA, and CPU.
+// `gpu.barrier()`), verified against each other on Metal, CUDA, AMD and CPU.
 
 package main
 
@@ -14,7 +14,7 @@ import cuda from "gpu/cuda"
 import metal from "gpu/metal"
 
 // Portable tiled GEMM (`16×16` block tile, `group var` + `gpu.barrier()`).
-// Runs unchanged on CUDA, Metal, and the CPU fallback.
+// Runs unchanged on CUDA, Metal, AMD, and the CPU fallback.
 @groupSize(256)
 kernel func gemmPortable(a: &[float16], b: &[float16], c: &mut [float32], m: uint, n: uint, k: uint) {
     group var sA: [float16; 256]
@@ -51,7 +51,8 @@ kernel func gemmPortable(a: &[float16], b: &[float16], c: &mut [float32], m: uin
 // Hardware-accelerated `64×64` tiled GEMM (`@groupSize(256)` = 8 subgroups of 32):
 // - CUDA (`sm_75`+): `gpu/cuda` `ldmatrix` + `mmaM16n8k8F32F16` Tensor Cores.
 // - Metal (Apple silicon): `gpu/metal` `simdgroup_matrix_8x8` (`f16 × f16 -> f32`).
-// - CPU fallback: `4×4`-per-thread tiled accumulation in the same workgroup layout.
+// - AMD and the CPU fallback: `4×4`-per-thread tiled accumulation in the same
+//   workgroup layout (it doesn't depend on the subgroup size: AMD's are 32 or 64).
 // Requires `m`, `n` multiples of 64 and `k` a multiple of 32.
 @groupSize(256)
 kernel func gemmFast(a: &[float16], b: &[float16], c: &mut [float32], m: uint, n: uint, k: uint) {
@@ -202,7 +203,7 @@ kernel func gemmFast(a: &[float16], b: &[float16], c: &mut [float32], m: uint, n
         }
     }
 
-    @cfg(gpu = "cpu")
+    @cfg(any(gpu = "cpu", gpu = "hip"))
     {
         let tr = (lid / 16) * 4
         let tc = (lid % 16) * 4
@@ -258,6 +259,8 @@ kernel func whichBackend(out: &mut [uint32]) {
         { tag = 2 }
         @cfg(gpu = "cpu")
         { tag = 3 }
+        @cfg(gpu = "hip")
+        { tag = 4 }
         out[0] = tag
     }
 }
@@ -270,6 +273,7 @@ func main() -> gpu.Result<()> {
         gpu.Backend.Cuda => 1
         gpu.Backend.Metal => 2
         gpu.Backend.Cpu => 3
+        gpu.Backend.Hip => 4
         _ => 0
     }
     assertEq(tag[0], expectedTag)

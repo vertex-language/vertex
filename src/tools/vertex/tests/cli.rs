@@ -625,20 +625,21 @@ fn std_programs_on_windows() {
 }
 
 /// The `tests/gpu` programs print what they should on this machine's GPU:
-/// Metal on macOS, an NVIDIA GPU through the CUDA driver on Linux, or the
-/// CPU fallback automatically when no hardware GPU is present. When
-/// `VERTEX_REQUIRE_GPU` is set (as on the T4 box), forces the hardware
-/// backend so a missing driver fails rather than silently falling back.
+/// Metal on macOS, an NVIDIA GPU through the CUDA driver or an AMD GPU
+/// through HIP on Linux, or the CPU fallback automatically when no hardware
+/// GPU is present. When `VERTEX_REQUIRE_GPU` is set (as on the T4 box),
+/// forces the hardware backend so a missing driver fails rather than
+/// silently falling back: `VERTEX_REQUIRE_GPU=hip` for an AMD GPU.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn gpu_programs() {
     let root = temp_dir("gpu_programs");
-    let required = std::env::var_os("VERTEX_REQUIRE_GPU").is_some();
-    let envs: Vec<(&str, &str)> = if required {
-        let hw = if cfg!(target_os = "macos") { "metal" } else { "cuda" };
-        vec![("VERTEX_GPU", hw)]
-    } else {
-        vec![]
+    let required = std::env::var("VERTEX_REQUIRE_GPU").ok();
+    let envs: Vec<(&str, &str)> = match required.as_deref() {
+        None => vec![],
+        Some(_) if cfg!(target_os = "macos") => vec![("VERTEX_GPU", "metal")],
+        Some("hip") => vec![("VERTEX_GPU", "hip")],
+        Some(_) => vec![("VERTEX_GPU", "cuda")],
     };
     let failures = program_failures_with_env(&root, &["gpu"], &[], &envs);
     assert!(failures.is_empty(), "{}", failures.join("\n"));

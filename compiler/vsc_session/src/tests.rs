@@ -35,3 +35,22 @@ fn session_builds_output_filenames() {
         OutFileName::Real("target/out/hello".into())
     );
 }
+
+#[test]
+fn gpu_target_masks() {
+    use crate::gpu_target::{self, CPU, CUDA, HIP_GFX9_4, HIP_GFX11, METAL};
+    let linux = gpu_target::host_targets("linux");
+    assert_eq!(gpu_target::mask_of(linux), 0b111101);
+    assert_eq!(gpu_target::mask_of(gpu_target::host_targets("macos")), 0b11);
+    // `@cfg(gpu = "hip")`: the three AMD families.
+    let hip = gpu_target::mask_of(&linux.iter().copied().filter(|t| t.gpu == "hip").collect::<Vec<_>>());
+    assert!(gpu_target::is_live(hip, Some(HIP_GFX11)) && gpu_target::is_live(hip, Some(HIP_GFX9_4)));
+    assert!(!gpu_target::is_live(hip, Some(CUDA)) && !gpu_target::is_live(hip, Some(CPU)));
+    // Host code takes the GPU's side: any target but the CPU fallback.
+    assert!(gpu_target::is_live(hip, None));
+    assert!(!gpu_target::is_live(1 << CPU.id, None));
+    assert!(gpu_target::is_live(1 << METAL.id, None));
+    // The AMD blob's family numbers are the order of `HIP_FAMILIES`.
+    let arches: Vec<_> = gpu_target::HIP_FAMILIES.iter().map(|(t, _)| t.arch.unwrap()).collect();
+    assert_eq!(arches, ["gfx11", "gfx12", "gfx9-4"]);
+}

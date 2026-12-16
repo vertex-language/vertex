@@ -513,6 +513,8 @@ func metalSubmit(kernel: &KernelInfo, queueHandle: uint64, grid: &Grid, args: *c
                         groupSize: kernel.groupSize,
                         metal: kernel.metal,
                         cuda: kernel.cuda,
+                        hip: kernel.hip,
+                        hipFamilies: kernel.hipFamilies,
                         panics: kernel.panics,
                         cpuEntry: kernel.cpuEntry,
                         cpuFrameSize: kernel.cpuFrameSize,
