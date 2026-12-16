@@ -2279,13 +2279,20 @@ func main() -> gpu.Result<()> {
   - Linux: an NVIDIA GPU, through the driver's `libcuda.so.1`. The kernels
     are built as PTX for `sm_75`, which the driver compiles for whatever GPU
     it finds (Turing and newer), so no CUDA toolkit is needed.
+  - Linux: an AMD GPU, through ROCm's HIP runtime (`libamdhip64.so`). The
+    kernels are built as machine code for three families, each a generic
+    code object: RDNA3 (Radeon RX 7000, `gfx11`), RDNA4 (RX 9000, `gfx12`)
+    and CDNA3 (Instinct MI300 and MI325X, `gfx9-4`). No ROCm compiler is
+    needed, only the runtime. A kernel that can't be built for one family
+    gets a warning and runs on the CPU fallback there.
   - Anywhere, or when no hardware GPU is present: the built-in CPU fallback
     (`gpu.Backend.Cpu`). Kernels are also compiled for the host CPU beside
     the program and run workgroups in parallel on a thread pool, splitting
     kernels at `gpu.barrier()` and `gpu/subgroup` operations into
     cooperative work-item loops with 32-lane subgroups.
-  - `VERTEX_GPU=cpu|metal|cuda` forces a backend (when unset, the runtime
-    picks the hardware GPU if present and falls back to CPU automatically).
+  - `VERTEX_GPU=cpu|metal|cuda|hip` forces a backend (when unset, the
+    runtime picks the hardware GPU if present and falls back to CPU
+    automatically; on Linux it tries NVIDIA first, then AMD).
     `gpu.devices()` includes the CPU fallback device so host code can target
     it explicitly with `kernel.on(&cpuDevice)`.
 - Checking kernels on CPU: `vertex run --gpu-check`, `vertex test --gpu-check`,
@@ -2348,8 +2355,9 @@ Notes:
   and a `&mut [float32x4]` is a buffer of 16-byte vectors.
 - Everything a kernel calls is checked for its GPU before code is made, and
   an error names the path from the kernel. Metal has no `float64`,
-  recursion, `dyn` methods, `func` values or inline `asm`; no GPU can call C
-  functions or use thread-locals.
+  recursion, `dyn` methods, `func` values or inline `asm`; AMD has
+  `float64` but none of the others; no GPU can call C functions or use
+  thread-locals.
 
   ```
   error: `half`, reached from kernel `k`, uses `float64`, which Metal (air64) doesn't have
@@ -2375,7 +2383,7 @@ Notes:
   check, integer division by zero, overflow, `Option.unwrap()` on `None`,
   or `assert(...)` inside a kernel ends only that thread, claims a
   per-launch error record with an atomic exchange, and returns
-  `Err(gpu.Error.Panic { ... })` on Metal, CUDA, and the CPU fallback without
+  `Err(gpu.Error.Panic { ... })` on Metal, CUDA, HIP and the CPU fallback without
   poisoning the GPU for later launches.
 - Every host binary also compiles its kernels for the CPU fallback
   (`VERTEX_GPU=cpu`, or automatically when no hardware GPU is available).
