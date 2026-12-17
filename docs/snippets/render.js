@@ -66,8 +66,11 @@ async function grammar() {
       createOnigString: (s) => new oniguruma.OnigString(s),
     }),
     loadGrammar: async (scope) => {
-      if (scope !== 'source.vtx') return null;
-      const p = path.join(VSCODE_VERTEX, 'syntaxes', 'vertex.tmLanguage.json');
+      const file = scope === 'source.vtx' ? 'vertex.tmLanguage.json'
+        : scope === 'source.vsmod' ? 'vsmod.tmLanguage.json'
+        : null;
+      if (!file) return null;
+      const p = path.join(VSCODE_VERTEX, 'syntaxes', file);
       return vsctm.parseRawGrammar(fs.readFileSync(p, 'utf8'), p);
     },
   });
@@ -75,7 +78,11 @@ async function grammar() {
     name: 'Light+',
     settings: [{ settings: { foreground: '#000000', background: '#FFFFFF' } }, ...loadTheme('light_plus.json')],
   });
-  return { g: await registry.loadGrammar('source.vtx'), colors: registry.getColorMap() };
+  return {
+    vtx: await registry.loadGrammar('source.vtx'),
+    vsmod: await registry.loadGrammar('source.vsmod'),
+    colors: registry.getColorMap(),
+  };
 }
 
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -87,7 +94,7 @@ function plain(text) {
     part === '' ? '' : `<span style="color:${i % 2 ? VARIABLE : '#000000'}">${esc(part)}</span>`).join('');
 }
 
-function highlight({ g, colors }, text) {
+function highlight(g, colors, text) {
   let rule = vsctm.INITIAL;
   return text.split('\n').map((line) => {
     const r = g.tokenizeLine2(line, rule);
@@ -134,15 +141,18 @@ pre {
   fs.mkdirSync(out, { recursive: true });
   const hl = await grammar();
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'snippets-'));
-  const files = fs.readdirSync(HERE).filter((f) => f.endsWith('.vs')).sort()
-    .filter((f) => names.length === 0 || names.includes(path.basename(f, '.vs')));
+  const files = fs.readdirSync(HERE).filter((f) => f.endsWith('.vs') || f.endsWith('.vsmod')).sort()
+    .filter((f) => names.length === 0 || names.includes(f.replace(/\.(vs|vsmod)$/, '')));
   for (const f of files) {
+    const ext = path.extname(f);
+    const stem = path.basename(f, ext);
+    const g = ext === '.vsmod' ? hl.vsmod : hl.vtx;
     const text = fs.readFileSync(path.join(HERE, f), 'utf8').replace(/\n+$/, '');
     const lines = text.split('\n').length;
     const height = lines * LINE + 2 * (PAD_Y + BORDER);
     const html = path.join(tmp, f + '.html');
-    fs.writeFileSync(html, page(highlight(hl, text)));
-    const png = path.join(out, path.basename(f, '.vs') + '.png');
+    fs.writeFileSync(html, page(highlight(g, hl.colors, text)));
+    const png = path.join(out, stem + '.png');
     execFileSync(CHROME, [
       '--headless', '--disable-gpu', '--hide-scrollbars', '--force-device-scale-factor=2',
       '--default-background-color=00000000', `--window-size=${WIDTH},${height}`,

@@ -1,0 +1,16 @@
+name = "app"
+version = "0.1.0"
+vertex = "0.2"
+
+deps {
+    http = "*"
+    json = "*"
+    serial { features { "derive" } }
+    "@acme/log" { git = "https://github.com/acme/log" }
+}
+
+target {
+    macos {
+        deps { darwin = "*" }
+    }
+}

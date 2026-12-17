@@ -1,39 +1,53 @@
 #!/bin/sh
-# Builds and runs every README snippet with this checkout's `vertex`, so the
-# pictures only ever show code that compiles. Run it before render.js:
+# Builds and runs every README snippet with `vertex`, so the pictures only
+# ever show code that compiles. Run it before render.js:
 #
 #   docs/snippets/check.sh
 #
-# `http.vs` and `crypto.vs` add the official packages from git, as a user's
-# `vertex add` would. Set HTTP or CRYPTO to a checkout to use it instead
-# (`HTTP=../http docs/snippets/check.sh`). The server in `http.vs` is built,
-# not run.
+# Official-package snippets use sibling checkouts when present (../http,
+# ../crypto, ../tensor, ../json, ../serial, ../regex, ../window) or fetch
+# from GitHub otherwise. Server/GUI snippets (`http`, `window`) are built,
+# not executed.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-vertex=${VERTEX:-$root/target/debug/vertex}
+vertex=${VERTEX:-$(command -v vertex || printf '%s/target/debug/vertex' "$root")}
+parent=$(cd "$root/.." && pwd)
 
-# source_of CHECKOUT URL: `path CHECKOUT` when it's set, else `git URL`.
-source_of() {
-    if [ -n "$1" ]; then
-        printf 'path %s' "$(cd "$1" && pwd)"
+dep_entry() {
+    name=$1
+    extra=${2:-}
+    local_dir="$parent/$name"
+    if [ -d "$local_dir" ] && [ -f "$local_dir/vs.mod" ]; then
+        if [ -n "$extra" ]; then
+            printf '    %s { path = "%s"\n        %s\n    }\n' "$name" "$local_dir" "$extra"
+        else
+            printf '    %s { path = "%s" }\n' "$name" "$local_dir"
+        fi
     else
-        printf 'git %s' "$2"
+        if [ -n "$extra" ]; then
+            printf '    %s { %s }\n' "$name" "$extra"
+        else
+            printf '    %s = "*"\n' "$name"
+        fi
     fi
 }
-http=$(source_of "${HTTP:-}" https://github.com/vertex-language/http)
-crypto=$(source_of "${CRYPTO:-}" https://github.com/vertex-language/crypto)
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# module NAME [DEPENDENCY SOURCE]: a module folder with a vs.mod, SOURCE
-# being `git URL` or `path DIR`.
 module() {
-    mkdir -p "$work/$1"
-    printf 'module %s\nversion 0.1.0\n' "$1" > "$work/$1/vs.mod"
-    if [ $# -eq 3 ]; then
-        printf '\nrequire %s %s\n' "$2" "$3" >> "$work/$1/vs.mod"
+    name=$1
+    shift
+    mkdir -p "$work/$name"
+    printf 'name = "%s"\nversion = "0.1.0"\nvertex = "0.2"\n' "$name" > "$work/$name/vs.mod"
+    if [ $# -gt 0 ]; then
+        printf '\ndeps {\n' >> "$work/$name/vs.mod"
+        for line in "$@"; do
+            printf '%s\n' "$line" >> "$work/$name/vs.mod"
+        done
+        printf '}\n' >> "$work/$name/vs.mod"
     fi
 }
 
@@ -42,7 +56,7 @@ step() { printf '%-18s' "$1"; }
 for f in "$here"/*.vs; do
     name=$(basename "$f" .vs)
     case $name in
-        package-*|tests|http|crypto) continue ;;
+        package-*|tests|http|crypto|tensor|json|regex|window) continue ;;
     esac
     step "$name"
     mkdir -p "$work/run/$name"
@@ -66,13 +80,40 @@ cp "$here/tests.vs" "$work/math/math.vs"
 echo ok
 
 step crypto
-module cryptodemo crypto "$crypto"
+module cryptodemo "$(dep_entry crypto)"
 cp "$here/crypto.vs" "$work/cryptodemo/main.vs"
 (cd "$work/cryptodemo" && "$vertex" run > out.txt) || { echo FAILED; exit 1; }
 echo ok
 
 step http
-module hellohttp http "$http"
+module hellohttp "$(dep_entry http)"
 cp "$here/http.vs" "$work/hellohttp/main.vs"
 (cd "$work/hellohttp" && "$vertex" build > out.txt) || { echo FAILED; exit 1; }
+echo ok
+
+step tensor
+module tensordemo "$(dep_entry tensor)"
+cp "$here/tensor.vs" "$work/tensordemo/main.vs"
+(cd "$work/tensordemo" && "$vertex" run > out.txt) || { echo FAILED; exit 1; }
+echo ok
+
+step json
+module jsondemo "$(dep_entry serial 'features { "derive" }')" "$(dep_entry json)"
+if [ -d "$parent/serial" ] && [ -f "$parent/serial/vs.mod" ]; then
+    printf '\npatch {\n    serial { path = "%s" }\n}\n' "$parent/serial" >> "$work/jsondemo/vs.mod"
+fi
+cp "$here/json.vs" "$work/jsondemo/main.vs"
+(cd "$work/jsondemo" && "$vertex" run > out.txt) || { echo FAILED; exit 1; }
+echo ok
+
+step regex
+module regexdemo "$(dep_entry regex)"
+cp "$here/regex.vs" "$work/regexdemo/main.vs"
+(cd "$work/regexdemo" && "$vertex" run > out.txt) || { echo FAILED; exit 1; }
+echo ok
+
+step window
+module windowdemo "$(dep_entry window)"
+cp "$here/window.vs" "$work/windowdemo/main.vs"
+(cd "$work/windowdemo" && "$vertex" build > out.txt) || { echo FAILED; exit 1; }
 echo ok
