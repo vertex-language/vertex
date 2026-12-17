@@ -447,11 +447,17 @@ func isCpuHandle(handle: uint64) -> bool {
     (handle & CPU_TAG) != 0
 }
 
+static CPU_DEFAULT_QUEUE: OnceLock<bool> = OnceLock.new()
+
+/// Whether the default queue runs on the CPU. Asked on every launch, so it is
+/// worked out once: describing the device takes several driver calls.
 func useCpuForDefaultQueue() -> bool {
-    match envSelectedBackend() {
-        Some(b) => b == BACKEND_CPU
-        None => hwDefaultDevice().isErr()
-    }
+    *CPU_DEFAULT_QUEUE.getOrInit(func() -> bool {
+        match envSelectedBackend() {
+            Some(b) => b == BACKEND_CPU
+            None => hwDefaultDevice().isErr()
+        }
+    })
 }
 
 func useCpuForQueue(queue: uint64) -> bool {

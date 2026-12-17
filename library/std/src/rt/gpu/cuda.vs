@@ -131,6 +131,8 @@ struct CudaPools {
     errFree: Vec<uint>
     stageFree: Vec<uint>
     eventFree: Vec<Handle>
+    /// Buffers freed while a graph was being captured: freed with the graph.
+    captureFrees: Vec<uint64>
 }
 
 unsafe implement Send for CudaPools {}
@@ -158,6 +160,28 @@ unsafe implement Send for CudaWaitFns {}
 unsafe implement Sync for CudaWaitFns {}
 
 static CUDA_WAIT: OnceLock<CudaWaitFns> = OnceLock.new()
+
+/// The thread capturing a graph, or 0. Written under `cudaState`'s lock.
+static var CAPTURE_TID: uint64 = 0
+
+/// The context this thread last made current, so `makeCurrent` can skip
+/// `cuCtxSetCurrent`: it costs microseconds on WSL2, and every launch, poll
+/// and finish needs the context.
+@threadLocal
+static var CUDA_CURRENT: uint64 = 0
+
+func makeCurrent(set: CuCtxSetCurrent, ctx: Handle) -> c_int {
+    unsafe {
+        if CUDA_CURRENT == ctx as uint64 {
+            return SUCCESS
+        }
+        let code = set(ctx)
+        if code == SUCCESS {
+            CUDA_CURRENT = ctx as uint64
+        }
+        code
+    }
+}
 
 struct Cuda {
     deviceCount: c_int
@@ -202,14 +226,15 @@ struct Cuda {
     defaultStream: Handle
     captureStream: Handle
     bounceHost: *mut uint8
-    module: Handle
-    moduleFrom: *const uint8
+    /// Every loaded module, by the address of its PTX: a program's kernels
+    /// may come in more than one, and loading one JIT-compiles it.
+    modules: Vec<(*const uint8, Handle)>
     stopped: bool
     capturing: bool
     captureTid: uint64
     captureErrDev: DevPtr
     captureKeepBufs: Vec<uint64>
-    functions: Vec<(&static string, Handle, uint)>
+    functions: Vec<(*const uint8, &static string, Handle, uint)>
 }
 
 unsafe implement Send for Cuda {}
@@ -360,6 +385,7 @@ implement Cuda {
                         errFree: errFree,
                         stageFree: stageFree,
                         eventFree: Vec.withCapacity(128),
+                        captureFrees: Vec.new(),
                     }),
                 }
             })
@@ -411,8 +437,7 @@ implement Cuda {
                 captureTid: 0,
                 captureErrDev: 0,
                 captureKeepBufs: Vec.new(),
-                module: nullMut<c_void>(),
-                moduleFrom: nullMut<uint8>() as *const uint8,
+                modules: Vec.new(),
                 functions: Vec.new(),
             })
         }
@@ -455,29 +480,32 @@ implement Cuda {
 
     unsafe func module(&mut self, ptx: &[uint8]) -> Result<Handle> {
         unsafe {
-            if self.module != nullMut<c_void>() && self.moduleFrom == ptx.asPtr() {
-                return Ok(self.module)
+            for (from, m) in self.modules.iter() {
+                if *from == ptx.asPtr() {
+                    return Ok(*m)
+                }
             }
             if ptx.isEmpty() {
                 return Err(Error.Unsupported("the program has no kernels built for CUDA"))
             }
             var m: Handle = nullMut<c_void>()
             check((self.moduleLoadData)(&mut m, ptx.asPtr() as *const c_void), "loading the kernels (cuModuleLoadData)")?
-            if self.module != nullMut<c_void>() {
-                let _ = (self.moduleUnload)(self.module)
-            }
-            self.module = m
-            self.moduleFrom = ptx.asPtr()
-            self.functions.clear()
+            self.modules.push((ptx.asPtr(), m))
             Ok(m)
         }
     }
 
     unsafe func function(&mut self, kernel: &KernelInfo) -> Result<(Handle, uint)> {
         unsafe {
+            let from = kernel.cuda.asPtr()
+            for (src, name, f, most) in self.functions.iter() {
+                if *src == from && (*name).asPtr() == kernel.name.asPtr() {
+                    return Ok((*f, *most))
+                }
+            }
             let m = self.module(kernel.cuda)?
-            for (name, f, most) in self.functions.iter() {
-                if *name == kernel.name {
+            for (src, name, f, most) in self.functions.iter() {
+                if *src == from && *name == kernel.name {
                     return Ok((*f, *most))
                 }
             }
@@ -488,7 +516,7 @@ implement Cuda {
             check((self.moduleGetFunction)(&mut f, m, cname.asPtr()), "finding the kernel in the module (cuModuleGetFunction)")?
             var most: c_int = 0
             check((self.funcGetAttribute)(&mut most, MAX_THREADS_PER_BLOCK, f), "reading the kernel's block size (cuFuncGetAttribute)")?
-            self.functions.push((kernel.name, f, most as uint))
+            self.functions.push((from, kernel.name, f, most as uint))
             Ok((f, most as uint))
         }
     }
@@ -574,7 +602,7 @@ implement Cuda {
             if self.stopped {
                 return Err(Error.Driver("an earlier kernel failed, and CUDA can't use the GPU again in this process"))
             }
-            check((self.setCurrent)(self.context), "making the GPU's context current (cuCtxSetCurrent)")?
+            check(makeCurrent(self.setCurrent, self.context), "making the GPU's context current (cuCtxSetCurrent)")?
             let (f, most) = self.function(kernel)?
 
             var staging: Vec<(uint, DevPtr)> = Vec.new()
@@ -764,7 +792,7 @@ func cudaWaitToken(_deviceIndex: uint, token: uint64) {
     if token == 0 { return }
     if let Some(fns) = CUDA_WAIT.get() {
         unsafe {
-            let _ = (fns.setCurrent)(fns.context)
+            let _ = makeCurrent(fns.setCurrent, fns.context)
             let _ = (fns.eventSync)(token as Handle)
         }
     }
@@ -775,7 +803,7 @@ func cudaPollToken(_deviceIndex: uint, token: uint64) -> bool {
     if token == 0 { return true }
     if let Some(fns) = CUDA_WAIT.get() {
         unsafe {
-            let _ = (fns.setCurrent)(fns.context)
+            let _ = makeCurrent(fns.setCurrent, fns.context)
             let code = (fns.eventQuery)(token as Handle)
             return code != ERR_NOT_READY
         }
@@ -830,7 +858,7 @@ func cudaReleaseTempBufs(tempBufs: &Vec<uint64>) {
 func cudaFinish(entry: &PendingLaunch, copyBack: bool) -> Result<()> {
     let Some(fns) = CUDA_WAIT.get() else { return Err(Error.NoDevice) }
     unsafe {
-        let _ = (fns.setCurrent)(fns.context)
+        let _ = makeCurrent(fns.setCurrent, fns.context)
         let ev = entry.token as Handle
         var syncCode = (fns.eventQuery)(ev)
         if syncCode == ERR_NOT_READY {
@@ -965,7 +993,7 @@ func cudaCreateQueue(_deviceIndex: uint) -> Result<uint64> {
     let guard = lock.lock()
     match &*guard {
         Some(c) => unsafe {
-            check((c.setCurrent)(c.context), "making CUDA context current")?
+            check(makeCurrent(c.setCurrent, c.context), "making CUDA context current")?
             var stream: Handle = nullMut<c_void>()
             check((c.streamCreate)(&mut stream, 0), "creating CUDA stream (cuStreamCreate)")?
             Ok(stream as uint64)
@@ -981,7 +1009,7 @@ func cudaDestroyQueue(queueHandle: uint64) {
     let guard = lock.lock()
     if let Some(c) = &*guard {
         unsafe {
-            let _ = (c.setCurrent)(c.context)
+            let _ = makeCurrent(c.setCurrent, c.context)
             let _ = (c.streamDestroy)(queueHandle as Handle)
         }
     }
@@ -993,7 +1021,7 @@ func cudaSyncQueue(queueHandle: uint64) -> Result<()> {
     let guard = lock.lock()
     match &*guard {
         Some(c) => unsafe {
-            check((c.setCurrent)(c.context), "making CUDA context current")?
+            check(makeCurrent(c.setCurrent, c.context), "making CUDA context current")?
             let stream = if queueHandle == 0 { c.defaultStream } else { queueHandle as Handle }
             check((c.streamSync)(stream), "synchronizing CUDA stream (cuStreamSynchronize)")
         }
@@ -1007,7 +1035,7 @@ func cudaAllocBuffer(_deviceIndex: uint, byteLen: uint, initData: *const uint8) 
     let guard = lock.lock()
     match &*guard {
         Some(c) => unsafe {
-            check((c.setCurrent)(c.context), "making CUDA context current")?
+            check(makeCurrent(c.setCurrent, c.context), "making CUDA context current")?
             let d = c.allocUpload(initData, byteLen)?
             Ok((d, freshId()))
         }
@@ -1019,8 +1047,16 @@ func cudaAllocBuffer(_deviceIndex: uint, byteLen: uint, initData: *const uint8) 
 func cudaFreeBuffer(_deviceIndex: uint, handle: uint64) {
     if handle == 0 { return }
     if let Some(fns) = CUDA_WAIT.get() {
+        // A graph being captured on this thread may read the buffer when it
+        // runs (a launch while capturing finishes at once, so nothing holds
+        // its inputs alive): free it with the graph instead.
+        let tid = unsafe { CAPTURE_TID }
+        if tid != 0 && tid == unsafe { pthread_self() } {
+            fns.pools.lock().captureFrees.push(handle)
+            return
+        }
         unsafe {
-            let _ = (fns.setCurrent)(fns.context)
+            let _ = makeCurrent(fns.setCurrent, fns.context)
             let _ = (fns.memFree)(handle)
         }
     }
@@ -1033,7 +1069,7 @@ func cudaUploadBuffer(_deviceIndex: uint, handle: uint64, src: *const uint8, byt
     let guard = lock.lock()
     match &*guard {
         Some(c) => unsafe {
-            check((c.setCurrent)(c.context), "making CUDA context current")?
+            check(makeCurrent(c.setCurrent, c.context), "making CUDA context current")?
             check((c.memcpyHtoDAsync)(handle, src as *const c_void, byteLen, c.defaultStream), "uploading buffer to GPU (cuMemcpyHtoDAsync)")
         }
         None => Err(Error.NoDevice)
@@ -1047,7 +1083,7 @@ func cudaDownloadBuffer(_deviceIndex: uint, handle: uint64, dst: *mut uint8, byt
     let guard = lock.lock()
     match &*guard {
         Some(c) => unsafe {
-            check((c.setCurrent)(c.context), "making CUDA context current")?
+            check(makeCurrent(c.setCurrent, c.context), "making CUDA context current")?
             check((c.memcpyDtoHAsync)(dst as *mut c_void, handle, byteLen, c.defaultStream), "downloading buffer from GPU (cuMemcpyDtoHAsync)")?
             check((c.streamSync)(c.defaultStream), "synchronizing CUDA stream after download")
         }
@@ -1062,7 +1098,7 @@ func cudaCopyBuffer(_deviceIndex: uint, dstHandle: uint64, srcHandle: uint64, by
     let guard = lock.lock()
     match &*guard {
         Some(c) => unsafe {
-            check((c.setCurrent)(c.context), "making CUDA context current")?
+            check(makeCurrent(c.setCurrent, c.context), "making CUDA context current")?
             check((c.memcpyDtoDAsync)(dstHandle, srcHandle, byteLen, c.defaultStream), "copying buffer on GPU (cuMemcpyDtoDAsync)")
         }
         None => Err(Error.NoDevice)
@@ -1075,7 +1111,7 @@ func cudaRecordEvent(queueHandle: uint64) -> Result<uint64> {
     let guard = lock.lock()
     match &*guard {
         Some(c) => unsafe {
-            check((c.setCurrent)(c.context), "making CUDA context current")?
+            check(makeCurrent(c.setCurrent, c.context), "making CUDA context current")?
             var ev: Handle = nullMut<c_void>()
             check((c.eventCreate)(&mut ev, 0), "creating CUDA event (cuEventCreate)")?
             let stream = if queueHandle == 0 { c.defaultStream } else { queueHandle as Handle }
@@ -1096,7 +1132,7 @@ func cudaQueueWaitEvent(queueHandle: uint64, eventHandle: uint64) -> Result<()> 
     let guard = lock.lock()
     match &*guard {
         Some(c) => unsafe {
-            check((c.setCurrent)(c.context), "making CUDA context current")?
+            check(makeCurrent(c.setCurrent, c.context), "making CUDA context current")?
             let stream = if queueHandle == 0 { c.defaultStream } else { queueHandle as Handle }
             check((c.streamWaitEvent)(stream, eventHandle as Handle, 0), "waiting for CUDA event on stream (cuStreamWaitEvent)")
         }
@@ -1109,7 +1145,7 @@ func cudaEventWait(eventHandle: uint64) -> Result<()> {
     if eventHandle == 0 { return Ok(()) }
     let Some(fns) = CUDA_WAIT.get() else { return Err(Error.NoDevice) }
     unsafe {
-        let _ = (fns.setCurrent)(fns.context)
+        let _ = makeCurrent(fns.setCurrent, fns.context)
         check((fns.eventSync)(eventHandle as Handle), "waiting for CUDA event (cuEventSynchronize)")
     }
 }
@@ -1124,7 +1160,7 @@ func cudaEventElapsedNanos(startHandle: uint64, endHandle: uint64) -> Result<uin
     if startHandle == 0 || endHandle == 0 { return Ok(0) }
     let Some(fns) = CUDA_WAIT.get() else { return Err(Error.NoDevice) }
     unsafe {
-        let _ = (fns.setCurrent)(fns.context)
+        let _ = makeCurrent(fns.setCurrent, fns.context)
         check((fns.eventSync)(startHandle as Handle), "syncing start event")?
         check((fns.eventSync)(endHandle as Handle), "syncing end event")?
         var ms: float32 = 0.0
@@ -1142,7 +1178,7 @@ func cudaDestroyEvent(eventHandle: uint64) {
     if eventHandle == 0 { return }
     if let Some(fns) = CUDA_WAIT.get() {
         unsafe {
-            let _ = (fns.setCurrent)(fns.context)
+            let _ = makeCurrent(fns.setCurrent, fns.context)
             let _ = (fns.eventDestroy)(eventHandle as Handle)
         }
     }
@@ -1157,7 +1193,7 @@ func cudaBeginCapture(queueHandle: uint64) -> Result<()> {
             if c.capturing {
                 return Err(Error.Driver("CUDA stream capture already active"))
             }
-            check((c.setCurrent)(c.context), "making CUDA context current")?
+            check(makeCurrent(c.setCurrent, c.context), "making CUDA context current")?
             let stream = if queueHandle == 0 { c.defaultStream } else { queueHandle as Handle }
             check((c.streamSync)(stream), "synchronizing CUDA stream before capture")?
             let errDev = match c.allocErrSlot() {
@@ -1175,6 +1211,7 @@ func cudaBeginCapture(queueHandle: uint64) -> Result<()> {
             }
             c.captureTid = pthread_self()
             c.capturing = true
+            CAPTURE_TID = c.captureTid
             Ok(())
         }
         None => Err(Error.NoDevice)
@@ -1192,6 +1229,7 @@ func cudaEndCapture(queueHandle: uint64) -> Result<uint64> {
             }
             c.capturing = false
             c.captureTid = 0
+            CAPTURE_TID = 0
             let errDev = c.captureErrDev
             c.captureErrDev = 0
             var keepBufs: Vec<uint64> = Vec.new()
@@ -1199,8 +1237,15 @@ func cudaEndCapture(queueHandle: uint64) -> Result<uint64> {
                 keepBufs.push(*d)
             }
             c.captureKeepBufs.clear()
+            if let Some(fns) = CUDA_WAIT.get() {
+                var pools = fns.pools.lock()
+                for d in pools.captureFrees.iter() {
+                    keepBufs.push(*d)
+                }
+                pools.captureFrees.clear()
+            }
 
-            check((c.setCurrent)(c.context), "making CUDA context current")?
+            check(makeCurrent(c.setCurrent, c.context), "making CUDA context current")?
             var graph: Handle = nullMut<c_void>()
             if let Err(e) = check((c.streamEndCapture)(c.captureStream, &mut graph), "ending CUDA graph capture (cuStreamEndCapture)") {
                 if errDev != 0 { keepBufs.push(errDev) }
@@ -1256,7 +1301,7 @@ func cudaLaunchGraph(graphId: uint64, queueHandle: uint64) -> Result<()> {
     let guard = lock.lock()
     match &*guard {
         Some(c) => unsafe {
-            check((c.setCurrent)(c.context), "making CUDA context current")?
+            check(makeCurrent(c.setCurrent, c.context), "making CUDA context current")?
             let stream = if queueHandle == 0 { c.defaultStream } else { queueHandle as Handle }
             check((c.graphLaunch)(exec, stream), "launching CUDA graph (cuGraphLaunch)")
         }
@@ -1286,7 +1331,7 @@ func cudaDestroyGraph(graphId: uint64) {
         let guard = lock.lock()
         if let Some(c) = &*guard {
             unsafe {
-                let _ = (c.setCurrent)(c.context)
+                let _ = makeCurrent(c.setCurrent, c.context)
                 let _ = (c.graphExecDestroy)(exec)
             }
         }
