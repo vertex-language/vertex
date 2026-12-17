@@ -8,7 +8,9 @@
 //! assertions, overflow checks). A missing or stale one is built there, by
 //! running vsc on core, then alloc, then std, each against the metadata of
 //! the one before; when that isn't possible they are parsed from source as
-//! before.
+//! before. When it is possible but one of them doesn't compile, the
+//! compile stops with that crate's errors: parsed from source, a library
+//! could build but not write its own metadata.
 
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -104,8 +106,14 @@ pub fn std_metadata(sess: &Session, cfg: &Cfg) -> Vec<CrateMetadata> {
         }
         rebuilt = true;
         let Some(src) = find_library(sess, name) else { return Vec::new() };
-        if !build_std_crate(sess, name, &src, &dir, &path) {
-            return Vec::new();
+        match build_std_crate(sess, name, &src, &dir, &path) {
+            StdBuild::Built => {}
+            StdBuild::Impossible => return Vec::new(),
+            StdBuild::Failed(errors) => sess.dcx().fatal(format!(
+                "the standard library's `{name}` doesn't compile, so its metadata couldn't be built in `{}`:\n{}",
+                dir.display(),
+                errors.trim_end()
+            )),
         }
         match open_fresh(&path) {
             Some(cdata) => crates.push(cdata),
@@ -115,17 +123,27 @@ pub fn std_metadata(sess: &Session, cfg: &Cfg) -> Vec<CrateMetadata> {
     crates
 }
 
+/// What came of building one of core, alloc and std's metadata.
+enum StdBuild {
+    Built,
+    /// This process can't build it (it isn't vsc, or the cache can't be
+    /// written): parse the crates from source instead.
+    Impossible,
+    /// vsc ran and failed, with these errors.
+    Failed(String),
+}
+
 /// Runs vsc to write `name`'s metadata to `out`, with the options that
 /// change std's contents.
-fn build_std_crate(sess: &Session, name: &str, src: &Path, dir: &Path, out: &Path) -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
+fn build_std_crate(sess: &Session, name: &str, src: &Path, dir: &Path, out: &Path) -> StdBuild {
+    let Ok(exe) = std::env::current_exe() else { return StdBuild::Impossible };
     // Only vsc itself can build them: in-process compiles (the compiler's
     // own tests) run in another program.
     if !exe.file_stem().is_some_and(|s| s.to_string_lossy().starts_with("vsc")) {
-        return false;
+        return StdBuild::Impossible;
     }
     if std::fs::create_dir_all(dir).is_err() {
-        return false;
+        return StdBuild::Impossible;
     }
     // Written aside and renamed, so a compile running at the same time
     // never reads half a file.
@@ -160,14 +178,16 @@ fn build_std_crate(sess: &Session, name: &str, src: &Path, dir: &Path, out: &Pat
     for c in &opts.cfgs {
         cmd.args(["--cfg", c]);
     }
-    let ok = cmd
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    let ok = ok && std::fs::rename(&tmp, out).is_ok();
+    let result = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).output();
+    let built = match result {
+        Err(_) => StdBuild::Impossible,
+        Ok(o) if o.status.success() => {
+            if std::fs::rename(&tmp, out).is_ok() { StdBuild::Built } else { StdBuild::Impossible }
+        }
+        Ok(o) => StdBuild::Failed(String::from_utf8_lossy(&o.stderr).into_owned()),
+    };
     let _ = std::fs::remove_file(&tmp);
-    ok
+    built
 }
 
 /// A `--extern` that names metadata: `name=path.vmeta`.

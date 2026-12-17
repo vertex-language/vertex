@@ -68,10 +68,12 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
                 return (k + 1, i - dep.base);
             }
         }
-        panic!(
-            "`{}` belongs to a module that was parsed, not loaded from metadata, so metadata can't refer to it",
+        // Only core, alloc and std are ever parsed in a compile that writes
+        // metadata, when their own metadata couldn't be built.
+        self.tcx.sess.dcx.fatal(format!(
+            "can't write this module's metadata: it refers to `{}`, from a module that was parsed rather than loaded from metadata (the standard library's metadata couldn't be built; `-Z std-from-source` and `-Z check-dependency-bodies` also parse it)",
             self.tcx.def_path_str(d)
-        )
+        ))
     }
 
     pub(crate) fn span(&mut self, span: Span) {
