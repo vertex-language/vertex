@@ -96,6 +96,22 @@ unsafe extern "C" {
     internal func GetFileType(h: Handle) -> uint32
     internal func WriteFile(h: Handle, buf: *const uint8, len: uint32, written: *mut uint32, overlapped: *mut uint8) -> Bool
     internal func ReadFile(h: Handle, buf: *mut uint8, len: uint32, read: *mut uint32, overlapped: *mut uint8) -> Bool
+    internal func CreateFileMappingW(
+        file: Handle,
+        attrs: *const uint8,
+        protect: uint32,
+        maxSizeHigh: uint32,
+        maxSizeLow: uint32,
+        name: *const uint16,
+    ) -> Handle
+    internal func MapViewOfFile(
+        mapping: Handle,
+        access: uint32,
+        offsetHigh: uint32,
+        offsetLow: uint32,
+        bytesToMap: uint,
+    ) -> *mut uint8
+    internal func UnmapViewOfFile(baseAddr: *const uint8) -> Bool
     internal func GetConsoleMode(h: Handle, mode: *mut uint32) -> Bool
     internal func SetConsoleCtrlHandler(handler: unsafe extern "C" func(uint32) -> c_int, add: Bool) -> Bool
     internal func WriteConsoleW(h: Handle, buf: *const uint16, len: uint32, written: *mut uint32, reserved: *mut uint8) -> Bool
