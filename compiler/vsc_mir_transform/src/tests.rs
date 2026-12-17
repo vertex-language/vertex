@@ -5,7 +5,7 @@ use vsc_ast_lowering::lower_to_hir;
 use vsc_errors::SharedBuffer;
 use vsc_index::IndexVec;
 use vsc_middle::arena::Arena;
-use vsc_middle::mir::TerminatorKind;
+use vsc_middle::mir::{PlaceElem, TerminatorKind};
 use vsc_middle::query::Providers;
 use vsc_middle::ty::{CtxtInputs, DefInfo, TyCtxt};
 use vsc_mir_build::validate::validate;
@@ -161,5 +161,71 @@ func maybe_move(cond: bool) {
             "expected conditional Drop block in optimized MIR:\n{}",
             tcx.mir_to_string(opt)
         );
+    });
+}
+
+/// The fields each `Drop` terminator in `func`'s optimized MIR drops: the
+/// last field index of its place, or `None` for a whole local.
+fn dropped_fields<'tcx>(tcx: TyCtxt<'tcx>, func: &str) -> Vec<Option<usize>> {
+    let def = tcx.defs.iter_enumerated().find(|(_, d)| d.name.as_str() == func).unwrap().0.to_def_id();
+    let opt = tcx.optimized_mir(def);
+    let errors = validate(tcx, opt);
+    assert!(errors.is_empty(), "optimized MIR invalid: {errors:?}");
+    opt.basic_blocks
+        .iter()
+        .filter_map(|b| match &b.terminator().kind {
+            TerminatorKind::Drop { place, .. } => Some(match place.projection.last() {
+                Some(PlaceElem::Field(i, _)) => Some(*i),
+                _ => None,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+const PARTIAL_MOVE_PRELUDE: &str = r#"
+@lang("drop")
+trait Drop {
+    func drop(&mut self)
+}
+
+struct Bomb { id: int32 }
+implement Drop for Bomb {
+    func drop(&mut self) {}
+}
+
+func pair() -> (Bomb, Bomb) { (Bomb { id: 1 }, Bomb { id: 2 }) }
+"#;
+
+#[test]
+fn ignored_tuple_field_is_dropped() {
+    let src = format!("{PARTIAL_MOVE_PRELUDE}\nfunc ignored() -> int32 {{\n    let (_, b) = pair()\n    b.id\n}}\n");
+    check_optimized(&src, |tcx| {
+        let fields = dropped_fields(tcx, "ignored");
+        assert!(fields.contains(&Some(0)), "the `_` field is never dropped: {fields:?}");
+    });
+}
+
+#[test]
+fn field_left_after_partial_move_is_dropped() {
+    let src = format!(
+        "{PARTIAL_MOVE_PRELUDE}\nfunc keep(_b: Bomb) {{}}\nfunc partial() {{\n    let p = pair()\n    keep(p.1)\n}}\n"
+    );
+    check_optimized(&src, |tcx| {
+        let fields = dropped_fields(tcx, "partial");
+        assert!(fields.contains(&Some(0)), "`p.0` is never dropped: {fields:?}");
+        assert!(!fields.contains(&None), "the partly moved `p` is dropped whole: {fields:?}");
+    });
+}
+
+#[test]
+fn conditional_partial_move_drops_each_field() {
+    let src = format!(
+        "{PARTIAL_MOVE_PRELUDE}\nfunc keep(_b: Bomb) {{}}\nfunc maybe(cond: bool) {{\n    let p = pair()\n    if cond {{\n        keep(p.1)\n    }}\n}}\n"
+    );
+    check_optimized(&src, |tcx| {
+        let fields = dropped_fields(tcx, "maybe");
+        assert!(fields.contains(&Some(0)), "`p.0` is never dropped: {fields:?}");
+        assert!(fields.contains(&Some(1)), "`p.1` isn't dropped when it wasn't moved: {fields:?}");
     });
 }

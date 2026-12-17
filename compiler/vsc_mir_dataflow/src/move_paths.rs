@@ -278,6 +278,7 @@ impl<'tcx> MoveData<'tcx> {
         // read of `_1.1` after a move out of `_1.0` finds `_1.1` itself rather
         // than falling back to the partially moved `_1`.
         data.intern_all_places(body);
+        data.complete_field_paths(tcx, body);
 
         for (bb, block_data) in body.basic_blocks.iter_enumerated() {
             for (stmt_idx, stmt) in block_data.statements.iter().enumerate() {
@@ -402,6 +403,47 @@ impl<'tcx> MoveData<'tcx> {
         for p in &places {
             // Only the prefix before the first `Deref`/index is a move path.
             self.intern_place(p);
+        }
+    }
+
+    /// Gives every field of a tuple or plain struct a move path once one of
+    /// its fields has one. Drop elaboration drops a partly moved value field
+    /// by field, over its child move paths, so a field the body never names
+    /// (the `_` in `let (_, b) = pair()`, or `p.0` after `let b = p.1`) had
+    /// no path and was never dropped.
+    fn complete_field_paths(&mut self, tcx: TyCtxt<'tcx>, body: &Body<'tcx>) {
+        // New paths are appended, so their own fields are completed too.
+        let mut i = 0;
+        while i < self.move_paths.len() {
+            let mp = MovePathIndex::from_usize(i);
+            i += 1;
+            let Some(first) = self.move_paths[mp].first_child else { continue };
+            if !matches!(self.move_paths[first].place.projection.last(), Some(PlaceElem::Field(..))) {
+                continue;
+            }
+            let place = self.move_paths[mp].place.clone();
+            let fields: Vec<Ty<'tcx>> = match *place_ty(tcx, body, &place).kind() {
+                TyKind::Tuple(tys) => tys.to_vec(),
+                // Not enums (their fields sit under a `Downcast`), classes
+                // (shared handles) or types with `Drop` (which can't be
+                // partly moved out of).
+                TyKind::Adt(adt, args)
+                    if adt.kind() == AdtKind::Struct
+                        && !adt.is_class()
+                        && adt.destructor(tcx).is_none() =>
+                {
+                    match adt.variants().get(0) {
+                        Some(v) => v.fields.iter().map(|f| f.ty(tcx, args)).collect(),
+                        None => continue,
+                    }
+                }
+                _ => continue,
+            };
+            for (j, fty) in fields.into_iter().enumerate() {
+                let mut projection = place.projection.clone();
+                projection.push(PlaceElem::Field(j, fty));
+                self.intern_place(&Place { local: place.local, projection });
+            }
         }
     }
 
