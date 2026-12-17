@@ -369,13 +369,17 @@ pub fn cmd_run(
             .and_then(|s| s.to_str())
             .unwrap_or("main")
             .replace('-', "_");
-        let tmp = std::env::temp_dir().join(format!(
-            "vertex-run-{stem}-{}{}",
-            std::process::id(),
-            std::env::consts::EXE_SUFFIX
-        ));
+        // Each run gets its own directory: vsc names its object files after
+        // the crate (`main.main.0.o`), so parallel runs sharing temp_dir would
+        // overwrite each other's objects.
+        let tmp_dir = std::env::temp_dir()
+            .join("vertex-run")
+            .join(std::process::id().to_string());
+        fs::create_dir_all(&tmp_dir)
+            .map_err(|e| format!("could not create `{}`: {e}", tmp_dir.display()))?;
+        let tmp = tmp_dir.join(format!("{stem}{}", std::env::consts::EXE_SUFFIX));
         let empty = ResolvedGraph { deps: Vec::new(), all_link_libs: Vec::new() };
-        run_vsc(&VscInvocation {
+        let compile_res = run_vsc(&VscInvocation {
             input: &path,
             crate_name: &stem,
             crate_type: "bin",
@@ -389,9 +393,13 @@ pub fn cmd_run(
             extra_is_macro: false,
             emit: None,
             features: &[],
-        })?;
+        });
+        if let Err(e) = compile_res {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            return Err(e);
+        }
         let code = run_binary(&tmp, args, gpu_check);
-        let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_dir_all(&tmp_dir);
         return code;
     }
 

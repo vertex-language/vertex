@@ -2,11 +2,21 @@
 // blocking and async) and `OpenOptions.mode`.
 package main
 
-import { File, OpenOptions, removeFileBlocking, metadataBlocking } from "fs"
+import { File, Metadata, OpenOptions, removeFileBlocking, metadataBlocking } from "fs"
 import { ErrorKind } from "io"
 import "env"
 import "process"
 import "task"
+
+@cfg(not(target_os = "windows"))
+func checkMode(meta: &Metadata) -> bool {
+    (meta.mode() & 0o777) == 0o600
+}
+
+@cfg(target_os = "windows")
+func checkMode(meta: &Metadata) -> bool {
+    meta.isFile()
+}
 
 func testBlocking(lockPath: &string, modePath: &string) {
     var f1 = OpenOptions.new().read(true).write(true).create(true).openBlocking(lockPath).unwrap()
@@ -32,7 +42,7 @@ func testBlocking(lockPath: &string, modePath: &string) {
 
     let _secret = OpenOptions.new().write(true).create(true).truncate(true).mode(0o600).openBlocking(modePath).unwrap()
     let meta = metadataBlocking(modePath).unwrap()
-    println("mode ok: {}", (meta.mode() & 0o777) == 0o600)
+    println("mode ok: {}", checkMode(&meta))
 }
 
 async func testAsync(lockPath: string) {

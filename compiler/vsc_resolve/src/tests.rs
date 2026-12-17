@@ -121,8 +121,9 @@ fn missing_packages() {
     assert!(errors.contains("error[E0463]: can't find package `signal`"), "{errors}");
     assert!(errors.contains("`signal` is part of the standard library, which vsc can't build yet"), "{errors}");
     assert!(errors.contains("error[E0463]: can't find package `http`"), "{errors}");
-    assert!(errors.contains("`vertex add http --git URL`"), "{errors}");
+    assert!(errors.contains("`vertex add http`"), "{errors}");
     assert!(errors.contains("error[E0463]: can't find package `@acme/web`"), "{errors}");
+    assert!(errors.contains("`vertex add @acme/web`"), "{errors}");
     assert!(errors.contains("error[E0432]: unresolved import `./nothere`"), "{errors}");
     assert!(errors.contains("`../` goes above the module root"), "{errors}");
     assert!(errors.contains("standard library paths don't start with `std/`"), "{errors}");
