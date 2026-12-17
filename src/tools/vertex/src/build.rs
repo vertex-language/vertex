@@ -1,13 +1,34 @@
 //! Invoking `vsc` and implementing `new`, `init`, `build`, `run`, `test`,
-//! `add`, `remove`, `update`, and `clean`.
+//! `add`, `remove`, `update`, `sync`, `tree`, and `clean`.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::OnceLock;
 
 use crate::cfg::Cfg;
-use crate::manifest::{self, DepSpec, Manifest, ModuleInfo, Program, Targets};
-use crate::resolve::{self, ResolvedDep, ResolvedGraph, UpdateMode};
+use crate::git;
+use crate::manifest::{self, DepOptions, DepSpec, GitRefSpec, Manifest, ModuleInfo, Program, Targets};
+use crate::resolve::{self, FeatureRequest, ResolveOptions, ResolvedDep, ResolvedGraph, UpdateMode};
+use crate::spec;
+
+#[derive(Clone, Debug, Default)]
+pub struct GlobalFlags {
+    pub features: FeatureRequest,
+    pub locked: bool,
+    pub offline: bool,
+}
+
+static FLAGS: OnceLock<GlobalFlags> = OnceLock::new();
+
+pub fn set_flags(flags: GlobalFlags) {
+    let _ = FLAGS.set(flags);
+}
+
+fn flags() -> GlobalFlags {
+    FLAGS.get().cloned().unwrap_or_default()
+}
 
 pub fn find_vsc() -> PathBuf {
     if let Ok(v) = std::env::var("VSC")
@@ -25,7 +46,7 @@ pub fn find_vsc() -> PathBuf {
     PathBuf::from("vsc")
 }
 
-/// Finds the workspace root (an ancestor with `[workspace]`), if any.
+/// Finds the workspace root (an ancestor with `workspace { ... }`), if any.
 fn find_workspace_root(pkg_dir: &Path) -> Option<PathBuf> {
     let mut cur = pkg_dir.parent()?.to_path_buf();
     loop {
@@ -47,7 +68,7 @@ fn target_and_lock_roots(pkg_dir: &Path) -> (PathBuf, PathBuf) {
     (shared.join("target"), shared.join("vs.sum"))
 }
 
-pub fn cmd_new(name: &str, lib: bool) -> Result<(), String> {
+pub fn cmd_new(name: &str, lib: bool, is_macro: bool) -> Result<(), String> {
     manifest::validate_module_name(name)?;
     let dir_name = manifest::binary_stem(name);
     let dir = PathBuf::from(dir_name);
@@ -56,13 +77,19 @@ pub fn cmd_new(name: &str, lib: bool) -> Result<(), String> {
     }
     fs::create_dir_all(&dir)
         .map_err(|e| format!("could not create `{}`: {e}", dir.display()))?;
-    scaffold_project(&dir, name, lib)?;
-    let kind = if lib { "library" } else { "application" };
+    scaffold_project(&dir, name, lib || is_macro, is_macro)?;
+    let kind = if is_macro {
+        "macro"
+    } else if lib {
+        "library"
+    } else {
+        "application"
+    };
     println!("Created {kind} module `{name}` in `{}`", dir.display());
     Ok(())
 }
 
-pub fn cmd_init(lib: bool, explicit_name: Option<&str>) -> Result<(), String> {
+pub fn cmd_init(lib: bool, is_macro: bool, explicit_name: Option<&str>) -> Result<(), String> {
     let cwd = std::env::current_dir().map_err(|e| format!("could not read current directory: {e}"))?;
     if cwd.join("vs.mod").exists() {
         return Err("`vs.mod` already exists in this directory".to_string());
@@ -83,36 +110,42 @@ pub fn cmd_init(lib: bool, explicit_name: Option<&str>) -> Result<(), String> {
             raw
         }
     };
-    scaffold_project(&cwd, &name, lib)?;
-    let kind = if lib { "library" } else { "application" };
+    scaffold_project(&cwd, &name, lib || is_macro, is_macro)?;
+    let kind = if is_macro {
+        "macro"
+    } else if lib {
+        "library"
+    } else {
+        "application"
+    };
     println!("Initialized {kind} module `{name}`");
     Ok(())
 }
 
-fn scaffold_project(dir: &Path, name: &str, lib: bool) -> Result<(), String> {
+fn scaffold_project(dir: &Path, name: &str, lib: bool, is_macro: bool) -> Result<(), String> {
     let m = Manifest {
         module: Some(ModuleInfo {
             name: name.to_string(),
             version: "0.1.0".to_string(),
-            vertex: Some("0.1".to_string()),
-            is_macro: false,
+            vertex: Some("0.2".to_string()),
+            is_macro,
+            license: None,
+            description: None,
+            repository: None,
         }),
         workspace: None,
-        options: Default::default(),
-        features: Default::default(),
-        dependencies: Default::default(),
-        cfgs: Default::default(),
+        deps: Default::default(),
+        dev_deps: Default::default(),
+        patches: Default::default(),
         links: Vec::new(),
-        origin: None,
+        features: Default::default(),
+        origin_text: None,
     };
     m.save(&dir.join("vs.mod"))?;
 
-    // The root package's files sit next to `vs.mod`.
-    let src_dir = dir;
-
     let pkg_ident = manifest::package_ident(name);
     if lib {
-        let lib_file = src_dir.join(format!("{pkg_ident}.vs"));
+        let lib_file = dir.join(format!("{pkg_ident}.vs"));
         if !lib_file.exists() {
             let content = format!(
                 "package {pkg_ident}\n\n\
@@ -128,7 +161,7 @@ fn scaffold_project(dir: &Path, name: &str, lib: bool) -> Result<(), String> {
                 .map_err(|e| format!("could not write `{}`: {e}", lib_file.display()))?;
         }
     } else {
-        let main_file = src_dir.join("main.vs");
+        let main_file = dir.join("main.vs");
         if !main_file.exists() {
             let content = "package main\n\nfunc main() {\n    println(\"hello, vertex\")\n}\n";
             fs::write(&main_file, content)
@@ -153,24 +186,39 @@ fn profile_subdir(release: bool, gpu_check: bool) -> &'static str {
     }
 }
 
-/// The features the command line asks for, set once by `main`.
-static FEATURES: std::sync::OnceLock<resolve::FeatureRequest> = std::sync::OnceLock::new();
-
-pub fn set_features(request: resolve::FeatureRequest) {
-    let _ = FEATURES.set(request);
+fn check_module_version(m: &Manifest) -> Result<(), String> {
+    if let Some(info) = &m.module
+        && let Some(req) = &info.vertex
+    {
+        manifest::check_vertex_requirement(req, env!("CARGO_PKG_VERSION"))?;
+    }
+    Ok(())
 }
 
-/// Resolves `m`'s dependencies for this build and turns features on: the
-/// graph to build with, and the module's own features.
-fn resolve_for_build(dir: &Path, m: &Manifest, lock_path: &Path) -> Result<(ResolvedGraph, Vec<String>), String> {
-    let mut graph = resolve::resolve(dir, m, lock_path, UpdateMode::Locked, false)?;
-    let features = resolve::activate(&mut graph, m, FEATURES.get().unwrap_or(&Default::default()))?;
+fn resolve_for_build(
+    dir: &Path,
+    m: &Manifest,
+    lock_path: &Path,
+    include_dev: bool,
+) -> Result<(ResolvedGraph, Vec<String>), String> {
+    check_module_version(m)?;
+    let f = flags();
+    let opts = ResolveOptions {
+        every_target: false,
+        include_dev,
+        locked: f.locked,
+        offline: f.offline,
+    };
+    let mut graph = resolve::resolve(dir, m, lock_path, UpdateMode::Locked, opts)?;
+    let features = resolve::activate(&mut graph, m, &f.features, include_dev)?;
     Ok((graph, features))
 }
 
-/// `--cfg feature="NAME"` for each feature.
 fn feature_cfgs(features: &[String]) -> Vec<String> {
-    features.iter().flat_map(|f| ["--cfg".to_string(), format!("feature=\"{f}\"")]).collect()
+    features
+        .iter()
+        .flat_map(|f| ["--cfg".to_string(), format!("feature=\"{f}\"")])
+        .collect()
 }
 
 pub fn cmd_build(release: bool, gpu_check: bool) -> Result<(), String> {
@@ -191,15 +239,12 @@ pub fn cmd_build(release: bool, gpu_check: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Which programs `build_module` builds.
 #[derive(Clone, Copy)]
 enum Build<'a> {
     All,
-    /// Only the library and this program.
     Program(&'a Program),
 }
 
-/// The module's targets, warning when its code is in the older `src/`.
 fn targets_of(dir: &Path, module: &ModuleInfo) -> Result<Targets, String> {
     let t = manifest::discover_targets(dir, &module.name);
     if t.in_src {
@@ -226,8 +271,6 @@ fn targets_of(dir: &Path, module: &ModuleInfo) -> Result<Targets, String> {
     Ok(t)
 }
 
-/// Builds the module's library and its programs (all of them, or one),
-/// returning each program built with its binary.
 fn build_module(
     dir: &Path,
     m: &Manifest,
@@ -237,8 +280,8 @@ fn build_module(
     gpu_check: bool,
     which: Build<'_>,
 ) -> Result<Vec<(Program, PathBuf)>, String> {
-    let module = m.module.as_ref().ok_or("`vs.mod` has no `module` line")?;
-    let (graph, features) = resolve_for_build(dir, m, lock_path)?;
+    let module = m.module.as_ref().ok_or("`vs.mod` has no `name` property")?;
+    let (graph, features) = resolve_for_build(dir, m, lock_path, false)?;
     let targets = targets_of(dir, module)?;
     let profile_dir = target_root.join(profile_subdir(release, gpu_check));
     fs::create_dir_all(&profile_dir)
@@ -249,22 +292,16 @@ fn build_module(
         Build::All => targets.programs.iter().collect(),
         Build::Program(p) => vec![p],
     };
+
     let stem = manifest::binary_stem(&module.name);
-    // The library: checked into metadata (`deps/<name>.vmeta`) when its
-    // programs load it, as a dependency is; otherwise built in full.
-    let mut lib_meta: Option<PathBuf> = None;
-    if let Some(lib_src) = &targets.lib {
-        // With a library, every program is a folder under it that imports it.
-        let uses_lib = !programs.is_empty();
-        let (out, emit) = if module.is_macro {
-            (profile_dir.join(format!("{}-macros{}", stem.replace('-', "_"), std::env::consts::EXE_SUFFIX)), None)
-        } else if uses_lib {
-            (own_metadata(&profile_dir, &module.name), Some("metadata"))
+    let lib_meta = if let Some(lib_root) = &targets.lib {
+        let out = if module.is_macro {
+            profile_dir.join(format!("{}-macros{}", stem.replace('-', "_"), std::env::consts::EXE_SUFFIX))
         } else {
-            (profile_dir.join(format!("lib{}.vlib", stem.replace('-', "_"))), None)
+            profile_dir.join(format!("{}.vmeta", stem.replace('-', "_")))
         };
         run_vsc(&VscInvocation {
-            input: lib_src,
+            input: lib_root,
             crate_name: &module.name,
             crate_type: if module.is_macro { "proc-macro" } else { "lib" },
             output: &out,
@@ -275,77 +312,74 @@ fn build_module(
             deps_from: Some(&profile_dir),
             extra_extern: None,
             extra_is_macro: false,
-            emit,
+            emit: if module.is_macro { None } else { Some("metadata") },
             features: &features,
         })?;
-        if uses_lib {
-            lib_meta = Some(out);
-        }
-    }
+        Some(out)
+    } else {
+        None
+    };
 
     let mut built = Vec::new();
-    for p in programs {
-        let out = profile_dir.join(if cfg!(windows) { format!("{}.exe", p.name) } else { p.name.clone() });
-        let crate_name = if p.top { module.name.as_str() } else { p.name.as_str() };
-        // A program is a crate named after its folder, so it can't share a
-        // dependency's name (on a target that takes that dependency).
-        if !p.top && graph.deps.iter().any(|d| d.name == p.name) {
-            return Err(format!(
-                "the program in `{}` is named `{}`, as a dependency is: rename its folder",
-                p.dir.display(),
-                p.name
-            ));
-        }
+    for prog in programs {
+        let bin = profile_dir.join(if cfg!(windows) {
+            format!("{}.exe", prog.name)
+        } else {
+            prog.name.clone()
+        });
+        let extra = if prog.top {
+            None
+        } else {
+            lib_meta.as_deref().map(|p| (module.name.as_str(), p))
+        };
         run_vsc(&VscInvocation {
-            input: &p.root,
-            crate_name,
+            input: &prog.root,
+            crate_name: &prog.name,
             crate_type: "bin",
-            output: &out,
+            output: &bin,
             release,
             test: false,
             gpu_check,
             graph: &graph,
             deps_from: Some(&profile_dir),
-            extra_extern: lib_meta.as_deref().map(|meta| (module.name.as_str(), meta)),
-            extra_is_macro: false,
+            extra_extern: extra,
+            extra_is_macro: module.is_macro,
             emit: None,
             features: &features,
         })?;
-        built.push((p.clone(), out));
+        built.push((prog.clone(), bin));
     }
     Ok(built)
 }
 
-/// Where a module's own library metadata goes, beside its dependencies'.
-fn own_metadata(profile_dir: &Path, name: &str) -> PathBuf {
-    let file_name = name.replace('%', "%25").replace('@', "%40").replace('/', "%2F");
-    profile_dir.join("deps").join(format!("{file_name}.vmeta"))
-}
-
-/// `vertex run file.vs`, `vertex run [DIR]`: builds and runs one program.
-pub fn cmd_run(file: Option<&str>, program_dir: Option<&str>, release: bool, gpu_check: bool, prog_args: &[String]) -> Result<ExitCode, String> {
-    if let Some(path_str) = file {
-        let path = PathBuf::from(path_str);
+pub fn cmd_run(
+    file: Option<&str>,
+    program_dir: Option<&str>,
+    release: bool,
+    gpu_check: bool,
+    args: &[String],
+) -> Result<ExitCode, String> {
+    if let Some(f) = file {
+        let path = PathBuf::from(f);
         if !path.is_file() {
-            return Err(format!("file `{}` not found", path.display()));
+            return Err(format!("file `{f}` does not exist"));
         }
-        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("main");
-        // Each run gets its own directory: vsc names its object files after
-        // the crate (`main.main.0.o`), so runs sharing one would overwrite each
-        // other's objects and could link and run another program's code.
-        let tmp_dir = std::env::temp_dir().join("vertex-run").join(std::process::id().to_string());
-        fs::create_dir_all(&tmp_dir)
-            .map_err(|e| format!("could not create `{}`: {e}", tmp_dir.display()))?;
-        let out = tmp_dir.join(if cfg!(windows) { format!("{stem}.exe") } else { stem.to_string() });
-        let empty = ResolvedGraph {
-            deps: Vec::new(),
-            all_link_libs: Vec::new(),
-        };
-        let compile_res = run_vsc(&VscInvocation {
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("main")
+            .replace('-', "_");
+        let tmp = std::env::temp_dir().join(format!(
+            "vertex-run-{stem}-{}{}",
+            std::process::id(),
+            std::env::consts::EXE_SUFFIX
+        ));
+        let empty = ResolvedGraph { deps: Vec::new(), all_link_libs: Vec::new() };
+        run_vsc(&VscInvocation {
             input: &path,
-            crate_name: stem,
+            crate_name: &stem,
             crate_type: "bin",
-            output: &out,
+            output: &tmp,
             release,
             test: false,
             gpu_check,
@@ -355,13 +389,9 @@ pub fn cmd_run(file: Option<&str>, program_dir: Option<&str>, release: bool, gpu
             extra_is_macro: false,
             emit: None,
             features: &[],
-        });
-        if let Err(e) = compile_res {
-            let _ = fs::remove_dir_all(&tmp_dir);
-            return Err(e);
-        }
-        let code = run_binary(&out, prog_args, gpu_check);
-        let _ = fs::remove_dir_all(&tmp_dir);
+        })?;
+        let code = run_binary(&tmp, args, gpu_check);
+        let _ = fs::remove_file(&tmp);
         return code;
     }
 
@@ -371,12 +401,14 @@ pub fn cmd_run(file: Option<&str>, program_dir: Option<&str>, release: bool, gpu
         None => cwd.canonicalize().unwrap_or(cwd),
     };
     let (dir, m) = Manifest::find_from(&at)?;
-    let module = m.module.as_ref().ok_or("`vs.mod` has no `module` line")?;
+    let module = m.module.as_ref().ok_or("`vs.mod` has no `name` property")?;
     let targets = targets_of(&dir, module)?;
-    let program = pick_program(&dir, &targets, &at, program_dir.is_some())?;
+    let chosen = pick_program(&dir, &targets, &at, program_dir.is_some())?;
+
     let (target_root, lock_path) = target_and_lock_roots(&dir);
-    let built = build_module(&dir, &m, &target_root, &lock_path, release, gpu_check, Build::Program(&program))?;
-    run_binary(&built[0].1, prog_args, gpu_check)
+    let built = build_module(&dir, &m, &target_root, &lock_path, release, gpu_check, Build::Program(&chosen))?;
+    let (_, bin) = built.into_iter().next().unwrap();
+    run_binary(&bin, args, gpu_check)
 }
 
 /// The program `vertex run` means: the one whose folder `at` is in, else
@@ -395,13 +427,21 @@ fn pick_program(dir: &Path, targets: &Targets, at: &Path, named: bool) -> Result
         targets
             .programs
             .iter()
-            // `/` between folders on every system, as the `./` before them.
-            .map(|p| format!("  vertex run ./{}", p.dir.strip_prefix(dir).unwrap_or(&p.dir).display().to_string().replace('\\', "/")))
+            .map(|p| {
+                format!(
+                    "  vertex run ./{}",
+                    p.dir.strip_prefix(dir).unwrap_or(&p.dir).display().to_string().replace('\\', "/")
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n")
     };
     if named && canon(at) != canon(dir) {
-        return Err(format!("`{}` isn't a program (`package main`) of this module; its programs are:\n{}", at.display(), listing()));
+        return Err(format!(
+            "`{}` isn't a program (`package main`) of this module; its programs are:\n{}",
+            at.display(),
+            listing()
+        ));
     }
     match targets.programs.as_slice() {
         [] => Err("this module has no program to run: it's a library (no folder says `package main`)".to_string()),
@@ -440,50 +480,48 @@ fn test_module(
     release: bool,
     gpu_check: bool,
 ) -> Result<ExitCode, String> {
-    let module = m.module.as_ref().ok_or("`vs.mod` has no `module` line")?;
-    let (graph, features) = resolve_for_build(dir, m, lock_path)?;
+    let module = m.module.as_ref().ok_or("`vs.mod` has no `name` property")?;
+    let (graph, features) = resolve_for_build(dir, m, lock_path, true)?;
     let targets = targets_of(dir, module)?;
-    let profile_dir = target_root.join(profile_subdir(release, gpu_check)).join("deps");
+    let base_dir = target_root.join(profile_subdir(release, gpu_check));
+    let profile_dir = base_dir.join("test");
     fs::create_dir_all(&profile_dir)
         .map_err(|e| format!("could not create `{}`: {e}", profile_dir.display()))?;
-    let base_dir = profile_dir.parent().unwrap_or(&profile_dir).to_path_buf();
     build_dependencies(&graph, &base_dir, release)?;
 
     let stem = manifest::binary_stem(&module.name);
-    let unit_root = targets
+    let root_input = targets
         .lib
         .as_ref()
-        .or(targets.programs.first().map(|p| &p.root))
-        .ok_or_else(|| format!("no `.vs` files next to `vs.mod` in `{}`", dir.display()))?;
-
-    let unit_bin = profile_dir.join(if cfg!(windows) {
-        format!("{stem}-test.exe")
-    } else {
-        format!("{stem}-test")
-    });
-    run_vsc(&VscInvocation {
-        input: unit_root,
-        crate_name: &module.name,
-        crate_type: "bin",
-        output: &unit_bin,
-        release,
-        test: true,
-        gpu_check,
-        graph: &graph,
-        deps_from: Some(&base_dir),
-        extra_extern: None,
-        extra_is_macro: false,
-        emit: None,
-        features: &features,
-    })?;
-    let code = run_binary(&unit_bin, filters, gpu_check)?;
-    if code != ExitCode::SUCCESS {
-        return Ok(code);
+        .or_else(|| targets.programs.iter().find(|p| p.top).map(|p| &p.root))
+        .or_else(|| targets.programs.first().map(|p| &p.root));
+    if let Some(input) = root_input {
+        let test_bin = profile_dir.join(if cfg!(windows) {
+            format!("{stem}-test.exe")
+        } else {
+            format!("{stem}-test")
+        });
+        run_vsc(&VscInvocation {
+            input,
+            crate_name: &module.name,
+            crate_type: "bin",
+            output: &test_bin,
+            release,
+            test: true,
+            gpu_check,
+            graph: &graph,
+            deps_from: Some(&base_dir),
+            extra_extern: None,
+            extra_is_macro: false,
+            emit: None,
+            features: &features,
+        })?;
+        let code = run_binary(&test_bin, filters, gpu_check)?;
+        if code != ExitCode::SUCCESS {
+            return Ok(code);
+        }
     }
 
-    // `tests/` is one package, built once against the library. A macro
-    // module's tests use its macros, as a Rust proc-macro crate's do: they
-    // get the macro server, built first.
     if let (Some(lib_root), Some(test_root)) = (&targets.lib, &targets.tests) {
         let server = if module.is_macro {
             let out = base_dir.join(format!("{}-macros{}", stem.replace('-', "_"), std::env::consts::EXE_SUFFIX));
@@ -508,7 +546,11 @@ fn test_module(
         };
         let tests_dir = test_root.parent().unwrap_or(dir);
         let tname = manifest::folder_package(tests_dir).unwrap_or_else(|| "tests".to_string());
-        let test_bin = profile_dir.join(if cfg!(windows) { format!("{stem}-it.exe") } else { format!("{stem}-it") });
+        let test_bin = profile_dir.join(if cfg!(windows) {
+            format!("{stem}-it.exe")
+        } else {
+            format!("{stem}-it")
+        });
         run_vsc(&VscInvocation {
             input: test_root,
             crate_name: &tname,
@@ -533,56 +575,256 @@ fn test_module(
     Ok(ExitCode::SUCCESS)
 }
 
-/// Requires `name` from `spec`, on every target or only where `cfg` holds.
-pub fn cmd_add(name: &str, spec: DepSpec, cfg: Option<Cfg>, options: manifest::DepOptions) -> Result<(), String> {
-    manifest::validate_module_name(name)?;
+pub struct AddArgs {
+    pub specs: Vec<String>,
+    pub dev: bool,
+    pub target: Option<Cfg>,
+    pub options: DepOptions,
+    pub explicit_ref: Option<GitRefSpec>,
+}
+
+pub fn cmd_add(args: AddArgs) -> Result<(), String> {
+    if args.specs.is_empty() {
+        return Err("usage: vertex add SPEC... [OPTIONS]".to_string());
+    }
+    if args.specs.len() > 1
+        && (!args.options.features.is_empty() || args.options.no_default || args.explicit_ref.is_some())
+    {
+        return Err(
+            "`--features`, `--no-default`, `--tag`, `--branch`, and `--rev` can only be used when adding a single package"
+                .to_string(),
+        );
+    }
+
     let cwd = std::env::current_dir().map_err(|e| format!("could not read current directory: {e}"))?;
     let (dir, mut m) = Manifest::find_from(&cwd)?;
-    m.dependencies.insert(name.to_string(), spec);
-    if options.is_plain() {
-        m.options.remove(name);
-    } else {
-        m.options.insert(name.to_string(), options);
+    let f = flags();
+
+    let mut added_names = Vec::new();
+    for raw_spec in &args.specs {
+        let parsed = spec::parse_specifier(raw_spec)?;
+        let dep_spec = apply_explicit_ref(parsed.dep, args.explicit_ref.clone())?;
+        let name = resolve_package_name(&dir, parsed.inferred_name, &dep_spec, f.offline)?;
+        manifest::validate_module_name(&name)?;
+        m.upsert_dep_text(&name, &dep_spec, &args.options, args.dev, args.target.as_ref())?;
+        added_names.push(name);
     }
-    match cfg {
-        Some(c) => m.cfgs.insert(name.to_string(), c),
-        None => m.cfgs.remove(name),
+
+    // Resolve the updated graph before writing `vs.mod` so broken specs never corrupt it.
+    let (_, lock_path) = target_and_lock_roots(&dir);
+    let resolve_opts = ResolveOptions {
+        every_target: true,
+        include_dev: args.dev,
+        locked: f.locked,
+        offline: f.offline,
     };
-
-    // Validate and resolve before writing vs.mod so broken specs don't corrupt it.
-    let (_, lock_path) = target_and_lock_roots(&dir);
-    let _graph = resolve::resolve(&dir, &m, &lock_path, UpdateMode::One(name.to_string()), true)?;
+    let _graph = resolve::resolve(&dir, &m, &lock_path, UpdateMode::Named(added_names.clone()), resolve_opts)?;
     m.save(&dir.join("vs.mod"))?;
-    println!("Added `{name}` to `vs.mod`");
+    for n in &added_names {
+        println!("Added `{n}` to `vs.mod`");
+    }
     Ok(())
 }
 
-pub fn cmd_remove(name: &str) -> Result<(), String> {
+fn apply_explicit_ref(dep: DepSpec, explicit: Option<GitRefSpec>) -> Result<DepSpec, String> {
+    let Some(r) = explicit else { return Ok(dep) };
+    match dep {
+        DepSpec::Path { .. } => Err("`--tag`, `--branch`, and `--rev` cannot be used with a local path".to_string()),
+        DepSpec::Git { url, git_ref, dir } => {
+            if !git_ref.is_default() {
+                return Err("cannot specify a ref both in the specifier (`@`/`#`) and via `--tag`/`--branch`/`--rev`".to_string());
+            }
+            Ok(DepSpec::Git { url, git_ref: r, dir })
+        }
+    }
+}
+
+/// Determines the dependency key name: reads the target `vs.mod` when the name
+/// isn't statically implied (e.g. `../log`, `serial/derive`, `https://...`),
+/// or verifies the inferred name matches the target `vs.mod`.
+fn resolve_package_name(
+    base_dir: &Path,
+    inferred: Option<String>,
+    dep: &DepSpec,
+    offline: bool,
+) -> Result<String, String> {
+    match dep {
+        DepSpec::Path { path } => {
+            let full = base_dir.join(path).canonicalize().map_err(|e| {
+                format!("local path `{path}` could not be found: {e}")
+            })?;
+            let mpath = full.join("vs.mod");
+            if mpath.is_file() {
+                let target_m = Manifest::load(&mpath)?;
+                if let Some(info) = target_m.module {
+                    return Ok(info.name);
+                }
+            }
+            let fallback = full
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| format!("could not determine module name for `{path}`"))?
+                .to_ascii_lowercase();
+            manifest::validate_module_name(&fallback)?;
+            Ok(fallback)
+        }
+        DepSpec::Git { url, git_ref, dir: subdir } => {
+            if let Some(n) = inferred {
+                return Ok(n);
+            }
+            let checkout = git::fetch_and_checkout(url, git_ref, None, None, None, false, offline)?;
+            let pkg_dir = match subdir {
+                Some(sub) => {
+                    let sd = checkout.dir.join(sub);
+                    if !sd.is_dir() {
+                        return Err(format!("subfolder `{sub}` does not exist in `{url}`"));
+                    }
+                    if !sd.join("vs.mod").is_file() {
+                        let parent_name = checkout
+                            .dir
+                            .join("vs.mod")
+                            .is_file()
+                            .then(|| Manifest::load(&checkout.dir.join("vs.mod")).ok())
+                            .flatten()
+                            .and_then(|m| m.module.map(|i| i.name))
+                            .unwrap_or_else(|| url.rsplit('/').next().unwrap_or("module").to_string());
+                        return Err(format!(
+                            "subfolder `{sub}` has no `vs.mod` (it is a package inside `{parent_name}`, not a module of its own); add `{parent_name}` and import \"{parent_name}/{sub}\""
+                        ));
+                    }
+                    sd
+                }
+                None => checkout.dir.clone(),
+            };
+            let mpath = pkg_dir.join("vs.mod");
+            if !mpath.is_file() {
+                return Err(format!("repository `{url}` has no `vs.mod`"));
+            }
+            let target_m = Manifest::load(&mpath)?;
+            target_m
+                .module
+                .map(|i| i.name)
+                .ok_or_else(|| format!("`{}` has no `name` property", mpath.display()))
+        }
+    }
+}
+
+pub fn cmd_remove(names: &[String]) -> Result<(), String> {
+    if names.is_empty() {
+        return Err("usage: vertex remove NAME...".to_string());
+    }
     let cwd = std::env::current_dir().map_err(|e| format!("could not read current directory: {e}"))?;
     let (dir, mut m) = Manifest::find_from(&cwd)?;
-    if m.dependencies.remove(name).is_none() {
-        return Err(format!("dependency `{name}` not found in `vs.mod`"));
+    for name in names {
+        if !m.remove_dep_text(name)? {
+            return Err(format!("dependency `{name}` not found in `vs.mod`"));
+        }
     }
-    m.cfgs.remove(name);
-    m.options.remove(name);
-    m.save(&dir.join("vs.mod"))?;
     let (_, lock_path) = target_and_lock_roots(&dir);
-    let _ = resolve::resolve(&dir, &m, &lock_path, UpdateMode::Locked, true)?;
-    println!("Removed `{name}` from `vs.mod`");
+    let f = flags();
+    let resolve_opts = ResolveOptions {
+        every_target: true,
+        include_dev: true,
+        locked: f.locked,
+        offline: f.offline,
+    };
+    let _ = resolve::resolve(&dir, &m, &lock_path, UpdateMode::Locked, resolve_opts)?;
+    m.save(&dir.join("vs.mod"))?;
+    for name in names {
+        println!("Removed `{name}` from `vs.mod`");
+    }
     Ok(())
 }
 
-pub fn cmd_update(name: Option<&str>) -> Result<(), String> {
+pub fn cmd_update(names: &[String]) -> Result<(), String> {
     let cwd = std::env::current_dir().map_err(|e| format!("could not read current directory: {e}"))?;
     let (dir, m) = Manifest::find_from(&cwd)?;
     let (_, lock_path) = target_and_lock_roots(&dir);
-    let mode = match name {
-        Some(n) => UpdateMode::One(n.to_string()),
-        None => UpdateMode::All,
+    let f = flags();
+    let mode = if names.is_empty() {
+        UpdateMode::All
+    } else {
+        UpdateMode::Named(names.to_vec())
     };
-    let graph = resolve::resolve(&dir, &m, &lock_path, mode, true)?;
+    let resolve_opts = ResolveOptions {
+        every_target: true,
+        include_dev: true,
+        locked: false,
+        offline: f.offline,
+    };
+    let graph = resolve::resolve(&dir, &m, &lock_path, mode, resolve_opts)?;
     println!("Updated {} dependencies in `vs.sum`", graph.deps.len());
     Ok(())
+}
+
+pub fn cmd_sync() -> Result<(), String> {
+    let cwd = std::env::current_dir().map_err(|e| format!("could not read current directory: {e}"))?;
+    let (dir, _) = Manifest::find_from(&cwd)?;
+    let (_, lock_path) = target_and_lock_roots(&dir);
+    let f = flags();
+    let count = resolve::sync_lockfile(&lock_path, f.offline)?;
+    println!("Synced {count} package(s) from `vs.sum`");
+    Ok(())
+}
+
+pub fn cmd_tree() -> Result<(), String> {
+    let cwd = std::env::current_dir().map_err(|e| format!("could not read current directory: {e}"))?;
+    let (dir, m) = Manifest::find_from(&cwd)?;
+    let (_, lock_path) = target_and_lock_roots(&dir);
+    let f = flags();
+    let resolve_opts = ResolveOptions {
+        every_target: true,
+        include_dev: true,
+        locked: f.locked,
+        offline: f.offline,
+    };
+    let graph = resolve::resolve(&dir, &m, &lock_path, UpdateMode::Locked, resolve_opts)?;
+
+    let root_label = match &m.module {
+        Some(info) => format!("{} v{}", info.name, info.version),
+        None => "(workspace)".to_string(),
+    };
+    println!("{root_label}");
+
+    let mut top_edges: Vec<(String, bool)> = m.deps.keys().map(|k| (k.clone(), false)).collect();
+    for k in m.dev_deps.keys() {
+        if !m.deps.contains_key(k) {
+            top_edges.push((k.clone(), true));
+        }
+    }
+    let mut visited = BTreeSet::new();
+    for (idx, (dep_name, is_dev)) in top_edges.iter().enumerate() {
+        let is_last = idx + 1 == top_edges.len();
+        print_tree_node(dep_name, *is_dev, &graph, "", is_last, &mut visited);
+    }
+    Ok(())
+}
+
+fn print_tree_node(
+    name: &str,
+    is_dev: bool,
+    graph: &ResolvedGraph,
+    prefix: &str,
+    is_last: bool,
+    visited: &mut BTreeSet<String>,
+) {
+    let branch = if is_last { "└── " } else { "├── " };
+    let child_prefix = format!("{prefix}{}", if is_last { "    " } else { "│   " });
+    let dev_tag = if is_dev { " [dev]" } else { "" };
+
+    let Some(dep) = graph.deps.iter().find(|d| d.name == name) else {
+        println!("{prefix}{branch}{name}{dev_tag}");
+        return;
+    };
+    let dup = !visited.insert(name.to_string());
+    let dup_tag = if dup && !dep.direct_deps.is_empty() { " (*)" } else { "" };
+    println!("{prefix}{branch}{} v{} ({}){dev_tag}{dup_tag}", dep.name, dep.version, dep.source);
+    if dup {
+        return;
+    }
+    for (i, child) in dep.direct_deps.iter().enumerate() {
+        print_tree_node(child, false, graph, &child_prefix, i + 1 == dep.direct_deps.len(), visited);
+    }
 }
 
 pub fn cmd_clean() -> Result<(), String> {
@@ -596,32 +838,19 @@ pub fn cmd_clean() -> Result<(), String> {
     Ok(())
 }
 
-/// Where a dependency's metadata is written.
 fn dep_metadata(profile_dir: &Path, dep: &ResolvedDep) -> PathBuf {
-    // Scoped names (`@acme/web`) hold `/`: escape them into one file name.
     let file_name = dep.name.replace('%', "%25").replace('@', "%40").replace('/', "%2F");
-    // A `type macro` module is a program the compiler runs.
     if dep.is_macro {
         return profile_dir.join("deps").join(format!("{file_name}-macros{}", std::env::consts::EXE_SUFFIX));
     }
     profile_dir.join("deps").join(format!("{file_name}.vmeta"))
 }
 
-/// The flag that hands `dep` to the compiler: `--extern` for a library,
-/// `--proc-macro` for a module of procedural macros.
 fn dep_flag(dep: &ResolvedDep, location: &Path) -> [String; 2] {
     let flag = if dep.is_macro { "--proc-macro" } else { "--extern" };
     [flag.to_string(), format!("{}={}", dep.name, location.display())]
 }
 
-/// Builds each dependency once, as its own crate, into metadata
-/// (`deps/<name>.vmeta`), as cargo builds each dependency's `.rmeta`.
-///
-/// That build checks the dependency's bodies, and crates using it load its
-/// metadata instead of parsing it again. Dependencies are built in order,
-/// each against the metadata of those it depends on; a stamp records the
-/// sources and compiler they were built with, so later builds skip them
-/// until either changes.
 fn build_dependencies(graph: &ResolvedGraph, profile_dir: &Path, release: bool) -> Result<(), String> {
     if graph.deps.is_empty() {
         return Ok(());
@@ -663,8 +892,6 @@ fn build_dependencies(graph: &ResolvedGraph, profile_dir: &Path, release: bool) 
             cmd.arg("-O");
         }
         cmd.args(feature_cfgs(&dep.features));
-        // Only what the dependency itself depends on, directly or not: any
-        // other package could import this one, which isn't an extern here.
         for other in dependency_closure(graph, dep)? {
             cmd.args(dep_flag(other, &dep_metadata(profile_dir, other)));
         }
@@ -679,7 +906,6 @@ fn build_dependencies(graph: &ResolvedGraph, profile_dir: &Path, release: bool) 
     Ok(())
 }
 
-/// The dependencies, each after every dependency it has.
 fn build_order(graph: &ResolvedGraph) -> Result<Vec<&ResolvedDep>, String> {
     let mut order: Vec<&ResolvedDep> = Vec::new();
     while order.len() < graph.deps.len() {
@@ -700,8 +926,6 @@ fn build_order(graph: &ResolvedGraph) -> Result<Vec<&ResolvedDep>, String> {
     Ok(order)
 }
 
-/// The packages in `graph` that `dep` depends on, directly or through
-/// others, from their `vs.mod` files. A package without one has none.
 fn dependency_closure<'g>(graph: &'g ResolvedGraph, dep: &ResolvedDep) -> Result<Vec<&'g ResolvedDep>, String> {
     let mut seen: Vec<&ResolvedDep> = Vec::new();
     let mut stack = vec![dep.dir.clone()];
@@ -710,7 +934,7 @@ fn dependency_closure<'g>(graph: &'g ResolvedGraph, dep: &ResolvedDep) -> Result
         if !manifest_path.is_file() {
             continue;
         }
-        for name in Manifest::load(&manifest_path)?.dependencies.keys() {
+        for name in Manifest::load(&manifest_path)?.deps.keys() {
             let Some(found) = graph.deps.iter().find(|d| &d.name == name) else { continue };
             if found.name != dep.name && !seen.iter().any(|d| d.name == found.name) {
                 seen.push(found);
@@ -730,14 +954,10 @@ struct VscInvocation<'a> {
     test: bool,
     gpu_check: bool,
     graph: &'a ResolvedGraph,
-    /// The profile folder holding the dependencies' metadata.
     deps_from: Option<&'a Path>,
     extra_extern: Option<(&'a str, &'a Path)>,
-    /// Whether `extra_extern` is a macro server, passed as `--proc-macro`.
     extra_is_macro: bool,
-    /// `--emit` kinds, when not the default.
     emit: Option<&'a str>,
-    /// The module's features that are on.
     features: &'a [String],
 }
 

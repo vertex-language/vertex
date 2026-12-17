@@ -6,19 +6,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::manifest::GitRefSpec;
 use crate::sha256;
-
-#[derive(Clone, Copy, Debug)]
-pub struct GitRef<'a> {
-    pub rev: Option<&'a str>,
-    pub tag: Option<&'a str>,
-    pub branch: Option<&'a str>,
-}
+use crate::spec;
 
 #[derive(Clone, Debug)]
 pub struct GitCheckout {
     pub rev: String,
     pub dir: PathBuf,
+    pub resolved_tag: Option<String>,
+    pub resolved_branch: Option<String>,
 }
 
 pub fn vertex_home() -> PathBuf {
@@ -27,7 +24,6 @@ pub fn vertex_home() -> PathBuf {
     {
         return PathBuf::from(home);
     }
-    // `USERPROFILE` is Windows' home folder, where `HOME` is usually unset.
     for var in ["HOME", "USERPROFILE"] {
         if let Ok(home) = std::env::var(var)
             && !home.is_empty()
@@ -39,18 +35,28 @@ pub fn vertex_home() -> PathBuf {
 }
 
 /// Ensures `url` is cloned and checked out at the requested ref (or locked
-/// commit SHA), returning the full 40-char commit hash and checkout path.
+/// commit SHA), returning the full 40-char commit hash, resolved tag/branch
+/// kind, and checkout path.
 pub fn fetch_and_checkout(
     url: &str,
-    git_ref: GitRef<'_>,
+    git_ref: &GitRefSpec,
     locked_rev: Option<&str>,
+    locked_tag: Option<&str>,
+    locked_branch: Option<&str>,
     force_update: bool,
+    offline: bool,
 ) -> Result<GitCheckout, String> {
+    spec::validate_git_url(url)?;
     let git_root = vertex_home().join("git");
     let key = &sha256::hash_str(url)[..16];
     let db = git_root.join("db").join(key);
 
     if !db.exists() {
+        if offline {
+            return Err(format!(
+                "git repository `{url}` is not in the local cache (running with `--offline`)"
+            ));
+        }
         fs::create_dir_all(db.parent().unwrap())
             .map_err(|e| format!("could not create git cache dir: {e}"))?;
         let tmp_db = git_root.join("db").join(format!("{key}.tmp.{}", std::process::id()));
@@ -64,18 +70,42 @@ pub fn fetch_and_checkout(
         }
     }
 
-    let rev = if let Some(sha) = locked_rev
-        && !force_update
+    // §7.2: `update` moves `*` and branches; tags and commits stay where they are.
+    let should_refresh = force_update && !git_ref.is_pinned_tag_or_rev();
+
+    let (rev, resolved_tag, resolved_branch) = if let Some(sha) = locked_rev
+        && !should_refresh
     {
         if !commit_exists(&db, sha) {
+            if offline {
+                return Err(format!(
+                    "commit `{sha}` of `{url}` is not in the local cache (running with `--offline`)"
+                ));
+            }
             fetch_origin(&db, url)?;
         }
-        resolve_commit(&db, sha)?
+        let full = resolve_commit(&db, sha)?;
+        let (rtag, rbranch) = match git_ref {
+            GitRefSpec::Tag(t) => (Some(t.clone()), None),
+            GitRefSpec::Branch(b) => (None, Some(b.clone())),
+            GitRefSpec::TagOrBranch(_) => (
+                locked_tag.map(str::to_string),
+                locked_branch.map(str::to_string),
+            ),
+            GitRefSpec::Default | GitRefSpec::Rev(_) => (None, None),
+        };
+        (full, rtag, rbranch)
     } else {
-        if force_update || !try_resolve_ref(&db, git_ref).is_some() {
+        if should_refresh || !try_resolve_local(&db, git_ref) {
+            if offline {
+                return Err(format!(
+                    "ref `{}` of `{url}` is not in the local cache (running with `--offline`)",
+                    git_ref.describe()
+                ));
+            }
             fetch_origin(&db, url)?;
         }
-        resolve_ref(&db, git_ref)?
+        resolve_ref(&db, url, git_ref)?
     };
 
     let short = &rev[..rev.len().min(16)];
@@ -101,7 +131,12 @@ pub fn fetch_and_checkout(
         }
     }
 
-    Ok(GitCheckout { rev, dir: checkout })
+    Ok(GitCheckout {
+        rev,
+        dir: checkout,
+        resolved_tag,
+        resolved_branch,
+    })
 }
 
 fn fetch_origin(db: &Path, url: &str) -> Result<(), String> {
@@ -128,30 +163,50 @@ fn commit_exists(db: &Path, sha: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-fn try_resolve_ref(db: &Path, git_ref: GitRef<'_>) -> Option<String> {
-    // For branch or default HEAD, always prefer fetching on first unresolved
-    // lookup so we don't serve a stale cached branch; only pinned rev/tag
-    // short-circuits without a fetch.
-    if git_ref.rev.is_some() || git_ref.tag.is_some() {
-        resolve_ref(db, git_ref).ok()
-    } else {
-        None
+fn try_resolve_local(db: &Path, git_ref: &GitRefSpec) -> bool {
+    match git_ref {
+        GitRefSpec::Rev(r) => commit_exists(db, r),
+        GitRefSpec::Tag(t) => rev_parse(db, &format!("refs/tags/{t}^{{commit}}")).is_ok(),
+        // For default HEAD, branches, and unresolved `@ref`, refresh when online
+        // unless offline mode is set (handled below).
+        GitRefSpec::Default | GitRefSpec::Branch(_) | GitRefSpec::TagOrBranch(_) => false,
     }
 }
 
-fn resolve_ref(db: &Path, git_ref: GitRef<'_>) -> Result<String, String> {
-    if let Some(r) = git_ref.rev {
-        return resolve_commit(db, r);
+fn resolve_ref(
+    db: &Path,
+    url: &str,
+    git_ref: &GitRefSpec,
+) -> Result<(String, Option<String>, Option<String>), String> {
+    match git_ref {
+        GitRefSpec::Rev(r) => Ok((resolve_commit(db, r)?, None, None)),
+        GitRefSpec::Tag(t) => {
+            let rev = rev_parse(db, &format!("refs/tags/{t}^{{commit}}"))?;
+            Ok((rev, Some(t.clone()), None))
+        }
+        GitRefSpec::Branch(b) => {
+            let rev = rev_parse(db, &format!("refs/heads/{b}^{{commit}}"))?;
+            Ok((rev, None, Some(b.clone())))
+        }
+        GitRefSpec::TagOrBranch(name) => {
+            let tag_rev = rev_parse(db, &format!("refs/tags/{name}^{{commit}}")).ok();
+            let branch_rev = rev_parse(db, &format!("refs/heads/{name}^{{commit}}")).ok();
+            match (tag_rev, branch_rev) {
+                (Some(_), Some(_)) => Err(format!(
+                    "ambiguous ref `{name}` in `{url}`: both a tag and a branch named `{name}` exist; write `tag = \"{name}\"` or `branch = \"{name}\"` in `vs.mod`"
+                )),
+                (Some(rev), None) => Ok((rev, Some(name.clone()), None)),
+                (None, Some(rev)) => Ok((rev, None, Some(name.clone()))),
+                (None, None) => Err(format!(
+                    "could not find tag or branch `{name}` in `{url}`"
+                )),
+            }
+        }
+        GitRefSpec::Default => {
+            let rev = rev_parse(db, "HEAD^{commit}")?;
+            Ok((rev, None, None))
+        }
     }
-    if let Some(t) = git_ref.tag {
-        let spec = format!("refs/tags/{t}^{{commit}}");
-        return rev_parse(db, &spec);
-    }
-    if let Some(b) = git_ref.branch {
-        let spec = format!("refs/heads/{b}^{{commit}}");
-        return rev_parse(db, &spec);
-    }
-    rev_parse(db, "HEAD^{commit}")
 }
 
 fn resolve_commit(db: &Path, rev: &str) -> Result<String, String> {
@@ -174,9 +229,6 @@ fn rev_parse(db: &Path, spec: &str) -> Result<String, String> {
 
 fn run_git(args: &[&str], cwd: Option<&Path>) -> Result<(), String> {
     let mut cmd = Command::new("git");
-    // Check sources out byte for byte as committed: Git for Windows turns
-    // LF into CRLF by default, which would change every checksum in `vs.sum`.
-    // (`clone -c` keeps the setting in the new checkout for its `checkout`.)
     cmd.args(["-c", "core.autocrlf=false"]);
     cmd.args(args);
     cmd.env("GIT_TERMINAL_PROMPT", "0");

@@ -113,7 +113,7 @@ An import path says who owns the code it names:
 
 | Path | Names | Example |
 | --- | --- | --- |
-| A bare name | The Vertex project: a standard library package, or a package of an official module named by a `require` line | `"fs"`, `"sync/atomic"`, `"http"` |
+| A bare name | The Vertex project: a standard library package, or a package of an official module declared in `deps` | `"fs"`, `"sync/atomic"`, `"http"` |
 | `@scope/name` | A community module's package, under its owner's scope | `"@acme/web"`, `"@acme/web/router"` |
 | `./` or `../` | This module's own folders, relative to the importing package | `"./geometry"`, `"../shared"` |
 
@@ -121,18 +121,17 @@ There's no `std/` prefix: only the Vertex project can publish bare names, so the
 collide with std. A module can also import its own packages by its own name.
 
 > [!NOTE]
-> Use `vertex new`, `vertex run`, `vertex build`, `vertex test`, and
-> `vertex add` (`--path` or `--git`) to work with modules (`vs.mod` and
-> `vs.sum`); `vertex run file.vs` runs a single file without a manifest.
-> `vs.mod` is written as Go's `go.mod` is: `module geo`, `version 0.1.0`, `type macro`
-> for a procedural-macro module, `feature NAME [default] [= item…]` for optional features
-> (unifying across the dependency graph as in Cargo, enabled via `--features`,
-> `--all-features`, `--no-default-features` or `require … optional features a,b nodefault`),
-> `require NAME git URL [tag|branch|rev|dir VALUE]` or `require NAME path DIR`
-> lines (or a `require ( … )` block), `link` for native libraries, and `//` comments.
-> A `require`, block or `link` for some platforms only takes `@cfg(...)` before it,
-> as in source (`@cfg(target_os = "windows") require windows git …`); it may test
-> only the target (`target_os`, `target_family`, `target_arch`, `unix`, `windows`, …).
+> Use `vertex new`, `vertex run`, `vertex build`, `vertex test`,
+> `vertex add`, `vertex rm`, `vertex update`, `vertex sync`, and `vertex tree`
+> to work with modules (`vs.mod` and `vs.sum`); `vertex run file.vs` runs a
+> single file without a manifest.
+> `vs.mod` and `vs.sum` use a static subset of Apple Pkl: `name = "geo"`,
+> `version = "0.1.0"`, `kind = "macro"` for a procedural-macro module,
+> `features { ... }` + `defaultFeatures { ... }` for optional features
+> (unifying across the dependency graph, enabled via `-F`/`--features`,
+> `--all-features`, `--no-default` or dependency blocks), `deps { ... }` /
+> `devDeps { ... }` / `patch { ... }`, `links { ... }` for native libraries,
+> `target { macos { ... } }` for platform-specific deps and links, and `//` comments.
 > `vsc` stays available for build systems (`--extern NAME=PATH`, `--proc-macro NAME=PATH`,
 > `--test`, `--module-type=lib|proc-macro`) and automatically loads `core`, `alloc` and `std`
 > (`"fs"`, `"io"`, `"bytes"`, `"net"`, `"task"`, `"thread"`, `"sync"`, `"macros"`,
@@ -2661,7 +2660,7 @@ and can't be defined as macros.
 
 ### Procedural macros
 
-A module whose `vs.mod` contains `type macro` compiles to a host procedural-macro server
+A module whose `vs.mod` sets `kind = "macro"` compiles to a host procedural-macro server
 (Cargo's `proc-macro = true`). Its public functions take and return `macros.TokenStream`
 (from the standard library's `"macros"` package, which carries `line_break_before` on each
 token and also works outside a running macro, so there is no `proc-macro2`) and are marked

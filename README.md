@@ -337,43 +337,52 @@ scope, and `"./geometry"` or `"../shared"` is one of your own module's folders.
 Add other modules as git or path dependencies:
 
 ```bash
-vertex add sample --git https://github.com/vertex-language/sample --tag v0.1.0
-vertex add @acme/log --path ../log
+vertex add sample@v0.1.0
+vertex add ../log
 vertex build --release
 vertex update
 ```
 
-`vs.mod` is one directive per line, as in Go's `go.mod`, with `//` comments.
-`vertex add` and `vertex remove` change only the `require` lines:
+`vs.mod` uses a static subset of [Apple Pkl](https://pkl-lang.org) — blocks and
+`key = value`, with `//` comments. `vertex add` and `vertex remove` change only
+the entries they touch:
 
+```pkl
+name = "geo"
+version = "0.1.0"
+vertex = "0.2"
+
+deps {
+    sample = "v0.1.0"
+    ["@acme/log"] { path = "../log" }
+}
 ```
-module geo
-version 0.1.0
-vertex 0.1
 
-require sample git https://github.com/vertex-language/sample tag v0.1.0
-require @acme/log path ../log
-```
+Bare names resolve to `github.com/vertex-language/<name>`, `@owner/repo`
+resolves to GitHub, and `gl:` / `cb:` or full URLs target other hosts.
+`vs.sum` locks each git dependency to a commit, its SHA-256 checksum, and its
+direct dependencies; path dependencies are read from disk as they are.
 
-`require ( … )` groups several, one per line. A git dependency takes `tag`,
-`branch`, `rev` or `dir` after its URL. `vs.sum` locks each git dependency to a
-commit and a SHA-256 checksum, one line per module; path dependencies are read
-from disk as they are.
+Platform-specific dependencies and native libraries live in a `target` block
+using short names (`macos`, `linux`, `windows`, `unix`, `aarch64`, `x86_64`, …)
+or cfg expressions:
 
-A dependency or native library that only some platforms need takes the same
-`@cfg(...)` as source does, on its line, on a line of its own above it, or on a
-`require (` block:
-
-```
-@cfg(target_os = "macos") require darwin git https://github.com/vertex-language/darwin
-@cfg(target_os = "windows") require windows git https://github.com/vertex-language/windows
-@cfg(target_os = "macos") link AppKit
+```pkl
+target {
+    macos {
+        links { "AppKit" }
+        deps { darwin = "*" }
+    }
+    windows {
+        deps { windows = "*" }
+    }
+}
 ```
 
 A build fetches and compiles only the dependencies for its target, and the
-code importing them carries the same `@cfg`. `vs.sum` still locks all of
-them, so it's the same file on every platform: `vertex add NAME … --cfg
-'target_os = "windows"'` writes such a line.
+code importing them carries the matching `@cfg`. `vs.sum` still locks all of
+them, so it's the same file on every platform: `vertex add windows --target windows`
+writes such an entry.
 
 ## Call C code
 

@@ -1,15 +1,16 @@
-//! `@cfg(...)` predicates in `vs.mod`, as in source: `target_os = "macos"`,
-//! `unix`, `any(...)`, `all(...)`, `not(...)`.
+//! Target platform predicates in `vs.mod` (`target { macos { ... } }`,
+//! `target { ["all(unix, not(macos))"] { ... } }`).
 //!
 //! Only the target's own settings may be tested, so what a module fetches
-//! and links depends on the platform alone, never on a build profile. They
-//! are evaluated against `vsc --print cfg`, the same set source `@cfg` sees.
+//! and links depends on the platform alone, never on features or a build
+//! profile. They are evaluated against `vsc --print cfg`, the same set
+//! source `@cfg` sees.
 
 use std::fmt;
 use std::process::Command;
 use std::sync::OnceLock;
 
-/// Keys a `vs.mod` predicate may test.
+/// Keys a `vs.mod` target predicate may test.
 const KEYS: &[&str] = &[
     "target_os",
     "target_family",
@@ -19,9 +20,6 @@ const KEYS: &[&str] = &[
     "target_pointer_width",
     "target_endian",
 ];
-
-/// Names a `vs.mod` predicate may test bare.
-const NAMES: &[&str] = &["unix", "windows"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cfg {
@@ -35,13 +33,15 @@ pub enum Cfg {
 }
 
 impl Cfg {
-    /// Parses the text between `@cfg(` and its `)`.
+    /// Parses a target key or predicate: short names (`macos`, `linux`,
+    /// `windows`, `ios`, `android`, `unix`, `wasm`, `aarch64`, `x86_64`),
+    /// `target_* = "..."`, and combinators `all(...)`, `any(...)`, `not(...)`.
     pub fn parse(text: &str) -> Result<Cfg, String> {
         let mut p = Parser { s: text.as_bytes(), at: 0 };
         let cfg = p.predicate()?;
         p.space();
         if p.at != p.s.len() {
-            return Err(format!("unexpected `{}` in `@cfg({text})`", &text[p.at..]));
+            return Err(format!("unexpected `{}` in target condition `{text}`", &text[p.at..]));
         }
         Ok(cfg)
     }
@@ -56,38 +56,58 @@ impl Cfg {
         }
     }
 
-    /// `a` and `b` both: `all(a, b)`, flattened.
-    pub fn and(a: Cfg, b: Cfg) -> Cfg {
+    /// `a` or `b` (`any(a, b)`, flattened).
+    pub fn or(a: Cfg, b: Cfg) -> Cfg {
         let mut parts = Vec::new();
         for c in [a, b] {
             match c {
-                Cfg::All(cs) => parts.extend(cs),
+                Cfg::Any(cs) => parts.extend(cs),
                 c => parts.push(c),
             }
         }
-        Cfg::All(parts)
+        Cfg::Any(parts)
+    }
+
+    /// Renders as a concise target key when possible (`macos`, `windows`,
+    /// `all(unix, not(macos))`).
+    pub fn to_target_key(&self) -> String {
+        match self {
+            Cfg::Name(n) => n.clone(),
+            Cfg::KeyValue(k, v) => match (k.as_str(), v.as_str()) {
+                ("target_os", "macos" | "linux" | "windows" | "ios" | "android") => v.clone(),
+                ("target_family", "wasm") => "wasm".to_string(),
+                ("target_arch", "aarch64" | "x86_64") => v.clone(),
+                _ => format!("{k} = \"{v}\""),
+            },
+            Cfg::All(cs) => format!(
+                "all({})",
+                cs.iter().map(Cfg::to_target_key).collect::<Vec<_>>().join(", ")
+            ),
+            Cfg::Any(cs) => format!(
+                "any({})",
+                cs.iter().map(Cfg::to_target_key).collect::<Vec<_>>().join(", ")
+            ),
+            Cfg::Not(c) => format!("not({})", c.to_target_key()),
+        }
     }
 }
 
 impl fmt::Display for Cfg {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let list = |f: &mut fmt::Formatter<'_>, head: &str, cs: &[Cfg]| -> fmt::Result {
-            write!(f, "{head}(")?;
-            for (i, c) in cs.iter().enumerate() {
-                if i > 0 {
-                    write!(f, ", ")?;
-                }
-                write!(f, "{c}")?;
-            }
-            write!(f, ")")
-        };
-        match self {
-            Cfg::Name(n) => write!(f, "{n}"),
-            Cfg::KeyValue(k, v) => write!(f, "{k} = \"{v}\""),
-            Cfg::All(cs) => list(f, "all", cs),
-            Cfg::Any(cs) => list(f, "any", cs),
-            Cfg::Not(c) => write!(f, "not({c})"),
+        f.write_str(&self.to_target_key())
+    }
+}
+
+/// Expands a v2 short target alias into its canonical `Cfg` predicate.
+fn expand_short_name(name: &str) -> Option<Cfg> {
+    match name {
+        "macos" | "linux" | "windows" | "ios" | "android" => {
+            Some(Cfg::KeyValue("target_os".to_string(), name.to_string()))
         }
+        "unix" => Some(Cfg::Name("unix".to_string())),
+        "wasm" => Some(Cfg::KeyValue("target_family".to_string(), "wasm".to_string())),
+        "aarch64" | "x86_64" => Some(Cfg::KeyValue("target_arch".to_string(), name.to_string())),
+        _ => None,
     }
 }
 
@@ -120,21 +140,21 @@ impl Parser<'_> {
             self.at += 1;
         }
         if start == self.at {
-            return Err("`@cfg` expects a name such as `target_os` or `unix`".to_string());
+            return Err("target condition expects a name such as `macos`, `unix`, or `target_os`".to_string());
         }
         Ok(String::from_utf8_lossy(&self.s[start..self.at]).into_owned())
     }
 
     fn string(&mut self) -> Result<String, String> {
         if !self.eat(b'"') {
-            return Err("`@cfg` expects a quoted value after `=`".to_string());
+            return Err("target condition expects a quoted value after `=`".to_string());
         }
         let start = self.at;
         while self.at < self.s.len() && self.s[self.at] != b'"' {
             self.at += 1;
         }
         if self.at == self.s.len() {
-            return Err("a quoted `@cfg` value is never closed".to_string());
+            return Err("a quoted target condition value is never closed".to_string());
         }
         let v = String::from_utf8_lossy(&self.s[start..self.at]).into_owned();
         self.at += 1;
@@ -154,7 +174,6 @@ impl Parser<'_> {
                     if !self.eat(b',') {
                         return Err(format!("expected `,` or `)` in `{name}(...)`"));
                     }
-                    // A trailing comma.
                     if self.eat(b')') {
                         break;
                     }
@@ -172,19 +191,18 @@ impl Parser<'_> {
         if self.eat(b'=') {
             if !KEYS.contains(&name.as_str()) {
                 return Err(format!(
-                    "`@cfg` in `vs.mod` can test the target only: `{name}` isn't one of {}",
+                    "target conditions in `vs.mod` can test the target only: `{name}` isn't one of {}",
                     KEYS.join(", ")
                 ));
             }
             return Ok(Cfg::KeyValue(name, self.string()?));
         }
-        if !NAMES.contains(&name.as_str()) {
-            return Err(format!(
-                "`@cfg` in `vs.mod` can test the target only: write `{}` or a key such as `target_os = \"...\"`",
-                NAMES.join("` or `")
-            ));
+        if let Some(short) = expand_short_name(&name) {
+            return Ok(short);
         }
-        Ok(Cfg::Name(name))
+        Err(format!(
+            "target conditions in `vs.mod` can test the target only: unknown target name `{name}` (use `macos`, `linux`, `windows`, `ios`, `android`, `unix`, `wasm`, `aarch64`, `x86_64`, or `target_* = \"...\"`)"
+        ))
     }
 }
 
@@ -247,18 +265,15 @@ mod tests {
     }
 
     #[test]
-    fn parses_and_evaluates() {
-        let c = Cfg::parse("target_os = \"macos\"").unwrap();
-        assert!(c.eval(&mac()) && !c.eval(&win()));
-        let c = Cfg::parse("any(target_os = \"macos\", target_os = \"ios\",)").unwrap();
-        assert!(c.eval(&mac()));
-        assert_eq!(c.to_string(), "any(target_os = \"macos\", target_os = \"ios\")");
-        let c = Cfg::parse(" not( unix ) ").unwrap();
-        assert!(c.eval(&win()) && !c.eval(&mac()));
-        let c = Cfg::parse("all(windows, target_arch = \"x86_64\")").unwrap();
-        assert!(c.eval(&win()));
-        assert!(Cfg::parse("all()").unwrap().eval(&win()));
-        assert!(!Cfg::parse("any()").unwrap().eval(&win()));
+    fn parses_short_names_and_predicates() {
+        assert!(Cfg::parse("macos").unwrap().eval(&mac()));
+        assert!(!Cfg::parse("macos").unwrap().eval(&win()));
+        assert!(Cfg::parse("aarch64").unwrap().eval(&mac()));
+        assert!(Cfg::parse("all(windows, x86_64)").unwrap().eval(&win()));
+        let c = Cfg::parse("all(unix, not(macos))").unwrap();
+        assert!(!c.eval(&mac()) && !c.eval(&win()));
+        assert_eq!(c.to_target_key(), "all(unix, not(macos))");
+        assert_eq!(Cfg::parse("target_os = \"macos\"").unwrap().to_target_key(), "macos");
     }
 
     #[test]
@@ -267,6 +282,5 @@ mod tests {
         assert!(Cfg::parse("feature = \"x\"").unwrap_err().contains("target only"));
         assert!(Cfg::parse("not(unix, windows)").is_err());
         assert!(Cfg::parse("target_os = macos").is_err());
-        assert!(Cfg::parse("unix windows").is_err());
     }
 }

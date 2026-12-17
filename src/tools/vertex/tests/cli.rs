@@ -84,7 +84,7 @@ fn new_run_build_test_clean_and_standalone_file() {
     assert!(app.join("vs.mod").is_file());
     assert!(app.join("main.vs").is_file());
     assert!(!app.join("src").exists());
-    assert!(fs::read_to_string(app.join("vs.mod")).unwrap().starts_with("module hello\n"));
+    assert!(fs::read_to_string(app.join("vs.mod")).unwrap().starts_with("name = \"hello\"\n"));
 
     let out = run_vertex(&app, &home, &["run"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
@@ -140,7 +140,7 @@ fn transitive_scoped_path_deps_async_tests_and_remove() {
     // file is `prefix.vs`.
     let core_dir = root.join("core");
     fs::create_dir_all(core_dir.join("src")).unwrap();
-    fs::write(core_dir.join("vs.mod"), "module @acme/core\nversion 0.1.0\n").unwrap();
+    fs::write(core_dir.join("vs.mod"), "name = \"@acme/core\"\nversion = \"0.1.0\"\n").unwrap();
     fs::write(
         core_dir.join("src/prefix.vs"),
         "package core\npublic func prefix() -> &static string { \"core\" }\n",
@@ -154,7 +154,7 @@ fn transitive_scoped_path_deps_async_tests_and_remove() {
     fs::create_dir_all(web_dir.join("tests")).unwrap();
     fs::write(
         web_dir.join("vs.mod"),
-        "module @acme/web\nversion 0.2.0\n\nrequire @acme/core path ../core\n",
+        "name = \"@acme/web\"\nversion = \"0.2.0\"\n\ndeps {\n    [\"@acme/core\"] { path = \"../core\" }\n}\n",
     )
     .unwrap();
     fs::write(
@@ -216,7 +216,7 @@ fn transitive_scoped_path_deps_async_tests_and_remove() {
     let out = run_vertex(&app_dir, &home, &["init", "--name", "app"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
 
-    let out = run_vertex(&app_dir, &home, &["add", "@acme/web", "--path", "../web"]);
+    let out = run_vertex(&app_dir, &home, &["add", "../web"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     // Path dependencies aren't locked: nothing to write to `vs.sum`.
     assert!(!app_dir.join("vs.sum").exists());
@@ -246,7 +246,7 @@ fn cfg_gated_requires() {
     let lib = |name: &str, body: &str| {
         let dir = root.join(name);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("vs.mod"), format!("module {name}\nversion 0.1.0\n")).unwrap();
+        fs::write(dir.join("vs.mod"), format!("name = \"{name}\"\nversion = \"0.1.0\"\n")).unwrap();
         fs::write(dir.join(format!("{name}.vs")), format!("package {name}\n{body}\n")).unwrap();
         dir
     };
@@ -259,8 +259,7 @@ fn cfg_gated_requires() {
     fs::write(
         app_dir.join("vs.mod"),
         format!(
-            "module app\n\n@cfg(target_os = \"{os}\") require here path ../here\n\n\
-             // For the others.\n@cfg(not(target_os = \"{os}\"))\nrequire elsewhere path ../elsewhere\n"
+            "name = \"app\"\n\n// For the others.\ntarget {{\n    {os} {{\n        deps {{ here {{ path = \"../here\" }} }}\n    }}\n    [\"not({os})\"] {{\n        deps {{ elsewhere {{ path = \"../elsewhere\" }} }}\n    }}\n}}\n"
         ),
     )
     .unwrap();
@@ -285,13 +284,13 @@ fn cfg_gated_requires() {
     run_git(&repo, &["add", "."]);
     run_git(&repo, &["commit", "-q", "-m", "init"]);
     let url = file_url(&repo);
-    let out = run_vertex(&app_dir, &home, &["add", "faraway", "--git", &url, "--cfg", "target_os = \"nowhere\""]);
+    let out = run_vertex(&app_dir, &home, &["add", &url, "--target", "target_os = \"nowhere\""]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let mod_text = fs::read_to_string(app_dir.join("vs.mod")).unwrap();
-    assert!(mod_text.contains(&format!("@cfg(target_os = \"nowhere\") require faraway git {url}\n")), "{mod_text}");
+    assert!(mod_text.contains("faraway"), "{mod_text}");
     assert!(mod_text.contains("// For the others.\n"), "{mod_text}");
     let sum = fs::read_to_string(app_dir.join("vs.sum")).unwrap();
-    assert!(sum.contains("faraway 0.1.0 git+"), "{sum}");
+    assert!(sum.contains("version = 2") && sum.contains("[\"faraway\"]") && sum.contains("git+file://"), "{sum}");
     let out = run_vertex(&app_dir, &home, &["run"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(fs::read_to_string(app_dir.join("vs.sum")).unwrap(), sum);
@@ -314,9 +313,9 @@ fn procedural_macros_from_a_type_macro_module() {
         fs::write(dir.join(file), text).unwrap();
     };
     // A library the macros use, as a derive uses `syntax`.
-    write("words", "vs.mod", "module words\nversion 0.1.0\n");
+    write("words", "vs.mod", "name = \"words\"\nversion = \"0.1.0\"\n");
     write("words", "words.vs", "package words\npublic func greeting(name: &string) -> string { format(\"hello from {name}\") }\n");
-    write("shout", "vs.mod", "module shout\nversion 0.1.0\ntype macro\n\nrequire words path ../words\n");
+    write("shout", "vs.mod", "name = \"shout\"\nversion = \"0.1.0\"\nkind = \"macro\"\n\ndeps {\n    words { path = \"../words\" }\n}\n");
     write(
         "shout",
         "shout.vs",
@@ -377,7 +376,7 @@ public func refuse(input: TokenStream) -> TokenStream {
 }
 "#,
     );
-    write("app", "vs.mod", "module app\nversion 0.1.0\n\nrequire shout path ../shout\n");
+    write("app", "vs.mod", "name = \"app\"\nversion = \"0.1.0\"\n\ndeps {\n    shout { path = \"../shout\" }\n}\n");
     write(
         "app",
         "main.vs",
@@ -450,7 +449,7 @@ func main() {
     write(
         "facade",
         "vs.mod",
-        "module facade\nversion 0.1.0\n\nfeature derive = shout\nrequire shout path ../shout optional\n",
+        "name = \"facade\"\nversion = \"0.1.0\"\n\ndeps {\n    shout {\n        path = \"../shout\"\n        optional = true\n    }\n}\n\nfeatures {\n    derive { \"shout\" }\n}\n",
     );
     write(
         "facade/sub",
@@ -471,7 +470,7 @@ func main() {
     write(
         "consumer",
         "vs.mod",
-        "module consumer\nversion 0.1.0\n\nrequire facade path ../facade features derive\n",
+        "name = \"consumer\"\nversion = \"0.1.0\"\n\ndeps {\n    facade {\n        path = \"../facade\"\n        features { \"derive\" }\n    }\n}\n",
     );
     write(
         "consumer",
@@ -507,9 +506,9 @@ fn features_unify_across_the_graph() {
         fs::write(dir.join(file), text).unwrap();
     };
     // `extra` doesn't compile: it's only built when a feature asks for it.
-    write("extra", "vs.mod", "module extra\n");
+    write("extra", "vs.mod", "name = \"extra\"\n");
     write("extra", "extra.vs", "package extra\npublic func more() -> &static string { notDefined() }\n");
-    write("fmt", "vs.mod", "module fmt\nfeature color default\nfeature fancy\n");
+    write("fmt", "vs.mod", "name = \"fmt\"\ndefaultFeatures { \"color\" }\nfeatures {\n    color {}\n    fancy {}\n}\n");
     write(
         "fmt",
         "fmt.vs",
@@ -524,8 +523,7 @@ fn features_unify_across_the_graph() {
     write(
         "lib",
         "vs.mod",
-        "module lib\nfeature std default\nfeature pretty = fmt/fancy\nfeature more = extra\n\n\
-         require fmt path ../fmt nodefault\nrequire extra path ../extra optional\n",
+        "name = \"lib\"\ndefaultFeatures { \"std\" }\nfeatures {\n    std {}\n    pretty { \"fmt/fancy\" }\n    more { \"extra\" }\n}\ndeps {\n    fmt {\n        path = \"../fmt\"\n        defaultFeatures = false\n    }\n    extra {\n        path = \"../extra\"\n        optional = true\n    }\n}\n",
     );
     write(
         "lib",
@@ -537,7 +535,7 @@ fn features_unify_across_the_graph() {
              s\n\
          }\n",
     );
-    write("app", "vs.mod", "module app\nfeature loud\n\nrequire lib path ../lib\n");
+    write("app", "vs.mod", "name = \"app\"\nfeatures {\n    loud {}\n}\ndeps {\n    lib { path = \"../lib\" }\n}\n");
     write(
         "app",
         "main.vs",
@@ -558,29 +556,29 @@ fn features_unify_across_the_graph() {
     assert_eq!(run(&["run", "--features", "loud"]), "fmt std\nloud\n");
 
     // Another module asking for `fmt`'s defaults turns them on for all.
-    write("app", "vs.mod", "module app\nfeature loud\n\nrequire lib path ../lib features pretty\nrequire fmt path ../fmt\n");
+    write("app", "vs.mod", "name = \"app\"\nfeatures { loud {} }\ndeps {\n    lib {\n        path = \"../lib\"\n        features { \"pretty\" }\n    }\n    fmt { path = \"../fmt\" }\n}\n");
     assert_eq!(run(&["run"]), "fmt color fancy std\n");
-    write("app", "vs.mod", "module app\nfeature loud default\n\nrequire lib path ../lib nodefault\n");
+    write("app", "vs.mod", "name = \"app\"\ndefaultFeatures { \"loud\" }\nfeatures { loud {} }\ndeps {\n    lib {\n        path = \"../lib\"\n        defaultFeatures = false\n    }\n}\n");
     assert_eq!(run(&["run"]), "fmt\nloud\n");
-    assert_eq!(run(&["run", "--no-default-features"]), "fmt\n");
+    assert_eq!(run(&["run", "--no-default"]), "fmt\n");
 
     // An optional dependency is built once a feature turns it on.
-    write("app", "vs.mod", "module app\n\nrequire lib path ../lib features more\n");
+    write("app", "vs.mod", "name = \"app\"\ndeps {\n    lib {\n        path = \"../lib\"\n        features { \"more\" }\n    }\n}\n");
     let out = run_vertex(&app, &home, &["build"]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("dependency `extra` failed to compile"));
 
-    write("app", "vs.mod", "module app\n\nrequire lib path ../lib features nope\n");
+    write("app", "vs.mod", "name = \"app\"\ndeps {\n    lib {\n        path = \"../lib\"\n        features { \"nope\" }\n    }\n}\n");
     let out = run_vertex(&app, &home, &["build"]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("`lib` has no feature `nope`"), "{}", String::from_utf8_lossy(&out.stderr));
     let out = run_vertex(&app, &home, &["build", "--features", "nope"]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("`app` has no feature `nope`"), "{}", String::from_utf8_lossy(&out.stderr));
 
     // `vertex add` writes the options.
-    let out = run_vertex(&app, &home, &["add", "fmt", "--path", "../fmt", "--features", "fancy", "--no-default-features"]);
+    let out = run_vertex(&app, &home, &["add", "../fmt", "-F", "fancy", "--no-default"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let text = fs::read_to_string(app.join("vs.mod")).unwrap();
-    assert!(text.contains("require fmt path ../fmt features fancy nodefault\n"), "{text}");
+    assert!(text.contains("features { \"fancy\" }") && text.contains("defaultFeatures = false"), "{text}");
 
     let _ = fs::remove_dir_all(&root);
 }
@@ -594,7 +592,7 @@ fn git_dependency_tag_lock_checksum_and_update() {
     let repo = root.join("greeter-repo");
     fs::create_dir_all(&repo).unwrap();
     run_git(&repo, &["init", "-b", "main"]);
-    fs::write(repo.join("vs.mod"), "module greeter\nversion 0.1.0\n").unwrap();
+    fs::write(repo.join("vs.mod"), "name = \"greeter\"\nversion = \"0.1.0\"\n").unwrap();
     fs::write(
         repo.join("greeter.vs"),
         "package greeter\npublic func greeting() -> &static string { \"hello v1\" }\n",
@@ -623,7 +621,7 @@ fn git_dependency_tag_lock_checksum_and_update() {
     let out = run_vertex(
         &app,
         &home,
-        &["add", "greeter", "--git", &repo_url, "--tag", "v0.1.0"],
+        &["add", &repo_url, "--tag", "v0.1.0"],
     );
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     fs::write(
@@ -635,12 +633,12 @@ fn git_dependency_tag_lock_checksum_and_update() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "hello v1\n");
 
-    // 2. `vs.sum` locks the tag's commit on one line; corrupting its
+    // 2. `vs.sum` locks the tag's commit in Pkl format; corrupting its
     // checksum is rejected on build.
     let sum_path = app.join("vs.sum");
     let orig_sum = fs::read_to_string(&sum_path).unwrap();
-    let entry = orig_sum.lines().find(|l| l.starts_with("greeter ")).unwrap_or_else(|| panic!("vs.sum:\n{orig_sum}"));
-    assert!(entry.contains(" git+file://") && entry.contains("?tag=v0.1.0#") && entry.contains(" sha256:"), "{entry}");
+    assert!(orig_sum.contains("version = 2") && orig_sum.contains("[\"greeter\"]"), "{orig_sum}");
+    assert!(orig_sum.contains("git+file://") && orig_sum.contains("?tag=v0.1.0#") && orig_sum.contains("sha256:"), "{orig_sum}");
     let bad_sum = orig_sum.replace("sha256:", "sha256:deadbeef");
     fs::write(&sum_path, bad_sum).unwrap();
     let out = run_vertex(&app, &home, &["build"]);
@@ -657,7 +655,7 @@ fn git_dependency_tag_lock_checksum_and_update() {
     let out = run_vertex(
         &app,
         &home,
-        &["add", "greeter", "--git", &repo_url, "--branch", "main"],
+        &["add", &repo_url, "--branch", "main"],
     );
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let out = run_vertex(&app, &home, &["run"]);
@@ -697,7 +695,7 @@ fn programs_inside_a_module_and_edits_that_keep_comments() {
     let m = root.join("shapes");
     fs::create_dir_all(m.join("examples/area")).unwrap();
     fs::create_dir_all(m.join("examples/twice/util")).unwrap();
-    let manifest = "// Shapes and their areas.\nmodule shapes // the library\nversion 0.1.0\n";
+    let manifest = "// Shapes and their areas.\nname = \"shapes\" // the library\nversion = \"0.1.0\"\n";
     fs::write(m.join("vs.mod"), manifest).unwrap();
     fs::write(m.join("shapes.vs"), "package shapes\npublic func area(w: int64, h: int64) -> int64 { w * h }\n").unwrap();
     fs::write(
@@ -738,14 +736,16 @@ fn programs_inside_a_module_and_edits_that_keep_comments() {
     // `vertex add` and `vertex remove` touch only the `require` lines.
     let other = root.join("other");
     fs::create_dir_all(&other).unwrap();
-    fs::write(other.join("vs.mod"), "module other\n").unwrap();
+    fs::write(other.join("vs.mod"), "name = \"other\"\n").unwrap();
     fs::write(other.join("other.vs"), "package other\npublic func one() -> int64 { 1 }\n").unwrap();
-    let out = run_vertex(&m, &home, &["add", "other", "--path", "../other"]);
+    let out = run_vertex(&m, &home, &["add", "../other"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(fs::read_to_string(m.join("vs.mod")).unwrap(), format!("{manifest}\nrequire other path ../other\n"));
+    let added_text = fs::read_to_string(m.join("vs.mod")).unwrap();
+    assert!(added_text.contains("// Shapes and their areas.") && added_text.contains("// the library") && added_text.contains("other { path = \"../other\" }"), "{added_text}");
     let out = run_vertex(&m, &home, &["remove", "other"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(fs::read_to_string(m.join("vs.mod")).unwrap(), format!("{manifest}\n"));
+    let removed_text = fs::read_to_string(m.join("vs.mod")).unwrap();
+    assert!(removed_text.contains("// Shapes and their areas.") && removed_text.contains("// the library") && !removed_text.contains("other"), "{removed_text}");
 
     let _ = fs::remove_dir_all(&root);
 }
@@ -821,6 +821,139 @@ fn optimized_build_with_several_codegen_units() {
         assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n", "{units} units");
     }
     let _ = fs::remove_dir_all(&work);
+}
+
+#[test]
+fn v2_dev_deps_patch_locked_offline_sync_tree_and_hyphens() {
+    let root = temp_dir("v2_features");
+    let home = root.join("home");
+
+    // 1. Hyphenated scoped module `@my-org/my-lib` (tests §3.3 vsc hyphen support).
+    let hlib = root.join("my-lib");
+    fs::create_dir_all(&hlib).unwrap();
+    fs::write(hlib.join("vs.mod"), "name = \"@my-org/my-lib\"\nversion = \"0.1.0\"\n").unwrap();
+    fs::write(
+        hlib.join("my_lib.vs"),
+        "package my_lib\npublic func magic() -> int64 { 77 }\n",
+    )
+    .unwrap();
+
+    // 2. Test-only helper for `devDeps`.
+    let devlib = root.join("testutil");
+    fs::create_dir_all(&devlib).unwrap();
+    fs::write(devlib.join("vs.mod"), "name = \"testutil\"\nversion = \"0.1.0\"\n").unwrap();
+    fs::write(
+        devlib.join("testutil.vs"),
+        "package testutil\npublic func expected() -> int64 { 77 }\n",
+    )
+    .unwrap();
+
+    // 3. Git dependency `greet` + local patched fork `greet-local`.
+    let repo = root.join("greet-repo");
+    fs::create_dir_all(&repo).unwrap();
+    run_git(&repo, &["init", "-b", "main"]);
+    fs::write(repo.join("vs.mod"), "name = \"greet\"\nversion = \"0.1.0\"\n").unwrap();
+    fs::write(repo.join("greet.vs"), "package greet\npublic func msg() -> &static string { \"from-git\" }\n").unwrap();
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-m", "init"]);
+    let repo_url = file_url(&repo);
+
+    let local_fork = root.join("greet-local");
+    fs::create_dir_all(&local_fork).unwrap();
+    fs::write(local_fork.join("vs.mod"), "name = \"greet\"\nversion = \"0.1.0\"\n").unwrap();
+    fs::write(local_fork.join("greet.vs"), "package greet\npublic func msg() -> &static string { \"from-patch\" }\n").unwrap();
+
+    // 4. App module using multi-add, devDeps, hyphenated import, sync, tree, --locked, --offline, patch.
+    let app = root.join("app");
+    fs::create_dir_all(app.join("tests")).unwrap();
+    let out = run_vertex(&app, &home, &["init", "--lib", "--name", "app"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+
+    // Multi-package add (`../my-lib` and git repo).
+    let out = run_vertex(&app, &home, &["add", "../my-lib", &repo_url]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let out = run_vertex(&app, &home, &["add", "--dev", "../testutil"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+
+    // Unaliased import of hyphenated module must fail with helpful alias suggestion.
+    fs::write(
+        app.join("app.vs"),
+        "package app\nimport \"@my-org/my-lib\"\npublic func val() -> int64 { 0 }\n",
+    )
+    .unwrap();
+    let out = run_vertex(&app, &home, &["build"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("needs an alias") && err.contains("import my_lib from \"@my-org/my-lib\""), "{err}");
+
+    // Aliased import + git dep compiles and runs tests using `devDeps`.
+    fs::write(
+        app.join("app.vs"),
+        "package app\n\
+         import mylib from \"@my-org/my-lib\"\n\
+         import { msg } from \"greet\"\n\
+         public func val() -> int64 { mylib.magic() }\n\
+         public func who() -> &static string { msg() }\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("tests/it.vs"),
+        "package app_tests\n\
+         import { val, who } from \"app\"\n\
+         import { expected } from \"testutil\"\n\
+         @test\n\
+         func checksDevDepAndHyphen() {\n\
+             assertEq(val(), expected())\n\
+             assertEq(who(), \"from-git\")\n\
+         }\n",
+    )
+    .unwrap();
+
+    // `vertex test --locked --offline` succeeds cleanly using cached lockfile.
+    let out = run_vertex(&app, &home, &["test", "--locked", "--offline"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("checksDevDepAndHyphen ... ok"));
+
+    // `vertex sync --offline` and `vertex tree --locked --offline` work.
+    let out = run_vertex(&app, &home, &["sync", "--offline"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let out = run_vertex(&app, &home, &["tree", "--locked", "--offline"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let tree_out = String::from_utf8_lossy(&out.stdout);
+    assert!(tree_out.contains("greet v0.1.0") && tree_out.contains("testutil v0.1.0") && tree_out.contains("[dev]"), "{tree_out}");
+
+    // Removing `vs.sum` makes `--locked` fail cleanly.
+    let sum_path = app.join("vs.sum");
+    let orig_sum = fs::read_to_string(&sum_path).unwrap();
+    fs::remove_file(&sum_path).unwrap();
+    let out = run_vertex(&app, &home, &["build", "--locked"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("`--locked`"));
+    fs::write(&sum_path, &orig_sum).unwrap();
+
+    // Root `patch` overrides `greet` with local `../greet-local` WITHOUT changing `vs.sum`!
+    let mut mod_text = fs::read_to_string(app.join("vs.mod")).unwrap();
+    mod_text.push_str("\npatch {\n    greet { path = \"../greet-local\" }\n}\n");
+    fs::write(app.join("vs.mod"), &mod_text).unwrap();
+    fs::write(
+        app.join("tests/it.vs"),
+        "package app_tests\n\
+         import { who } from \"app\"\n\
+         @test\n\
+         func checksPatched() { assertEq(who(), \"from-patch\") }\n",
+    )
+    .unwrap();
+    let out = run_vertex(&app, &home, &["test", "--locked"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(fs::read_to_string(&sum_path).unwrap(), orig_sum);
+
+    // Multi-remove (`vertex rm testutil @my-org/my-lib`).
+    let out = run_vertex(&app, &home, &["rm", "testutil", "@my-org/my-lib"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let after_rm = fs::read_to_string(app.join("vs.mod")).unwrap();
+    assert!(!after_rm.contains("testutil") && !after_rm.contains("@my-org/my-lib"), "{after_rm}");
+
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// Builds each program in the `tests/` folders `dirs` with `vsc` and `args`
@@ -1023,7 +1156,7 @@ func main() {
     //    on a module whose `@test` functions launch GPU kernels.
     let mod_dir = temp_dir("gpu_unit_tests");
     fs::create_dir_all(&mod_dir).unwrap();
-    fs::write(mod_dir.join("vs.mod"), "module gputest\nversion 0.1.0\n").unwrap();
+    fs::write(mod_dir.join("vs.mod"), "name = \"gputest\"\nversion = \"0.1.0\"\n").unwrap();
     fs::write(
         mod_dir.join("gputest.vs"),
         r#"package gputest

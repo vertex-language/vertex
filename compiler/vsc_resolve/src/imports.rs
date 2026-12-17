@@ -42,12 +42,12 @@ enum ImportPath<'a> {
 
 impl ImportPath<'_> {
     fn parse(text: &str) -> Option<ImportPath<'_>> {
-        fn split(s: &str) -> Option<Vec<&str>> {
+        fn split_idents(s: &str) -> Option<Vec<&str>> {
             let segs: Vec<&str> = s.split('/').collect();
             (!s.is_empty() && segs.iter().all(|s| is_ident(s))).then_some(segs)
         }
         if let Some(rest) = text.strip_prefix("./") {
-            return Some(ImportPath::Relative { up: 0, segments: split(rest)? });
+            return Some(ImportPath::Relative { up: 0, segments: split_idents(rest)? });
         }
         if text.starts_with("../") {
             let mut rest = text;
@@ -56,16 +56,30 @@ impl ImportPath<'_> {
                 rest = r;
                 up += 1;
             }
-            return Some(ImportPath::Relative { up, segments: split(rest)? });
+            return Some(ImportPath::Relative { up, segments: split_idents(rest)? });
         }
         if let Some(rest) = text.strip_prefix('@') {
-            let segs = split(rest)?;
-            if segs.len() < 2 {
+            if rest.is_empty() {
+                return None;
+            }
+            let segs: Vec<&str> = rest.split('/').collect();
+            if segs.len() < 2
+                || !is_mod_segment(segs[0])
+                || !is_mod_segment(segs[1])
+                || !segs[2..].iter().all(|s| is_ident(s))
+            {
                 return None;
             }
             return Some(ImportPath::Scoped { key: format!("@{}/{}", segs[0], segs[1]), segments: segs[2..].to_vec() });
         }
-        Some(ImportPath::Bare { segments: split(text)? })
+        if text.is_empty() {
+            return None;
+        }
+        let segs: Vec<&str> = text.split('/').collect();
+        if !is_mod_segment(segs[0]) || !segs[1..].iter().all(|s| is_ident(s)) {
+            return None;
+        }
+        Some(ImportPath::Bare { segments: segs })
     }
 
     /// The name a plain `import "path"` binds: the last segment.
@@ -207,7 +221,7 @@ fn try_export_import(r: &mut Resolver<'_>, module: LocalDefId, import: &Import, 
         let name = match import.rename {
             Some(rename) if rename.name == kw::Underscore => None,
             Some(rename) => Some(rename.name),
-            None => Some(Symbol::intern(path.last())),
+            None => is_ident(path.last()).then(|| Symbol::intern(path.last())),
         };
         if let Some(name) = name {
             let bindings = &mut r.modules.get_mut(&module).unwrap().bindings;
@@ -354,8 +368,20 @@ fn resolve_import(r: &mut Resolver<'_>, module: LocalDefId, file: usize, import:
             Some(rename) => Some(rename),
             None => {
                 let last = path.last();
-                let lo = vsc_span::BytePos(import.path_span.hi().0 - 1 - last.len() as u32);
-                Some(Ident::new(Symbol::intern(last), vsc_span::Span::new(lo, vsc_span::BytePos(lo.0 + last.len() as u32))))
+                if !is_ident(last) {
+                    let suggested = last.replace('-', "_");
+                    r.dcx()
+                        .struct_span_err(
+                            import.path_span,
+                            format!("import `{text}` needs an alias because `{last}` isn't a valid identifier"),
+                        )
+                        .with_help(format!("give it an alias: `import {suggested} from \"{text}\"`"))
+                        .emit();
+                    None
+                } else {
+                    let lo = vsc_span::BytePos(import.path_span.hi().0 - 1 - last.len() as u32);
+                    Some(Ident::new(Symbol::intern(last), vsc_span::Span::new(lo, vsc_span::BytePos(lo.0 + last.len() as u32))))
+                }
             }
         };
         if let Some(name) = name {
@@ -687,7 +713,7 @@ fn report_missing_package(r: &mut Resolver<'_>, name: &str, import: &Import, loc
     if name == "net" && import.path.as_str() == "net/http" {
         err.help("`http` is its own package: `import \"http\"`");
     } else if !known_std {
-        err.help(format!("add it to `vs.mod` with `vertex add {name} --git URL` (or `--path DIR`), or pass `--extern {name}=PATH`"));
+        err.help(format!("add it to `vs.mod` with `vertex add {name}`, or pass `--extern {name}=PATH`"));
     }
     if local_folder {
         err.help(format!("to import this package's own `{name}` folder, write `\"./{name}\"`"));
@@ -698,4 +724,10 @@ fn report_missing_package(r: &mut Resolver<'_>, name: &str, import: &Import, loc
 fn is_ident(s: &str) -> bool {
     let mut chars = s.chars();
     matches!(chars.next(), Some(c) if c == '_' || c.is_alphabetic()) && chars.all(|c| c == '_' || c.is_alphanumeric())
+}
+
+fn is_mod_segment(s: &str) -> bool {
+    let mut chars = s.chars();
+    matches!(chars.next(), Some(c) if c == '_' || c.is_alphabetic())
+        && chars.all(|c| c == '_' || c == '-' || c.is_alphanumeric())
 }

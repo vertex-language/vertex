@@ -1,7 +1,7 @@
 /// Tokens, for procedural macros (Rust's `proc_macro`).
 ///
 /// A procedural macro is a function from tokens to tokens, in a module whose
-/// `vs.mod` says `type macro`:
+/// `vs.mod` sets `kind = "macro"`:
 ///
 /// ```vertex
 /// import { TokenStream } from "macros"

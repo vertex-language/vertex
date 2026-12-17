@@ -400,13 +400,14 @@ fn parse_extern(sess: &mut SessOptions, raw: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("`--extern` module name cannot be empty".to_string());
     }
-    let is_ident = |s: &str| {
+    let is_mod_segment = |s: &str| {
         let mut chars = s.chars();
-        matches!(chars.next(), Some(c) if c == '_' || c.is_alphabetic()) && chars.all(|c| c == '_' || c.is_alphanumeric())
+        matches!(chars.next(), Some(c) if c == '_' || c.is_alphabetic())
+            && chars.all(|c| c == '_' || c == '-' || c.is_alphanumeric())
     };
     let valid = match name.strip_prefix('@') {
-        Some(rest) => matches!(rest.split_once('/'), Some((scope, pkg)) if is_ident(scope) && is_ident(pkg)),
-        None => is_ident(name),
+        Some(rest) => matches!(rest.split_once('/'), Some((scope, pkg)) if is_mod_segment(scope) && is_mod_segment(pkg)),
+        None => is_mod_segment(name),
     };
     if !valid {
         return Err(format!("invalid `--extern` package name `{name}`: use a name (`http`) or a scoped name (`@acme/web`)"));
