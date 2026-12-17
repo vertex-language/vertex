@@ -9,6 +9,7 @@ import { Duration } from "core/time"
 import {
     rtDestroyQueue, rtSyncQueue,
     rtRecordEvent, rtQueueWaitEvent, rtEventWait, rtEventReady, rtEventElapsedNanos, rtDestroyEvent,
+    rtBeginCapture, rtEndCapture, rtLaunchGraph, rtDestroyGraph,
 } from "std/rt/gpu"
 
 /// An ordered stream of GPU work on a `Device` (CUDA stream / Metal command queue).
@@ -56,6 +57,18 @@ implement Queue {
     public func sync(&self) -> Result<()> {
         rtSyncQueue(self.handle)
     }
+
+    /// Begins capturing kernel launches on this queue into a replayable `Graph`
+    /// (CUDA Graph stream capture on NVIDIA GPUs).
+    public func beginCapture(&self) -> Result<()> {
+        rtBeginCapture(self.handle)
+    }
+
+    /// Ends capture on this queue and returns an executable `Graph`.
+    public func endCapture(&self) -> Result<Graph> {
+        let h = rtEndCapture(self.handle)?
+        Ok(Graph { handle: h, queueHandle: self.handle })
+    }
 }
 
 implement Drop for Queue {
@@ -99,6 +112,31 @@ implement Drop for Event {
     func drop(&mut self) {
         if self.handle != 0 {
             rtDestroyEvent(self.handle)
+            self.handle = 0
+        }
+    }
+}
+
+/// A captured, replayable GPU command graph (CUDA Graph).
+public struct Graph {
+    handle: uint64
+    queueHandle: uint64
+}
+
+unsafe implement Send for Graph {}
+unsafe implement Sync for Graph {}
+
+implement Graph {
+    /// Launches the entire captured graph onto its queue in one driver call.
+    public func launch(&self) -> Result<()> {
+        rtLaunchGraph(self.handle, self.queueHandle)
+    }
+}
+
+implement Drop for Graph {
+    func drop(&mut self) {
+        if self.handle != 0 {
+            rtDestroyGraph(self.handle)
             self.handle = 0
         }
     }

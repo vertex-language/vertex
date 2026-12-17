@@ -17,7 +17,7 @@ pub struct GpuTarget {
 
 pub const CPU: GpuTarget = GpuTarget { id: 0, gpu: "cpu", arch: None };
 pub const METAL: GpuTarget = GpuTarget { id: 1, gpu: "metal", arch: Some("apple7") };
-pub const CUDA: GpuTarget = GpuTarget { id: 2, gpu: "cuda", arch: Some("sm_75") };
+pub const CUDA: GpuTarget = GpuTarget { id: 2, gpu: "cuda", arch: Some("sm_80") };
 /// AMD RDNA3 (`gfx11-generic`).
 pub const HIP_GFX11: GpuTarget = GpuTarget { id: 3, gpu: "hip", arch: Some("gfx11") };
 /// AMD RDNA4 (`gfx12-generic`).

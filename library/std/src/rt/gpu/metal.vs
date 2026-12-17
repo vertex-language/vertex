@@ -524,7 +524,7 @@ func metalSubmit(kernel: &KernelInfo, queueHandle: uint64, grid: &Grid, args: *c
                     tempBufs: tempBufs,
                     errBuf: errBuf as uint64,
                     bufferIds: bufferIds,
-                    state: Mutex.new(PendingState { gpuDone: false, waker: None }),
+                    state: Mutex.new(PendingState { gpuDone: false, waiterQueued: false, waker: None }),
                     cond: Condition.new(),
                 }))
                 Err(e) => Err(e)

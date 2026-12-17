@@ -246,6 +246,7 @@ func freshId() -> uint64 {
 
 struct PendingState {
     gpuDone: bool
+    waiterQueued: bool
     waker: Option<Waker>
 }
 
@@ -328,9 +329,8 @@ func registerPending(entry: Arc<PendingLaunch>) -> uint64 {
     let id = entry.id
     {
         var map = pendingMap().lock()
-        map.push(Clone.clone(&entry))
+        map.push(entry)
     }
-    enqueueWaiter(entry)
     id
 }
 
@@ -339,7 +339,15 @@ func takePending(id: uint64) -> Option<Arc<PendingLaunch>> {
     var i: uint = 0
     while i < map.len() {
         if map[i].id == id {
-            return Some(map.remove(i))
+            let lastIdx = map.len() - 1
+            if i == lastIdx {
+                return map.pop()
+            }
+            let found = Clone.clone(&map[i])
+            if let Some(last) = map.pop() {
+                map[i] = last
+            }
+            return Some(found)
         }
         i += 1
     }
@@ -379,6 +387,17 @@ public func rtWaitBuffer(bufferId: uint64) {
         }
     }
     for entry in toWait.iter() {
+        var shouldEnqueue = false
+        {
+            var st = entry.state.lock()
+            if !st.gpuDone && !st.waiterQueued {
+                st.waiterQueued = true
+                shouldEnqueue = true
+            }
+        }
+        if shouldEnqueue {
+            enqueueWaiter(Clone.clone(entry))
+        }
         var st = entry.state.lock()
         while !st.gpuDone {
             st = entry.cond.wait(st)
@@ -392,28 +411,32 @@ public func rtWaitBuffer(bufferId: uint64) {
 
 const BACKEND_UNKNOWN: uint = 99
 
+static SELECTED_BACKEND: OnceLock<Option<uint>> = OnceLock.new()
+
 func envSelectedBackend() -> Option<uint> {
-    match envGet("VERTEX_GPU") {
-        Some(v) => {
-            let s = v.asStr()
-            if s.len() == 0 {
-                None
-            } else if s == "cpu" || s == "CPU" {
-                Some(BACKEND_CPU)
-            } else if s == "metal" || s == "METAL" {
-                Some(BACKEND_METAL)
-            } else if s == "cuda" || s == "CUDA" {
-                Some(BACKEND_CUDA)
-            } else if s == "hip" || s == "HIP" {
-                Some(BACKEND_HIP)
-            } else if s == "vulkan" || s == "VULKAN" {
-                Some(BACKEND_VULKAN)
-            } else {
-                Some(BACKEND_UNKNOWN)
+    *SELECTED_BACKEND.getOrInit(func() -> Option<uint> {
+        match envGet("VERTEX_GPU") {
+            Some(v) => {
+                let s = v.asStr()
+                if s.len() == 0 {
+                    None
+                } else if s == "cpu" || s == "CPU" {
+                    Some(BACKEND_CPU)
+                } else if s == "metal" || s == "METAL" {
+                    Some(BACKEND_METAL)
+                } else if s == "cuda" || s == "CUDA" {
+                    Some(BACKEND_CUDA)
+                } else if s == "hip" || s == "HIP" {
+                    Some(BACKEND_HIP)
+                } else if s == "vulkan" || s == "VULKAN" {
+                    Some(BACKEND_VULKAN)
+                } else {
+                    Some(BACKEND_UNKNOWN)
+                }
             }
+            None => None
         }
-        None => None
-    }
+    })
 }
 
 func isCpuDevice(deviceIndex: uint) -> bool {
@@ -516,6 +539,11 @@ func submitEntry(
         return Err(Error.NoDevice)
     }
     let entry = hwSubmit(kernel, queue, grid, args, argCount)?
+    if entry.token == 0 {
+        // Captured into a GPU command graph (e.g. CUDA stream capture): no pending wait token.
+        unsafe { *outHandle = 0 }
+        return Ok(())
+    }
     let id = registerPending(entry)
     unsafe { *outHandle = id }
     Ok(())
@@ -528,13 +556,26 @@ func pollEntry(handle: uint64, waker: *const Waker, outDone: *mut bool) -> Resul
         return Ok(())
     }
     var ready = false
+    var shouldEnqueue = false
+    let w = unsafe { &*waker }
+    let isNoop = w.willWake(&Waker.noop())
     {
         var st = entry.state.lock()
         if st.gpuDone {
             ready = true
-        } else {
-            st.waker = Some(Clone.clone(unsafe { &*waker }))
+        } else if !st.waiterQueued && backendPollToken(entry.deviceIndex, entry.token) {
+            st.gpuDone = true
+            ready = true
+        } else if !isNoop {
+            st.waker = Some(Clone.clone(w))
+            if !st.waiterQueued {
+                st.waiterQueued = true
+                shouldEnqueue = true
+            }
         }
+    }
+    if shouldEnqueue {
+        enqueueWaiter(Clone.clone(&entry))
     }
     if !ready {
         unsafe { *outDone = false }
@@ -550,11 +591,20 @@ func dropEntry(handle: uint64) {
     let Some(entry) = takePending(handle) else {
         return
     }
+    var waitDirectly = false
     {
         var st = entry.state.lock()
-        while !st.gpuDone {
-            st = entry.cond.wait(st)
+        if st.waiterQueued {
+            while !st.gpuDone {
+                st = entry.cond.wait(st)
+            }
+        } else if !st.gpuDone {
+            st.gpuDone = true
+            waitDirectly = true
         }
+    }
+    if waitDirectly {
+        backendWaitToken(entry.deviceIndex, entry.token)
     }
     let _ = backendFinish(&entry, false)
 }
@@ -674,6 +724,22 @@ public func rtDestroyEvent(eventHandle: uint64) {
     if isCpuHandle(eventHandle) { cpuDestroyEvent(eventHandle) } else { hwDestroyEvent(eventHandle) }
 }
 
+public func rtBeginCapture(queueHandle: uint64) -> Result<()> {
+    if useCpuForQueue(queueHandle) { Err(Error.Unsupported("graph capture is not supported on CPU")) } else { hwBeginCapture(queueHandle) }
+}
+
+public func rtEndCapture(queueHandle: uint64) -> Result<uint64> {
+    if useCpuForQueue(queueHandle) { Err(Error.Unsupported("graph capture is not supported on CPU")) } else { hwEndCapture(queueHandle) }
+}
+
+public func rtLaunchGraph(graphHandle: uint64, queueHandle: uint64) -> Result<()> {
+    if useCpuForQueue(queueHandle) { Err(Error.Unsupported("graph launch is not supported on CPU")) } else { hwLaunchGraph(graphHandle, queueHandle) }
+}
+
+public func rtDestroyGraph(graphHandle: uint64) {
+    hwDestroyGraph(graphHandle)
+}
+
 // ---------------------------------------------------------------------------
 // Per-OS hardware backend dispatch
 // ---------------------------------------------------------------------------
@@ -692,6 +758,8 @@ func hwSubmit(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const Pack
 }
 @cfg(any(target_os = "macos", target_os = "ios"))
 func backendWaitToken(deviceIndex: uint, token: uint64) { metalWaitToken(deviceIndex, token) }
+@cfg(any(target_os = "macos", target_os = "ios"))
+func backendPollToken(deviceIndex: uint, token: uint64) -> bool { metalPollToken(deviceIndex, token) }
 @cfg(any(target_os = "macos", target_os = "ios"))
 func backendFinish(entry: &PendingLaunch, copyBack: bool) -> Result<()> { metalFinish(entry, copyBack) }
 @cfg(any(target_os = "macos", target_os = "ios"))
@@ -730,6 +798,14 @@ func hwEventReady(eventHandle: uint64) -> bool { metalEventReady(eventHandle) }
 func hwEventElapsedNanos(startHandle: uint64, endHandle: uint64) -> Result<uint64> { metalEventElapsedNanos(startHandle, endHandle) }
 @cfg(any(target_os = "macos", target_os = "ios"))
 func hwDestroyEvent(eventHandle: uint64) { metalDestroyEvent(eventHandle) }
+@cfg(any(target_os = "macos", target_os = "ios"))
+func hwBeginCapture(_queueHandle: uint64) -> Result<()> { Err(Error.Unsupported("graph capture is not supported on Metal")) }
+@cfg(any(target_os = "macos", target_os = "ios"))
+func hwEndCapture(_queueHandle: uint64) -> Result<uint64> { Err(Error.Unsupported("graph capture is not supported on Metal")) }
+@cfg(any(target_os = "macos", target_os = "ios"))
+func hwLaunchGraph(_graphHandle: uint64, _queueHandle: uint64) -> Result<()> { Err(Error.Unsupported("graph launch is not supported on Metal")) }
+@cfg(any(target_os = "macos", target_os = "ios"))
+func hwDestroyGraph(_graphHandle: uint64) {}
 
 // On Linux the GPU is NVIDIA's (CUDA) or AMD's (HIP), chosen once:
 // `VERTEX_GPU=cuda` or `hip` if set, else CUDA if it finds a GPU, else HIP
@@ -781,6 +857,10 @@ func hwSubmit(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const Pack
 @cfg(target_os = "linux")
 func backendWaitToken(deviceIndex: uint, token: uint64) {
     if onHip() { hipWaitToken(deviceIndex, token) } else { cudaWaitToken(deviceIndex, token) }
+}
+@cfg(target_os = "linux")
+func backendPollToken(deviceIndex: uint, token: uint64) -> bool {
+    if onHip() { hipPollToken(deviceIndex, token) } else { cudaPollToken(deviceIndex, token) }
 }
 @cfg(target_os = "linux")
 func backendFinish(entry: &PendingLaunch, copyBack: bool) -> Result<()> {
@@ -836,6 +916,22 @@ func hwEventElapsedNanos(startHandle: uint64, endHandle: uint64) -> Result<uint6
 }
 @cfg(target_os = "linux")
 func hwDestroyEvent(eventHandle: uint64) { if onHip() { hipDestroyEvent(eventHandle) } else { cudaDestroyEvent(eventHandle) } }
+@cfg(target_os = "linux")
+func hwBeginCapture(queueHandle: uint64) -> Result<()> {
+    if onHip() { Err(Error.Unsupported("graph capture is not yet supported on HIP")) } else { cudaBeginCapture(queueHandle) }
+}
+@cfg(target_os = "linux")
+func hwEndCapture(queueHandle: uint64) -> Result<uint64> {
+    if onHip() { Err(Error.Unsupported("graph capture is not yet supported on HIP")) } else { cudaEndCapture(queueHandle) }
+}
+@cfg(target_os = "linux")
+func hwLaunchGraph(graphHandle: uint64, queueHandle: uint64) -> Result<()> {
+    if onHip() { Err(Error.Unsupported("graph launch is not yet supported on HIP")) } else { cudaLaunchGraph(graphHandle, queueHandle) }
+}
+@cfg(target_os = "linux")
+func hwDestroyGraph(graphHandle: uint64) {
+    if !onHip() { cudaDestroyGraph(graphHandle) }
+}
 
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
 func hwBackendTag() -> uint { BACKEND_UNKNOWN }
@@ -847,6 +943,8 @@ func hwLaunch(_k: &KernelInfo, _q: uint64, _g: &Grid, _a: *const PackedArg, _n: 
 func hwSubmit(_k: &KernelInfo, _q: uint64, _g: &Grid, _a: *const PackedArg, _n: uint) -> Result<Arc<PendingLaunch>> { Err(Error.NoDevice) }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
 func backendWaitToken(_d: uint, _t: uint64) {}
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+func backendPollToken(_d: uint, _t: uint64) -> bool { true }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
 func backendFinish(_e: &PendingLaunch, _c: bool) -> Result<()> { Err(Error.NoDevice) }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
@@ -877,6 +975,14 @@ func hwBufferContents(_d: uint, _h: uint64) -> *mut uint8 { nullMut<uint8>() }
 func hwRecordEvent(_q: uint64) -> Result<uint64> { Err(Error.NoDevice) }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
 func hwQueueWaitEvent(_q: uint64, _e: uint64) -> Result<()> { Err(Error.NoDevice) }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+func hwBeginCapture(_q: uint64) -> Result<()> { Err(Error.NoDevice) }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+func hwEndCapture(_q: uint64) -> Result<uint64> { Err(Error.NoDevice) }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+func hwLaunchGraph(_g: uint64, _q: uint64) -> Result<()> { Err(Error.NoDevice) }
+@cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
+func hwDestroyGraph(_g: uint64) {}
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))
 func hwEventWait(_e: uint64) -> Result<()> { Err(Error.NoDevice) }
 @cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))

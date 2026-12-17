@@ -1466,6 +1466,30 @@ fn codegen_gpu_cuda_intrinsic<'a, 'tcx>(
         return false;
     }
     match name {
+        "gpu_cuda_zero_f32x4" => {
+            let res = bx.with_func(|f| {
+                let z = f.iconst(T::I32, 0);
+                f.v128_splat(obsidian::ir::SimdLane::I32x4, z)
+            });
+            store_obs_vec_dest(bx, dest, res, T::V128);
+            true
+        }
+        "gpu_cuda_f32x4_lane0"
+        | "gpu_cuda_f32x4_lane1"
+        | "gpu_cuda_f32x4_lane2"
+        | "gpu_cuda_f32x4_lane3" => {
+            let [v] = args else { return false };
+            let Some(vv) = load_obs_vec_arg(bx, v, T::V128) else { return false };
+            let lane: u8 = match name {
+                "gpu_cuda_f32x4_lane0" => 0,
+                "gpu_cuda_f32x4_lane1" => 1,
+                "gpu_cuda_f32x4_lane2" => 2,
+                _ => 3,
+            };
+            let res = bx.with_func(|f| f.v128_extract_lane(obsidian::ir::SimdLane::F32x4, vv, lane));
+            bx.store_operand(OperandValue::Immediate(ObsVal::ssa(res, T::F32)), dest);
+            true
+        }
         "gpu_cuda_mma_m16n8k8_f32_f16" => {
             let [a, b, c] = args else { return false };
             let (Some(av), Some(bv), Some(cv)) = (
@@ -1492,7 +1516,7 @@ fn codegen_gpu_cuda_intrinsic<'a, 'tcx>(
             store_obs_vec_dest(bx, dest, res, T::V64);
             true
         }
-        "gpu_cuda_mma_m16n8k16_f32_f16" => {
+        "gpu_cuda_mma_m16n8k16_f32_f16" | "gpu_cuda_mma_m16n8k16_f32_bf16" => {
             let [a, b, c] = args else { return false };
             let (Some(av), Some(bv), Some(cv)) = (
                 load_obs_vec_arg(bx, a, T::V128),
@@ -1501,7 +1525,12 @@ fn codegen_gpu_cuda_intrinsic<'a, 'tcx>(
             ) else {
                 return false;
             };
-            let res = bx.with_func(|f| f.target_intrinsic(N::MmaM16n8k16F32F16.id(), &[av, bv, cv]));
+            let id = if name == "gpu_cuda_mma_m16n8k16_f32_bf16" {
+                N::MmaM16n8k16F32Bf16.id()
+            } else {
+                N::MmaM16n8k16F32F16.id()
+            };
+            let res = bx.with_func(|f| f.target_intrinsic(id, &[av, bv, cv]));
             store_obs_vec_dest(bx, dest, res, T::V128);
             true
         }

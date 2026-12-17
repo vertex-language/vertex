@@ -584,6 +584,34 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         if src.layout.is_zst() || dst.layout.is_zst() {
             return;
         }
+        if src.layout.size == dst.layout.size
+            && matches!(src.layout.backend_repr, BackendRepr::Scalar(_))
+            && matches!(dst.layout.backend_repr, BackendRepr::Scalar(_))
+        {
+            if let OperandValue::Immediate(v) = src.val {
+                let src_ir = v.as_scalar().ty();
+                let dst_ty = self.cx.immediate_obs_type(dst.layout);
+                let dst_ir = dst_ty.as_ir_type();
+                let is_bits = |t: obsidian::ir::Type| {
+                    matches!(
+                        t,
+                        obsidian::ir::Type::I8
+                            | obsidian::ir::Type::I16
+                            | obsidian::ir::Type::I32
+                            | obsidian::ir::Type::I64
+                            | obsidian::ir::Type::F16
+                            | obsidian::ir::Type::Bf16
+                            | obsidian::ir::Type::F32
+                            | obsidian::ir::Type::F64
+                    )
+                };
+                if is_bits(src_ir) && is_bits(dst_ir) {
+                    let cast = self.bitcast(v, dst_ty);
+                    self.store_operand(OperandValue::Immediate(cast), dst);
+                    return;
+                }
+            }
+        }
         let tmp = self.alloca_layout(src.layout, "transmute_tmp");
         self.store_operand(src.val, tmp);
         let size = src.layout.size.bytes().min(dst.layout.size.bytes());

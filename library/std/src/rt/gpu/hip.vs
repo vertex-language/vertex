@@ -686,7 +686,7 @@ func hipSubmit(kernel: &KernelInfo, queueHandle: uint64, grid: &Grid, args: *con
                     tempBufs: tempBufs,
                     errBuf: errDev,
                     bufferIds: bufferIds,
-                    state: Mutex.new(PendingState { gpuDone: false, waker: None }),
+                    state: Mutex.new(PendingState { gpuDone: false, waiterQueued: false, waker: None }),
                     cond: Condition.new(),
                 }))
                 Err(e) => Err(e)

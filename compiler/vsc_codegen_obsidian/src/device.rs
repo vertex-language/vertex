@@ -96,9 +96,12 @@ pub fn build<'tcx>(tcx: TyCtxt<'tcx>, cgus: &[vsc_middle::mono::CodegenUnit<'tcx
         if !kernels.is_empty() && os == "linux" {
             device_check::check_kernel_instances(tcx, "nvptx64", &kernels);
             tcx.dcx().abort_if_errors();
-            let target = ir::parse_nvptx_triple("nvptx64").expect("the default NVPTX target");
+            let target = ir::Target::nvptx64_cuda(80, (0, 0));
             let (module, sites) = lower(tcx, &kernels, target, gpu_target::CUDA, false);
-            let text = obsidian::codegen_nvptx::compile_ptx(&module, &Default::default())
+            let ptx_opts = obsidian::codegen_nvptx::PtxOptions {
+                fast_math: !matches!(tcx.options.cg.opt_level, vsc_session::config::OptLevel::No),
+            };
+            let text = obsidian::codegen_nvptx::compile_ptx(&module, &ptx_opts)
                 .unwrap_or_else(|e| tcx.dcx().fatal(format!("building the kernels for CUDA (PTX) failed: {e}")));
             dump(tcx, &module, "ptx", text.as_bytes());
             // `cuModuleLoadData` reads PTX as a C string.

@@ -340,6 +340,32 @@ where
     }
 }
 
+implement<A0, A1, A2, A3, A4, A5, A6, A7, A8, P0, P1, P2, P3, P4, P5, P6, P7, P8> LaunchArgs<(P0, P1, P2, P3, P4, P5, P6, P7, P8)> for (A0, A1, A2, A3, A4, A5, A6, A7, A8)
+where
+    A0: KernelArg<P0>,
+    A1: KernelArg<P1>,
+    A2: KernelArg<P2>,
+    A3: KernelArg<P3>,
+    A4: KernelArg<P4>,
+    A5: KernelArg<P5>,
+    A6: KernelArg<P6>,
+    A7: KernelArg<P7>,
+    A8: KernelArg<P8>,
+{
+    func argCount() -> uint { 9 }
+    func packAll(&self, out: &mut [PackedArg]) {
+        out[0] = KernelArg<P0>.packArg(&self.0)
+        out[1] = KernelArg<P1>.packArg(&self.1)
+        out[2] = KernelArg<P2>.packArg(&self.2)
+        out[3] = KernelArg<P3>.packArg(&self.3)
+        out[4] = KernelArg<P4>.packArg(&self.4)
+        out[5] = KernelArg<P5>.packArg(&self.5)
+        out[6] = KernelArg<P6>.packArg(&self.6)
+        out[7] = KernelArg<P7>.packArg(&self.7)
+        out[8] = KernelArg<P8>.packArg(&self.8)
+    }
+}
+
 /// Something a kernel can launch onto: a `gpu.Device` (its default queue)
 /// or a `gpu.Queue`.
 public trait LaunchTarget {
@@ -358,9 +384,10 @@ implement<K: Kernel> BoundKernel<K> {
     public func launchBlocking<G: IntoGrid, A: LaunchArgs<K.Args>>(self, grid: G, args: A) -> Result<()> {
         let info = K.kernelInfo(&self.kernel)
         let g = grid.intoGrid()
-        var packed: [PackedArg; 8] = [
+        var packed: [PackedArg; 10] = [
             PackedArg.empty(), PackedArg.empty(), PackedArg.empty(), PackedArg.empty(),
             PackedArg.empty(), PackedArg.empty(), PackedArg.empty(), PackedArg.empty(),
+            PackedArg.empty(), PackedArg.empty(),
         ]
         let count = A.argCount()
         args.packAll(&mut packed)
@@ -402,9 +429,10 @@ implement<Ps, A: LaunchArgs<Ps>> Future for Launch<Ps, A> {
     func poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Result<()>> {
         let this = unsafe { self.getUncheckedMut() }
         if this.pending == 0 {
-            var packed: [PackedArg; 8] = [
+            var packed: [PackedArg; 10] = [
                 PackedArg.empty(), PackedArg.empty(), PackedArg.empty(), PackedArg.empty(),
                 PackedArg.empty(), PackedArg.empty(), PackedArg.empty(), PackedArg.empty(),
+                PackedArg.empty(), PackedArg.empty(),
             ]
             let count = A.argCount()
             this.args.packAll(&mut packed)
@@ -416,6 +444,9 @@ implement<Ps, A: LaunchArgs<Ps>> Future for Launch<Ps, A> {
                         return Poll.Ready(CoreResult.Ok(()))
                     }
                     this.pending = handle
+                    if cx.waker().willWake(&Waker.noop()) {
+                        return Poll.Pending
+                    }
                 }
                 CoreResult.Err(e) => {
                     this.pending = 1
@@ -486,9 +517,10 @@ public trait Kernel {
     func launchBlocking<G: IntoGrid, A: LaunchArgs<Self.Args>>(self, grid: G, args: A) -> Result<()> {
         let info = self.kernelInfo()
         let g = grid.intoGrid()
-        var packed: [PackedArg; 8] = [
+        var packed: [PackedArg; 10] = [
             PackedArg.empty(), PackedArg.empty(), PackedArg.empty(), PackedArg.empty(),
             PackedArg.empty(), PackedArg.empty(), PackedArg.empty(), PackedArg.empty(),
+            PackedArg.empty(), PackedArg.empty(),
         ]
         let count = A.argCount()
         args.packAll(&mut packed)
