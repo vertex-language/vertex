@@ -437,6 +437,19 @@ fn codegen_named_intrinsic<'a, 'tcx>(
             bx.store_operand(OperandValue::Immediate(align_val), dest);
             true
         }
+        "is_copy" => {
+            let ty = fn_args.iter().find_map(|a| match a {
+                vsc_middle::ty::GenericArg::Type(t) => Some(*t),
+                _ => None,
+            });
+            if let Some(ty) = ty {
+                let env = vsc_trait_selection::ParamEnv::default();
+                let copy = vsc_mir_dataflow::move_paths::type_is_copy(bx.cx.tcx, &env, ty);
+                bx.store_operand(OperandValue::Immediate(bx.cx.const_bool(copy)), dest);
+                return true;
+            }
+            false
+        }
         "needs_drop" => {
             let ty = fn_args.iter().find_map(|a| match a {
                 vsc_middle::ty::GenericArg::Type(t) => Some(*t),

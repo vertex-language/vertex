@@ -360,7 +360,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 self.goto(else_bb, join, span);
                 join
             }
-            ExprKind::InlineAsm { operands } => {
+            ExprKind::InlineAsm { operands, outputs, info } => {
                 let mut b = block;
                 let mut ops = Vec::new();
                 for o in operands {
@@ -368,9 +368,19 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                     b = nb;
                     ops.push(op);
                 }
+                let mut outs = Vec::new();
+                for o in outputs {
+                    let (nb, place) = self.as_place(b, *o);
+                    b = nb;
+                    outs.push(place);
+                }
                 let diverges = matches!(e.ty.kind(), TyKind::Never);
                 let next = self.new_block();
-                self.terminate(b, TerminatorKind::InlineAsm { operands: ops, target: (!diverges).then_some(next) }, span);
+                self.terminate(
+                    b,
+                    TerminatorKind::InlineAsm { operands: ops, outputs: outs, info: info.clone(), target: (!diverges).then_some(next) },
+                    span,
+                );
                 if !diverges {
                     self.push_unit(next, dest, span);
                 }

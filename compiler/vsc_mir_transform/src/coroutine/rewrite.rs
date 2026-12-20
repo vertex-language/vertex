@@ -139,9 +139,12 @@ pub(super) fn rewrite_terminator_places<'tcx>(
         TerminatorKind::Drop { place, .. } => {
             rewrite_place_in_place(place, pre_stmts, local_decls, span, make_pinned);
         }
-        TerminatorKind::InlineAsm { operands, .. } => {
+        TerminatorKind::InlineAsm { operands, outputs, .. } => {
             for op in operands {
                 rewrite_operand_places(op, pre_stmts, local_decls, span, make_pinned);
+            }
+            for out in outputs {
+                rewrite_place_in_place(out, pre_stmts, local_decls, span, make_pinned);
             }
         }
         TerminatorKind::Yield { value, resume_arg, .. } => {
@@ -226,9 +229,12 @@ pub(super) fn remap_terminator(term: &mut Terminator<'_>, f: &impl Fn(&mut Local
             }
         }
         TerminatorKind::Drop { place, .. } => remap_place(place, f),
-        TerminatorKind::InlineAsm { operands, .. } => {
+        TerminatorKind::InlineAsm { operands, outputs, .. } => {
             for op in operands {
                 remap_operand(op, f);
+            }
+            for out in outputs {
+                remap_place(out, f);
             }
         }
         TerminatorKind::Yield { value, resume_arg, .. } => {

@@ -75,8 +75,13 @@ pub fn walk_expr<'thir, 'tcx: 'thir, V: Visitor<'thir, 'tcx>>(v: &mut V, e: &'th
             }
         }
         ExprKind::Repeat { value, .. } | ExprKind::ClassNew { value } | ExprKind::Await { expr: value, .. } => ex(*value, v),
-        ExprKind::Array { fields } | ExprKind::Tuple { fields } | ExprKind::InlineAsm { operands: fields } => {
+        ExprKind::Array { fields } | ExprKind::Tuple { fields } => {
             for f in fields {
+                ex(*f, v);
+            }
+        }
+        ExprKind::InlineAsm { operands, outputs, .. } => {
+            for f in operands.iter().chain(outputs) {
                 ex(*f, v);
             }
         }

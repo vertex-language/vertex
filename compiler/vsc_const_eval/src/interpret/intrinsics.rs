@@ -306,6 +306,13 @@ impl<'a, 'tcx> Interpreter<'a, 'tcx> {
                 };
                 self.usize(layout.align.bytes() as usize)
             }
+            "is_copy" => {
+                let Some(ty) = ty_arg(0) else {
+                    return self.ub("`is_copy` missing type argument");
+                };
+                let env = vsc_trait_selection::ParamEnv::default();
+                Value::Bool(vsc_mir_dataflow::move_paths::type_is_copy(self.tcx, &env, ty))
+            }
             "needs_drop" => {
                 let Some(ty) = ty_arg(0) else {
                     return self.ub("`needs_drop` missing type argument");

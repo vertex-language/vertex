@@ -94,10 +94,13 @@ impl Temps {
                     temps.write(resume_arg, None);
                 }
                 TerminatorKind::Drop { place, .. } => temps.0[place.local].other_writes = true,
-                TerminatorKind::InlineAsm { operands, .. } => {
+                TerminatorKind::InlineAsm { operands, outputs, .. } => {
                     operands.iter().for_each(&mut used);
                     for p in operands.iter().filter_map(Operand::place) {
                         temps.0[p.local].other_writes = true;
+                    }
+                    for out in outputs {
+                        temps.write(out, None);
                     }
                 }
                 TerminatorKind::Goto { .. } | TerminatorKind::Return | TerminatorKind::Unreachable => {}

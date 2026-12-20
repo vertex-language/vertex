@@ -327,9 +327,15 @@ impl<'tcx> MoveData<'tcx> {
                 TerminatorKind::Assert { cond, .. } => {
                     data.scan_operand(tcx, param_env, body, term_loc, cond);
                 }
-                TerminatorKind::InlineAsm { operands, .. } => {
+                TerminatorKind::InlineAsm { operands, outputs, .. } => {
                     for op in operands {
                         data.scan_operand(tcx, param_env, body, term_loc, op);
+                    }
+                    for out in outputs {
+                        if !has_deref(out) {
+                            let mp = data.intern_place(out);
+                            data.record_init(mp, InitKind::Deep, term_loc, term.span);
+                        }
                     }
                 }
                 TerminatorKind::Yield { value, resume_arg, .. } => {
@@ -390,8 +396,9 @@ impl<'tcx> MoveData<'tcx> {
                 TerminatorKind::SwitchInt { discr: op, .. } | TerminatorKind::Assert { cond: op, .. } => {
                     places.extend(op_place(op).cloned());
                 }
-                TerminatorKind::InlineAsm { operands, .. } => {
+                TerminatorKind::InlineAsm { operands, outputs, .. } => {
                     places.extend(operands.iter().filter_map(op_place).cloned());
+                    places.extend(outputs.iter().cloned());
                 }
                 TerminatorKind::Yield { value, resume_arg, .. } => {
                     places.extend(op_place(value).cloned());

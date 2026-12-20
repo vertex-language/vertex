@@ -792,9 +792,12 @@ fn mark_term_locals(kind: &TerminatorKind<'_>, used: &mut [bool]) {
             mark_op_local(value, used);
             used[resume_arg.local.as_usize()] = true;
         }
-        TerminatorKind::InlineAsm { operands, .. } => {
+        TerminatorKind::InlineAsm { operands, outputs, .. } => {
             for op in operands {
                 mark_op_local(op, used);
+            }
+            for out in outputs {
+                used[out.local.as_usize()] = true;
             }
         }
         _ => {}

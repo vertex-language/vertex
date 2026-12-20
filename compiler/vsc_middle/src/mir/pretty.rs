@@ -203,10 +203,14 @@ impl<'tcx> TyCtxt<'tcx> {
                 };
                 format!("yield({}) -> [resume: bb{}, arg: {}{drop_s}]", self.operand_str(value), resume.index(), self.place_str(resume_arg))
             }
-            TerminatorKind::InlineAsm { target, .. } => match target {
-                Some(t) => format!("asm!(…) -> {t:?}"),
-                None => "asm!(…) -> diverges".to_string(),
-            },
+            TerminatorKind::InlineAsm { operands, outputs, target, .. } => {
+                let ops: Vec<String> = operands.iter().map(|o| format!("{o:?}")).collect();
+                let outs: Vec<String> = outputs.iter().map(|p| format!("{p:?}")).collect();
+                match target {
+                    Some(t) => format!("[{}] = asm!({}) -> {t:?}", outs.join(", "), ops.join(", ")),
+                    None => format!("asm!({}) -> diverges", ops.join(", ")),
+                }
+            }
         }
     }
 }

@@ -194,7 +194,9 @@ pub enum ExprKind<'tcx> {
     ConstParam { def_id: DefId },
     /// A static, as a place: its address, dereferenced.
     StaticRef { def_id: DefId },
-    InlineAsm { operands: Vec<ExprId> },
+    /// `asm(…)`: `operands` are read, `outputs` (places) written; `info`
+    /// indexes into both.
+    InlineAsm { operands: Vec<ExprId>, outputs: Vec<ExprId>, info: Box<crate::mir::AsmInfo> },
     /// `expr.await` with its resolved `IntoFuture` / `Future.poll` metadata.
     Await { expr: ExprId, await_info: AwaitInfo<'tcx> },
     /// An expression type checking rejected.

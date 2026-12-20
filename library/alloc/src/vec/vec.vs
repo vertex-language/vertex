@@ -12,7 +12,7 @@ import { Default } from "core/default"
 import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { Hash, Hasher } from "core/hash"
 import { Iterator, IntoIterator, DoubleEndedIterator, ExactSizeIterator, FusedIterator, FromIterator, Extend } from "core/iter"
-import { ManuallyDrop, sizeOf, alignOf, needsDrop, forget } from "core/mem"
+import { ManuallyDrop, sizeOf, alignOf, needsDrop, isCopy, forget } from "core/mem"
 import { Deref, DerefMut, Drop, Index, IndexMut, FnMut, Bound, RangeBounds } from "core/ops"
 import { Option } from "core/option"
 import { panicMsg } from "core/panicking"
@@ -217,6 +217,14 @@ implement<T> Vec<T> {
             return
         }
         self.reserve(n)
+        if isCopy<T>() {
+            // `Copy` clones are bitwise copies: one `memcpy`.
+            unsafe {
+                copyNonoverlapping(other.asPtr(), self.buf.ptr().add(self.len), n)
+            }
+            self.len += n
+            return
+        }
         var i: uint = 0
         while i < n {
             self.push(other[i].clone())
@@ -520,6 +528,13 @@ implement<T: Clone> Clone for Vec<T> {
     func clone(&self) -> Vec<T> {
         let n = self.len
         var out: Vec<T> = Vec.withCapacity(n)
+        if isCopy<T>() {
+            unsafe {
+                copyNonoverlapping(self.asPtr(), out.buf.ptr(), n)
+            }
+            out.len = n
+            return out
+        }
         var i: uint = 0
         while i < n {
             out.push(self[i].clone())
@@ -677,6 +692,21 @@ public func vecFromArray<T, const N: uint>(items: [T; N]) -> Vec<T> {
 @lang("vecFromElem")
 public func vecFromElem<T: Clone>(elem: T, n: uint) -> Vec<T> {
     var v: Vec<T> = Vec.withCapacity(n)
+    if n > 0 && isCopy<T>() {
+        // Write one element, then double the filled prefix with `memcpy`.
+        unsafe {
+            let p = v.buf.ptr()
+            ptrWrite(p, elem)
+            var filled: uint = 1
+            while filled < n {
+                let take = if filled < n - filled { filled } else { n - filled }
+                copyNonoverlapping(p as *const T, p.add(filled), take)
+                filled += take
+            }
+        }
+        v.len = n
+        return v
+    }
     if n > 0 {
         var i: uint = 0
         while i + 1 < n {

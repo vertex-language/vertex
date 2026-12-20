@@ -102,6 +102,9 @@ impl<'a, 'tcx> Analysis<'tcx> for MaybeInitializedPlaces<'a, 'tcx> {
                 }
             }
         }
+        if let TerminatorKind::InlineAsm { .. } = &terminator.kind {
+            self.apply_inits(state, loc);
+        }
     }
 
     fn apply_call_return_effect(
@@ -249,6 +252,9 @@ impl<'a, 'tcx> Analysis<'tcx> for MaybeUninitializedPlaces<'a, 'tcx> {
                 }
             }
         }
+        if let TerminatorKind::InlineAsm { .. } = &terminator.kind {
+            self.apply_inits(state, loc);
+        }
     }
 
     fn apply_call_return_effect(
@@ -338,10 +344,17 @@ impl<'a, 'tcx> Analysis<'tcx> for EverInitializedPlaces<'a, 'tcx> {
 
     fn apply_terminator_effect(
         &self,
-        _state: &mut Self::Domain,
-        _terminator: &Terminator<'tcx>,
-        _loc: Location,
+        state: &mut Self::Domain,
+        terminator: &Terminator<'tcx>,
+        loc: Location,
     ) {
+        if let TerminatorKind::InlineAsm { .. } = &terminator.kind {
+            if let Some(inits) = self.move_data.init_loc_map.get(&loc) {
+                for &init in inits {
+                    state.insert(init);
+                }
+            }
+        }
     }
 
     fn apply_call_return_effect(
@@ -463,7 +476,14 @@ impl<'tcx> Analysis<'tcx> for LiveVariables {
                     Self::mark_operand(state, arg);
                 }
             }
-            TerminatorKind::InlineAsm { operands, .. } => {
+            TerminatorKind::InlineAsm { operands, outputs, .. } => {
+                for out in outputs {
+                    if out.projection.is_empty() {
+                        state.remove(out.local);
+                    } else {
+                        Self::mark_place_uses(state, out, true);
+                    }
+                }
                 for op in operands {
                     Self::mark_operand(state, op);
                 }

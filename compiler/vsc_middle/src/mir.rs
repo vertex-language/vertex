@@ -143,6 +143,44 @@ impl SwitchTargets {
     }
 }
 
+/// An inline `asm(…)` block's template and operand layout.
+#[derive(Clone, Debug)]
+pub struct AsmInfo {
+    /// The template strings, unescaped and joined with newlines.
+    pub template: String,
+    /// `AsmInfo::PURE` … bits.
+    pub options: u32,
+    /// `clobberAbi("C")`.
+    pub clobber_abi: Option<Symbol>,
+    pub operands: Vec<AsmOperandInfo>,
+}
+
+impl AsmInfo {
+    pub const PURE: u32 = 1 << 0;
+    pub const NOMEM: u32 = 1 << 1;
+    pub const READONLY: u32 = 1 << 2;
+    pub const PRESERVES_FLAGS: u32 = 1 << 3;
+    pub const NORETURN: u32 = 1 << 4;
+    pub const NOSTACK: u32 = 1 << 5;
+    pub const ATT_SYNTAX: u32 = 1 << 6;
+    pub const RAW: u32 = 1 << 7;
+}
+
+/// One `in`/`out`/`inout` operand of an `asm(…)` block.
+#[derive(Clone, Debug)]
+pub struct AsmOperandInfo {
+    /// The register class (`reg`, `vreg`) or, when `explicit`, the register.
+    pub reg: Symbol,
+    pub explicit: bool,
+    pub late: bool,
+    /// Index into the terminator's `operands`, for an operand the asm reads.
+    pub input: Option<u32>,
+    /// Index into the terminator's `outputs`, for an output kept in a place.
+    pub output: Option<u32>,
+    /// Whether the asm writes the register (`out`, `inout`, `out(…) _`).
+    pub writes: bool,
+}
+
 /// Why an `Assert` panics.
 #[derive(Clone, Debug)]
 pub enum AssertKind<'tcx> {
@@ -165,7 +203,10 @@ pub enum TerminatorKind<'tcx> {
     /// Panics with `msg` unless `cond` is `expected`.
     Assert { cond: Operand<'tcx>, expected: bool, msg: Box<AssertKind<'tcx>>, target: BasicBlock },
     Drop { place: Place<'tcx>, target: BasicBlock, unwind: UnwindAction },
-    InlineAsm { operands: Vec<Operand<'tcx>>, target: Option<BasicBlock> },
+    /// `asm(…)`: reads `operands`, then writes `outputs` (like a call's
+    /// destination). `info` holds the template, options and, per asm
+    /// operand, which input and output it uses.
+    InlineAsm { operands: Vec<Operand<'tcx>>, outputs: Vec<Place<'tcx>>, info: Box<AsmInfo>, target: Option<BasicBlock> },
     /// Suspends a coroutine with `value` (`Poll.Pending`), resuming at `resume`
     /// with `resume_arg` written from the next `poll`'s context pointer.
     Yield { value: Operand<'tcx>, resume: BasicBlock, resume_arg: Place<'tcx>, drop: Option<BasicBlock> },

@@ -14,6 +14,7 @@ import {
     sizeOfVal as intrinsicSizeOfVal,
     alignOfVal as intrinsicAlignOfVal,
     needsDrop as intrinsicNeedsDrop,
+    isCopy as intrinsicIsCopy,
     transmute as intrinsicTransmute,
     discriminantValue as intrinsicDiscriminantValue
 } from "core/intrinsics"
@@ -71,6 +72,12 @@ public func alignOfVal<T>(val: &T) -> uint {
 /// Returns `true` if dropping values of type `T` matters.
 public func needsDrop<T>() -> bool {
     intrinsicNeedsDrop<T>()
+}
+
+/// Returns `true` if `T` is `Copy`: its values can be duplicated by copying
+/// their bytes, so generic code may copy runs of them with `memcpy`.
+public func isCopy<T>() -> bool {
+    intrinsicIsCopy<T>()
 }
 
 /// Reinterprets the bits of a value of one type as another type.

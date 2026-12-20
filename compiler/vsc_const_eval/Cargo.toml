@@ -16,6 +16,7 @@ vsc_infer.workspace = true
 vsc_lexer.workspace = true
 vsc_middle.workspace = true
 vsc_mir_build.workspace = true
+vsc_mir_dataflow.workspace = true
 vsc_span.workspace = true
 vsc_trait_selection.workspace = true
 

@@ -76,9 +76,17 @@ pub(super) fn analyze_yields<'tcx>(
                         use_sets[i].insert(place.local);
                     }
                 }
-                TerminatorKind::InlineAsm { operands, .. } => {
+                TerminatorKind::InlineAsm { operands, outputs, .. } => {
                     for o in operands {
                         collect_operand_uses(o, &def_sets[i], &mut use_sets[i]);
+                    }
+                    for out in outputs {
+                        if out.projection.is_empty() {
+                            def_sets[i].insert(out.local);
+                        } else if !def_sets[i].contains(&out.local) {
+                            use_sets[i].insert(out.local);
+                        }
+                        collect_place_index_uses(out, &def_sets[i], &mut use_sets[i]);
                     }
                 }
                 TerminatorKind::Yield { value, .. } => {

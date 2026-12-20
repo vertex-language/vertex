@@ -96,9 +96,12 @@ impl<'tcx> BorrowSet<'tcx> {
                 TerminatorKind::Drop { place, .. } => {
                     local_use_counts[place.local.index()] += 1;
                 }
-                TerminatorKind::InlineAsm { operands, .. } => {
+                TerminatorKind::InlineAsm { operands, outputs, .. } => {
                     for op in operands {
                         count_operand_uses(op, &mut local_use_counts);
+                    }
+                    for out in outputs {
+                        local_use_counts[out.local.index()] += 1;
                     }
                 }
                 TerminatorKind::Yield { value, .. } => {

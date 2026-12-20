@@ -184,8 +184,15 @@ impl<'mir, 'tcx> BorrowckCtxt<'mir, 'tcx> {
                 self.check_operand(loc, value, term.span);
                 self.check_assign_lhs(loc, resume_arg, term.span);
             }
+            TerminatorKind::InlineAsm { operands, outputs, .. } => {
+                for op in operands {
+                    self.check_operand(loc, op, term.span);
+                }
+                for out in outputs {
+                    self.check_assign_lhs(loc, out, term.span);
+                }
+            }
             TerminatorKind::Drop { .. }
-            | TerminatorKind::InlineAsm { .. }
             | TerminatorKind::Goto { .. }
             | TerminatorKind::Unreachable => {}
         }

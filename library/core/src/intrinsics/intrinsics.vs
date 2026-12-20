@@ -21,6 +21,9 @@ public func alignOfVal<T>(val: &T) -> uint { loop {} }
 @intrinsic("needs_drop")
 public func needsDrop<T>() -> bool { loop {} }
 
+@intrinsic("is_copy")
+public func isCopy<T>() -> bool { loop {} }
+
 @intrinsic("transmute")
 public unsafe func transmute<Src, Dst>(src: Src) -> Dst { loop {} }
 

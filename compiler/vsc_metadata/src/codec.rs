@@ -650,6 +650,8 @@ structs! {
     Place<'tcx> { local, projection }
     ConstOperand<'tcx> { span, ty, value }
     CoroutineLayout<'tcx> { variant_fields, has_self_borrows }
+    AsmInfo { template, options, clobber_abi, operands }
+    AsmOperandInfo { reg, explicit, late, input, output, writes }
 }
 
 enums! {
@@ -662,7 +664,7 @@ enums! {
     TerminatorKind<'tcx> {
         Goto { target }, SwitchInt { discr, targets }, Return, Unreachable,
         Call { func, args, destination, target, fn_span }, Assert { cond, expected, msg, target },
-        Drop { place, target, unwind }, InlineAsm { operands, target },
+        Drop { place, target, unwind }, InlineAsm { operands, outputs, info, target },
         Yield { value, resume, resume_arg, drop },
     }
     PlaceElem<'tcx> {

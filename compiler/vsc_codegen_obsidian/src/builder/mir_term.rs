@@ -260,7 +260,8 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 }
                 self.br(block_bbs[target.as_usize()]);
             }
-            TerminatorKind::InlineAsm { target, .. } => {
+            TerminatorKind::InlineAsm { operands, outputs, info, target } => {
+                self.codegen_inline_asm(body, locals, instance, operands, outputs, info);
                 if let Some(t) = target {
                     self.br(block_bbs[t.as_usize()]);
                 } else {
@@ -387,5 +388,122 @@ fn extract_str_from_mir_operand<'tcx>(
             None
         }
         _ => None,
+    }
+}
+
+impl<'a, 'tcx> Builder<'a, 'tcx> {
+    /// Lowers `asm(…)` to an Obsidian `InlineAsm` instruction: inputs are
+    /// passed as values, outputs come back as values and are stored into
+    /// their places, and discarded explicit outputs (`out("v0") _`) become
+    /// clobbers.
+    fn codegen_inline_asm(
+        &mut self,
+        body: &Body<'tcx>,
+        locals: &[PlaceRef<'tcx, ObsVal>],
+        instance: Instance<'tcx>,
+        operands: &[vsc_middle::mir::Operand<'tcx>],
+        outputs: &[vsc_middle::mir::Place<'tcx>],
+        info: &vsc_middle::mir::AsmInfo,
+    ) {
+        use vsc_middle::mir::AsmInfo;
+        let in_ops: Vec<_> = operands.iter().map(|o| self.codegen_operand(body, locals, instance, o)).collect();
+        let out_places: Vec<_> = outputs.iter().map(|p| self.codegen_place(body, locals, instance, p)).collect();
+        let in_scalars: Vec<_> = in_ops
+            .iter()
+            .map(|op| match op.val {
+                OperandValue::Immediate(v) => Some(v.as_scalar()),
+                _ => None,
+            })
+            .collect();
+        let out_tys: Vec<Option<ir::Type>> = out_places
+            .iter()
+            .map(|p| match self.cx.layout_obs_type(p.layout) {
+                crate::value::ObsType::Prim(t) if t != ir::Type::Void => Some(t),
+                _ => None,
+            })
+            .collect();
+
+        let mut options = 0u16;
+        for (from, to) in [
+            (AsmInfo::PURE, ir::AsmOptions::PURE),
+            (AsmInfo::NOMEM, ir::AsmOptions::NOMEM),
+            (AsmInfo::READONLY, ir::AsmOptions::READONLY),
+            (AsmInfo::PRESERVES_FLAGS, ir::AsmOptions::PRESERVES_FLAGS),
+            (AsmInfo::NORETURN, ir::AsmOptions::NORETURN),
+            (AsmInfo::NOSTACK, ir::AsmOptions::NOSTACK),
+            (AsmInfo::ATT_SYNTAX, ir::AsmOptions::ATT_SYNTAX),
+            (AsmInfo::RAW, ir::AsmOptions::RAW),
+        ] {
+            if info.options & from != 0 {
+                options |= to;
+            }
+        }
+
+        let tcx = self.cx.tcx;
+        let mut ir_ops = Vec::new();
+        let mut clobbers = Vec::new();
+        // Where each IR output goes, in IR output order.
+        let mut out_targets: Vec<Option<usize>> = Vec::new();
+        let mut bad = None;
+        self.with_func(|func| {
+            for op in &info.operands {
+                let reg_name = op.reg.as_str();
+                let spec = if op.explicit {
+                    ir::AsmRegSpec::Explicit(reg_name.to_string())
+                } else if matches!(reg_name, "vreg" | "vreg_low16" | "xmm_reg" | "ymm_reg" | "zmm_reg" | "freg") {
+                    ir::AsmRegSpec::VecReg
+                } else {
+                    ir::AsmRegSpec::Reg
+                };
+                let input = match op.input {
+                    Some(i) => match in_scalars[i as usize] {
+                        Some(s) => Some(crate::builder::materialize_scalar(func, s)),
+                        None => {
+                            bad = Some("an `asm` input must be a single scalar (an integer, float, pointer or vector)");
+                            continue;
+                        }
+                    },
+                    None => None,
+                };
+                let out_ty = match op.output {
+                    Some(o) => match out_tys[o as usize] {
+                        Some(t) => Some(t),
+                        None => {
+                            bad = Some("an `asm` output must be a single scalar (an integer, float, pointer or vector)");
+                            continue;
+                        }
+                    },
+                    None => None,
+                };
+                match (input, op.writes) {
+                    (Some(val), false) => ir_ops.push(ir::AsmOperand::In { reg: spec, val }),
+                    (Some(in_val), true) => {
+                        let ty = out_ty.unwrap_or_else(|| func.value_type(in_val));
+                        ir_ops.push(ir::AsmOperand::InOut { reg: spec, in_val, ty, late: op.late });
+                        out_targets.push(op.output.map(|o| o as usize));
+                    }
+                    (None, true) if op.output.is_none() && op.explicit => clobbers.push(reg_name.to_string()),
+                    (None, true) => {
+                        let ty = out_ty.unwrap_or(ir::Type::I64);
+                        ir_ops.push(ir::AsmOperand::Out { reg: spec, ty, late: op.late });
+                        out_targets.push(op.output.map(|o| o as usize));
+                    }
+                    (None, false) => {}
+                }
+            }
+        });
+        if let Some(msg) = bad {
+            tcx.dcx().struct_span_err(body.span, msg).emit();
+            return;
+        }
+        let clobber_abi = info.clobber_abi.map(|_| ir::CallConv::C);
+        let data = ir::InlineAsmData { template: info.template.clone(), operands: ir_ops, clobbers, clobber_abi, options };
+        let results = self.with_func(|func| func.inline_asm(data));
+        for (value, target) in results.into_iter().zip(out_targets) {
+            let Some(o) = target else { continue };
+            let place = out_places[o];
+            let ty = out_tys[o].unwrap();
+            self.store_operand(OperandValue::Immediate(ObsVal::ssa(value, ty)), place);
+        }
     }
 }

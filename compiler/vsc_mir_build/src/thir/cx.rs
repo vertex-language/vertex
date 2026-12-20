@@ -351,25 +351,87 @@ impl<'tcx> Cx<'tcx> {
             },
             hir::ExprKind::Ret(v) => ExprKind::Return { value: v.as_ref().map(|v| self.mirror_expr(v)) },
             hir::ExprKind::InlineAsm(asm) => {
+                use vsc_middle::mir::{AsmInfo, AsmOperandInfo};
                 let mut operands = Vec::new();
-                for (op, _) in &asm.operands {
+                let mut outputs = Vec::new();
+                let mut infos = Vec::new();
+                for (op, op_span) in &asm.operands {
+                    let mut info = AsmOperandInfo { reg: vsc_span::Symbol::intern("reg"), explicit: false, late: false, input: None, output: None, writes: false };
                     match op {
-                        hir::InlineAsmOperand::In { expr, .. } | hir::InlineAsmOperand::InOut { expr, .. } | hir::InlineAsmOperand::SymFn { expr } => {
-                            operands.push(self.mirror_expr(expr))
+                        hir::InlineAsmOperand::In { reg, explicit, expr } => {
+                            info.reg = *reg;
+                            info.explicit = *explicit;
+                            info.input = Some(operands.len() as u32);
+                            operands.push(self.mirror_expr(expr));
                         }
-                        hir::InlineAsmOperand::Out { expr, .. } => operands.extend(expr.as_ref().map(|x| self.mirror_expr(x))),
-                        hir::InlineAsmOperand::SplitInOut { in_expr, out_expr, .. } => {
+                        hir::InlineAsmOperand::Out { reg, explicit, late, expr } => {
+                            info.reg = *reg;
+                            info.explicit = *explicit;
+                            info.late = *late;
+                            info.writes = true;
+                            if let Some(x) = expr {
+                                info.output = Some(outputs.len() as u32);
+                                outputs.push(self.mirror_expr(x));
+                            }
+                        }
+                        hir::InlineAsmOperand::InOut { reg, explicit, late, expr } => {
+                            info.reg = *reg;
+                            info.explicit = *explicit;
+                            info.late = *late;
+                            info.writes = true;
+                            info.input = Some(operands.len() as u32);
+                            operands.push(self.mirror_expr(expr));
+                            info.output = Some(outputs.len() as u32);
+                            outputs.push(self.mirror_expr(expr));
+                        }
+                        hir::InlineAsmOperand::SplitInOut { reg, explicit, late, in_expr, out_expr } => {
+                            info.reg = *reg;
+                            info.explicit = *explicit;
+                            info.late = *late;
+                            info.writes = true;
+                            info.input = Some(operands.len() as u32);
                             operands.push(self.mirror_expr(in_expr));
-                            operands.extend(out_expr.as_ref().map(|x| self.mirror_expr(x)));
+                            if let Some(x) = out_expr {
+                                info.output = Some(outputs.len() as u32);
+                                outputs.push(self.mirror_expr(x));
+                            }
                         }
-                        hir::InlineAsmOperand::Label { block } => {
-                            let b = self.mirror_block(block);
-                            operands.push(self.push(ExprKind::Block { block: b }, tcx.types.unit, block.span));
+                        hir::InlineAsmOperand::Const { .. } | hir::InlineAsmOperand::SymFn { .. } | hir::InlineAsmOperand::Label { .. } => {
+                            tcx.dcx()
+                                .struct_span_err(*op_span, "`const`, `sym` and `label` operands of `asm` aren't supported yet")
+                                .emit();
                         }
-                        hir::InlineAsmOperand::Const { .. } => {}
                     }
+                    infos.push(info);
                 }
-                ExprKind::InlineAsm { operands }
+                let template = asm
+                    .templates
+                    .iter()
+                    .map(|(lit, _)| match lit.kind {
+                        vsc_ast::token::LitKind::StrRaw(_) => lit.symbol.as_str().to_string(),
+                        _ => vsc_middle::thir::unescape_str(lit.symbol.as_str()),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let mut options = 0u32;
+                for (o, o_span) in &asm.options {
+                    options |= match o.as_str() {
+                        "pure" => AsmInfo::PURE,
+                        "nomem" => AsmInfo::NOMEM,
+                        "readonly" => AsmInfo::READONLY,
+                        "preserves_flags" | "preservesFlags" => AsmInfo::PRESERVES_FLAGS,
+                        "noreturn" => AsmInfo::NORETURN,
+                        "nostack" => AsmInfo::NOSTACK,
+                        "att_syntax" | "attSyntax" => AsmInfo::ATT_SYNTAX,
+                        "raw" => AsmInfo::RAW,
+                        other => {
+                            tcx.dcx().struct_span_err(*o_span, format!("unknown `asm` option `{other}`")).emit();
+                            0
+                        }
+                    };
+                }
+                let clobber_abi = asm.clobber_abis.first().map(|(s, _)| *s);
+                ExprKind::InlineAsm { operands, outputs, info: Box::new(AsmInfo { template, options, clobber_abi, operands: infos }) }
             }
             hir::ExprKind::Struct(q, fields, tail) => return self.struct_expr(e, q, fields, tail, ty),
             hir::ExprKind::ConstBlock(c) => {
