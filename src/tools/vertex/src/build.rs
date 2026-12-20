@@ -127,7 +127,8 @@ fn scaffold_project(dir: &Path, name: &str, lib: bool, is_macro: bool) -> Result
         module: Some(ModuleInfo {
             name: name.to_string(),
             version: "0.1.0".to_string(),
-            vertex: Some("0.2".to_string()),
+            // This toolchain's `X.Y`: older ones may not parse what is written with it.
+            vertex: Some(concat!(env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR")).to_string()),
             is_macro,
             license: None,
             description: None,
