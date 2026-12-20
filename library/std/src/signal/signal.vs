@@ -4,10 +4,10 @@ package signal
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { PartialEq, Eq } from "core/cmp"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { Result as CoreResult } from "core/result"
 import { AtomicInt32, Ordering } from "core/sync/atomic"
-import { Error, ErrorKind, Result } from "std/io"
+import { Error, ErrorKind } from "std/io"
 import { Readiness, Interest } from "std/task"
 @cfg(target_os = "windows")
 import { AtomicBool } from "core/sync/atomic"
@@ -96,14 +96,14 @@ implement PartialEq for Signal {
 }
 implement Eq for Signal {}
 implement Debug for Signal {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match self {
-            Signal.Interrupt => f.writeStr("Signal.Interrupt")
-            Signal.Terminate => f.writeStr("Signal.Terminate")
-            Signal.Hangup => f.writeStr("Signal.Hangup")
-            Signal.Quit => f.writeStr("Signal.Quit")
-            Signal.User1 => f.writeStr("Signal.User1")
-            Signal.User2 => f.writeStr("Signal.User2")
+            Signal.Interrupt => f.writeStr("Signal.Interrupt")?
+            Signal.Terminate => f.writeStr("Signal.Terminate")?
+            Signal.Hangup => f.writeStr("Signal.Hangup")?
+            Signal.Quit => f.writeStr("Signal.Quit")?
+            Signal.User1 => f.writeStr("Signal.User1")?
+            Signal.User2 => f.writeStr("Signal.User2")?
         }
     }
 }
@@ -178,18 +178,18 @@ func configurePipeFd(fd: c_int) {
     }
 }
 
-func ensureInstalled(sig: Signal) -> Result<c_int> {
+func ensureInstalled(sig: Signal) raises Error -> c_int {
     let (readSlot, writeSlot) = slotsFor(sig)
     let existing = readSlot.load(Ordering.Acquire)
     if existing >= 0 {
-        return CoreResult.Ok(existing as c_int)
+        return existing as c_int
     }
     let fds = makeChannel()?
     match writeSlot.compareExchange(-1, fds[1] as int32, Ordering.AcqRel, Ordering.Acquire) {
         CoreResult.Ok(_) => {
             readSlot.store(fds[0] as int32, Ordering.Release)
             installHandler(sig)?
-            CoreResult.Ok(fds[0])
+            fds[0]
         }
         CoreResult.Err(_) => {
             // Another thread won the race; close our extra pipe and wait for readSlot.
@@ -197,7 +197,7 @@ func ensureInstalled(sig: Signal) -> Result<c_int> {
             loop {
                 let r = readSlot.load(Ordering.Acquire)
                 if r >= 0 {
-                    return CoreResult.Ok(r as c_int)
+                    return r as c_int
                 }
             }
         }
@@ -205,53 +205,48 @@ func ensureInstalled(sig: Signal) -> Result<c_int> {
 }
 
 /// Waits asynchronously for the next delivery of `sig`.
-public async func on(sig: Signal) -> Result<()> {
+public async func on(sig: Signal) raises Error {
     let rfd = ensureInstalled(sig)?
     let ready = Readiness.register(rfd)?
-    ready.io(Interest.Read, func() -> Result<()> {
+    ready.io(Interest.Read, func() raises Error {
         var b: [uint8; 1] = [0]
         let n = unsafe { cRead(rfd, b.asMutPtr(), 1) }
-        if n > 0 {
-            CoreResult.Ok(())
-        } else if n == 0 {
-            CoreResult.Err(Error.fromKind(ErrorKind.UnexpectedEof))
-        } else {
-            CoreResult.Err(Error.lastOsError())
-        }
-    }).await
+        if n == 0 { raise Error.fromKind(ErrorKind.UnexpectedEof) }
+        if n < 0 { raise Error.lastOsError() }
+    }).await?
 }
 
 /// Blocks the current thread until the next delivery of `sig`.
-public func onBlocking(sig: Signal) -> Result<()> {
+public func onBlocking(sig: Signal) raises Error {
     let rfd = ensureInstalled(sig)?
     var b: [uint8; 1] = [0]
     loop {
         let n = unsafe { cRead(rfd, b.asMutPtr(), 1) }
         if n > 0 {
-            return CoreResult.Ok(())
+            return
         }
         let err = Error.lastOsError()
         if err.kind() != ErrorKind.WouldBlock && err.kind() != ErrorKind.Interrupted {
-            return CoreResult.Err(err)
+            raise err
         }
         let prc = waitReadable(rfd)
         if prc < 0 {
             let pe = Error.lastOsError()
             if pe.kind() != ErrorKind.Interrupted {
-                return CoreResult.Err(pe)
+                raise pe
             }
         }
     }
 }
 
 /// Waits asynchronously for `SIGINT` (Ctrl-C).
-public async func ctrlC() -> Result<()> {
-    on(Signal.Interrupt).await
+public async func ctrlC() raises Error {
+    on(Signal.Interrupt).await?
 }
 
 /// Blocks the current thread until `SIGINT` (Ctrl-C) is delivered.
-public func ctrlCBlocking() -> Result<()> {
-    onBlocking(Signal.Interrupt)
+public func ctrlCBlocking() raises Error {
+    onBlocking(Signal.Interrupt)?
 }
 
 // ---------------------------------------------------------------------------
@@ -261,14 +256,14 @@ public func ctrlCBlocking() -> Result<()> {
 // ---------------------------------------------------------------------------
 
 @cfg(not(target_os = "windows"))
-func makeChannel() -> Result<[c_int; 2]> {
+func makeChannel() raises Error -> [c_int; 2] {
     var fds: [c_int; 2] = [-1, -1]
     if unsafe { cPipe(fds.asMutPtr()) } < 0 {
-        return CoreResult.Err(Error.lastOsError())
+        raise Error.lastOsError()
     }
     configurePipeFd(fds[0])
     configurePipeFd(fds[1])
-    CoreResult.Ok(fds)
+    fds
 }
 
 @cfg(not(target_os = "windows"))
@@ -278,13 +273,12 @@ func closeChannel(fds: [c_int; 2]) {
 }
 
 @cfg(not(target_os = "windows"))
-func installHandler(sig: Signal) -> Result<()> {
+func installHandler(sig: Signal) raises Error {
     let prev = unsafe { cSignal(signalNumber(sig), signalHandler) }
     // SIG_ERR is (void*)-1.
     if prev == uint.MAX {
-        return CoreResult.Err(Error.lastOsError())
+        raise Error.lastOsError()
     }
-    CoreResult.Ok(())
 }
 
 @cfg(not(target_os = "windows"))
@@ -303,12 +297,12 @@ const SIGBREAK: c_int = 21
 static HANDLER_SET: AtomicBool = AtomicBool.new(false)
 
 @cfg(target_os = "windows")
-func makeChannel() -> Result<[c_int; 2]> {
+func makeChannel() raises Error -> [c_int; 2] {
     sys.wsaInit()
     // AF_INET, SOCK_DGRAM, IPPROTO_UDP
     let sock = unsafe { sys.socket(2, 2, 17) }
     if sock == sys.INVALID_SOCKET {
-        return CoreResult.Err(Error.lastOsError())
+        raise Error.lastOsError()
     }
     var addr: [uint8; 16] = [2, 0, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
     var len: c_int = 16
@@ -320,9 +314,9 @@ func makeChannel() -> Result<[c_int; 2]> {
     if !ok {
         let e = Error.lastOsError()
         let _ = unsafe { sys.closesocket(sock) }
-        return CoreResult.Err(e)
+        raise e
     }
-    CoreResult.Ok([sock as c_int, sock as c_int])
+    [sock as c_int, sock as c_int]
 }
 
 @cfg(target_os = "windows")
@@ -331,17 +325,16 @@ func closeChannel(fds: [c_int; 2]) {
 }
 
 @cfg(target_os = "windows")
-func installHandler(sig: Signal) -> Result<()> {
+func installHandler(sig: Signal) raises Error {
     match sig {
         Signal.Interrupt | Signal.Quit | Signal.Hangup => {}
-        _ => return CoreResult.Err(Error.fromStatic(ErrorKind.Unsupported, "Windows has no such signal"))
+        _ => raise Error.fromStatic(ErrorKind.Unsupported, "Windows has no such signal")
     }
     if !HANDLER_SET.swap(true, Ordering.AcqRel) {
         if unsafe { sys.SetConsoleCtrlHandler(consoleHandler, 1) } == 0 {
-            return CoreResult.Err(Error.lastOsError())
+            raise Error.lastOsError()
         }
     }
-    CoreResult.Ok(())
 }
 
 /// Runs on a thread Windows starts for the event: passes it to whoever

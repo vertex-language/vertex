@@ -6,7 +6,7 @@ import { Vec } from "alloc/vec"
 import { Clone } from "core/clone"
 import { Ord, Ordering } from "core/cmp"
 import { Default } from "core/default"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { Iterator, IntoIterator, FromIterator } from "core/iter"
 import { Option } from "core/option"
 
@@ -114,8 +114,8 @@ implement<T: Clone> Clone for PriorityQueue<T> {
 }
 
 implement<T: Debug> Debug for PriorityQueue<T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        Debug.fmt(&self.data, f)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        Debug.fmt(&self.data, f)?
     }
 }
 

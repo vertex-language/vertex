@@ -5,7 +5,7 @@ package ascii
 
 import { Option } from "core/option"
 import { Clone } from "core/clone"
-import { Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Display, Formatter, Error as FmtError } from "core/fmt"
 import { Iterator, DoubleEndedIterator, ExactSizeIterator, FusedIterator } from "core/iter"
 
 implement uint8 {
@@ -172,13 +172,12 @@ implement ExactSizeIterator for EscapeDefault {
 implement FusedIterator for EscapeDefault {}
 
 implement Display for EscapeDefault {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         var i = self.front
         while i < self.back {
             f.writeChar(self.data[i] as char)?
             i += 1
         }
-        FmtResult.Ok(())
     }
 }
 
@@ -284,13 +283,12 @@ implement<a> Iterator for EscapeAscii<a> {
 implement<a> FusedIterator for EscapeAscii<a> {}
 
 implement<a> Display for EscapeAscii<a> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         Display.fmt(&self.current, f)?
         var i = self.pos
         while i < self.bytes.len() {
             Display.fmt(&escapeDefault(self.bytes[i]), f)?
             i += 1
         }
-        FmtResult.Ok(())
     }
 }

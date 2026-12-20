@@ -54,16 +54,16 @@ internal unsafe func isatty(fd: c_int) -> c_int {
 /// Blocking byte reader (Rust's `std::io::Read`, `Blocking` suffix per Vertex convention).
 public trait BlockingReader {
     /// Pulls some bytes from this source into `buf`, returning how many bytes were read.
-    /// Returns `Ok(0)` on EOF.
-    func readBlocking(&mut self, buf: &mut [uint8]) -> Result<uint>
+    /// Returns 0 on EOF.
+    func readBlocking(&mut self, buf: &mut [uint8]) raises Error -> uint
 
     /// Reads all bytes until EOF, appending them to `out`.
-    func readToEndBlocking(&mut self, out: &mut Vec<uint8>) -> Result<uint> {
+    func readToEndBlocking(&mut self, out: &mut Vec<uint8>) raises Error -> uint {
         var total: uint = 0
         var chunk: [uint8; 4096] = [0; 4096]
         loop {
             match self.readBlocking(&mut chunk) {
-                CoreResult.Ok(0) => return CoreResult.Ok(total)
+                CoreResult.Ok(0) => return total
                 CoreResult.Ok(n) => {
                     var i: uint = 0
                     while i < n {
@@ -76,117 +76,114 @@ public trait BlockingReader {
                     if e.kind() == ErrorKind.Interrupted {
                         continue
                     }
-                    return CoreResult.Err(e)
+                    raise e
                 }
             }
         }
     }
 
     /// Reads all bytes until EOF and appends them as UTF-8 to `out`.
-    func readToStringBlocking(&mut self, out: &mut string) -> Result<uint> {
+    func readToStringBlocking(&mut self, out: &mut string) raises Error -> uint {
         var bytes: Vec<uint8> = Vec.new()
         let n = self.readToEndBlocking(&mut bytes)?
         match fromUtf8(bytes.asSlice()) {
             CoreResult.Ok(s) => {
                 out.pushStr(s)
-                CoreResult.Ok(n)
+                n
             }
-            CoreResult.Err(_) => CoreResult.Err(Error.fromStatic(ErrorKind.InvalidData, "stream did not contain valid UTF-8"))
+            CoreResult.Err(_) => raise Error.fromStatic(ErrorKind.InvalidData, "stream did not contain valid UTF-8")
         }
     }
 
     /// Reads the exact number of bytes required to fill `buf`.
-    func readExactBlocking(&mut self, buf: &mut [uint8]) -> Result<()> {
+    func readExactBlocking(&mut self, buf: &mut [uint8]) raises Error {
         var offset: uint = 0
         let total = buf.len()
         while offset < total {
             let rem = unsafe { fromRawPartsMut(buf.asMutPtr().add(offset), total - offset) }
             match self.readBlocking(rem) {
-                CoreResult.Ok(0) => return CoreResult.Err(Error.fromStatic(ErrorKind.UnexpectedEof, "failed to fill whole buffer"))
+                CoreResult.Ok(0) => raise Error.fromStatic(ErrorKind.UnexpectedEof, "failed to fill whole buffer")
                 CoreResult.Ok(n) => { offset += n }
                 CoreResult.Err(e) => {
                     if e.kind() == ErrorKind.Interrupted {
                         continue
                     }
-                    return CoreResult.Err(e)
+                    raise e
                 }
             }
         }
-        CoreResult.Ok(())
     }
 }
 
 /// Blocking byte writer (Rust's `std::io::Write`, `Blocking` suffix per Vertex convention).
 public trait BlockingWriter {
     /// Writes a buffer into this writer, returning how many bytes were written.
-    func writeBlocking(&mut self, buf: &[uint8]) -> Result<uint>
+    func writeBlocking(&mut self, buf: &[uint8]) raises Error -> uint
 
     /// Flushes this output stream, ensuring all intermediately buffered contents reach their destination.
-    func flushBlocking(&mut self) -> Result<()>
+    func flushBlocking(&mut self) raises Error
 
     /// Attempts to write an entire buffer into this writer.
-    func writeAllBlocking(&mut self, buf: &[uint8]) -> Result<()> {
+    func writeAllBlocking(&mut self, buf: &[uint8]) raises Error {
         var offset: uint = 0
         let total = buf.len()
         while offset < total {
             let rem = unsafe { fromRawParts(buf.asPtr().add(offset), total - offset) }
             match self.writeBlocking(rem) {
-                CoreResult.Ok(0) => return CoreResult.Err(Error.fromStatic(ErrorKind.WriteZero, "failed to write whole buffer"))
+                CoreResult.Ok(0) => raise Error.fromStatic(ErrorKind.WriteZero, "failed to write whole buffer")
                 CoreResult.Ok(n) => { offset += n }
                 CoreResult.Err(e) => {
                     if e.kind() == ErrorKind.Interrupted {
                         continue
                     }
-                    return CoreResult.Err(e)
+                    raise e
                 }
             }
         }
-        CoreResult.Ok(())
     }
 }
 
 implement<a, R: BlockingReader + ?Sized> BlockingReader for &a mut R {
-    func readBlocking(&mut self, buf: &mut [uint8]) -> Result<uint> { (**self).readBlocking(buf) }
+    func readBlocking(&mut self, buf: &mut [uint8]) raises Error -> uint { (**self).readBlocking(buf)? }
 }
 
 implement<a, W: BlockingWriter + ?Sized> BlockingWriter for &a mut W {
-    func writeBlocking(&mut self, buf: &[uint8]) -> Result<uint> { (**self).writeBlocking(buf) }
-    func flushBlocking(&mut self) -> Result<()> { (**self).flushBlocking() }
-    func writeAllBlocking(&mut self, buf: &[uint8]) -> Result<()> { (**self).writeAllBlocking(buf) }
+    func writeBlocking(&mut self, buf: &[uint8]) raises Error -> uint { (**self).writeBlocking(buf)? }
+    func flushBlocking(&mut self) raises Error { (**self).flushBlocking()? }
+    func writeAllBlocking(&mut self, buf: &[uint8]) raises Error { (**self).writeAllBlocking(buf)? }
 }
 
 /// Reading a byte slice takes bytes off its front (Rust's `Read for &[u8]`).
 implement<a> BlockingReader for &a [uint8] {
-    func readBlocking(&mut self, buf: &mut [uint8]) -> Result<uint> {
+    func readBlocking(&mut self, buf: &mut [uint8]) raises Error -> uint {
         let n = if buf.len() < self.len() { buf.len() } else { self.len() }
         buf[..n].copyFromSlice(&self[..n])
         *self = &self[n..]
-        CoreResult.Ok(n)
+        n
     }
 }
 
 /// Writing to a `Vec` appends to it (Rust's `Write for Vec<u8>`).
 implement BlockingWriter for Vec<uint8> {
-    func writeBlocking(&mut self, buf: &[uint8]) -> Result<uint> {
+    func writeBlocking(&mut self, buf: &[uint8]) raises Error -> uint {
         self.extendFromSlice(buf)
-        CoreResult.Ok(buf.len())
+        buf.len()
     }
 
-    func flushBlocking(&mut self) -> Result<()> { CoreResult.Ok(()) }
+    func flushBlocking(&mut self) raises Error {}
 
-    func writeAllBlocking(&mut self, buf: &[uint8]) -> Result<()> {
+    func writeAllBlocking(&mut self, buf: &[uint8]) raises Error {
         self.extendFromSlice(buf)
-        CoreResult.Ok(())
     }
 }
 
 /// Copies the entire contents of `reader` into `writer`.
-public func copyBlocking<R: BlockingReader, W: BlockingWriter>(reader: &mut R, writer: &mut W) -> Result<uint64> {
+public func copyBlocking<R: BlockingReader, W: BlockingWriter>(reader: &mut R, writer: &mut W) raises Error -> uint64 {
     var total: uint64 = 0
     var buf: [uint8; 8192] = [0; 8192]
     loop {
         match reader.readBlocking(&mut buf) {
-            CoreResult.Ok(0) => return CoreResult.Ok(total)
+            CoreResult.Ok(0) => return total
             CoreResult.Ok(n) => {
                 let slice = unsafe { fromRawParts(buf.asPtr(), n) }
                 writer.writeAllBlocking(slice)?
@@ -196,7 +193,7 @@ public func copyBlocking<R: BlockingReader, W: BlockingWriter>(reader: &mut R, w
                 if e.kind() == ErrorKind.Interrupted {
                     continue
                 }
-                return CoreResult.Err(e)
+                raise e
             }
         }
     }
@@ -216,12 +213,12 @@ implement Stdin {
 }
 
 implement BlockingReader for Stdin {
-    func readBlocking(&mut self, buf: &mut [uint8]) -> Result<uint> {
+    func readBlocking(&mut self, buf: &mut [uint8]) raises Error -> uint {
         let n = unsafe { read(0, buf.asMutPtr(), buf.len()) }
         if n < 0 {
-            CoreResult.Err(Error.lastOsError())
+            raise Error.lastOsError()
         } else {
-            CoreResult.Ok(n as uint)
+            n as uint
         }
     }
 }
@@ -240,16 +237,16 @@ implement Stdout {
 }
 
 implement BlockingWriter for Stdout {
-    func writeBlocking(&mut self, buf: &[uint8]) -> Result<uint> {
+    func writeBlocking(&mut self, buf: &[uint8]) raises Error -> uint {
         let n = unsafe { write(1, buf.asPtr(), buf.len()) }
         if n < 0 {
-            CoreResult.Err(Error.lastOsError())
+            raise Error.lastOsError()
         } else {
-            CoreResult.Ok(n as uint)
+            n as uint
         }
     }
 
-    func flushBlocking(&mut self) -> Result<()> { CoreResult.Ok(()) }
+    func flushBlocking(&mut self) raises Error {}
 }
 
 /// Handle to the standard error stream of the current process.
@@ -266,16 +263,16 @@ implement Stderr {
 }
 
 implement BlockingWriter for Stderr {
-    func writeBlocking(&mut self, buf: &[uint8]) -> Result<uint> {
+    func writeBlocking(&mut self, buf: &[uint8]) raises Error -> uint {
         let n = unsafe { write(2, buf.asPtr(), buf.len()) }
         if n < 0 {
-            CoreResult.Err(Error.lastOsError())
+            raise Error.lastOsError()
         } else {
-            CoreResult.Ok(n as uint)
+            n as uint
         }
     }
 
-    func flushBlocking(&mut self) -> Result<()> { CoreResult.Ok(()) }
+    func flushBlocking(&mut self) raises Error {}
 }
 
 /// Adds buffering to any `BlockingReader`.
@@ -310,18 +307,18 @@ implement<R> BufReader<R> {
 }
 
 implement<R: BlockingReader> BufReader<R> {
-    func fillBuf(&mut self) -> Result<uint> {
+    func fillBuf(&mut self) raises Error -> uint {
         if self.pos >= self.filled {
             self.pos = 0
             self.filled = 0
             let n = self.inner.readBlocking(self.buf.asMutSlice())?
             self.filled = n
         }
-        CoreResult.Ok(self.filled - self.pos)
+        self.filled - self.pos
     }
 
     /// Reads bytes until a newline (`0xA`) or EOF is reached, appending them to `out`.
-    public func readLineBlocking(&mut self, out: &mut string) -> Result<uint> {
+    public func readLineBlocking(&mut self, out: &mut string) raises Error -> uint {
         var bytes: Vec<uint8> = Vec.new()
         loop {
             let avail = self.fillBuf()?
@@ -346,9 +343,9 @@ implement<R: BlockingReader> BufReader<R> {
         match fromUtf8(bytes.asSlice()) {
             CoreResult.Ok(s) => {
                 out.pushStr(s)
-                CoreResult.Ok(n)
+                n
             }
-            CoreResult.Err(_) => CoreResult.Err(Error.fromStatic(ErrorKind.InvalidData, "stream did not contain valid UTF-8"))
+            CoreResult.Err(_) => raise Error.fromStatic(ErrorKind.InvalidData, "stream did not contain valid UTF-8")
         }
     }
 
@@ -359,13 +356,13 @@ implement<R: BlockingReader> BufReader<R> {
 }
 
 implement<R: BlockingReader> BlockingReader for BufReader<R> {
-    func readBlocking(&mut self, out: &mut [uint8]) -> Result<uint> {
+    func readBlocking(&mut self, out: &mut [uint8]) raises Error -> uint {
         if out.len() == 0 {
-            return CoreResult.Ok(0)
+            return 0
         }
         let avail = self.fillBuf()?
         if avail == 0 {
-            return CoreResult.Ok(0)
+            return 0
         }
         let n = if avail < out.len() { avail } else { out.len() }
         var i: uint = 0
@@ -374,7 +371,7 @@ implement<R: BlockingReader> BlockingReader for BufReader<R> {
             i += 1
         }
         self.pos += n
-        CoreResult.Ok(n)
+        n
     }
 }
 
@@ -426,33 +423,31 @@ implement<W: BlockingWriter> BufWriter<W> {
     public func getRef(&self) -> &W { &self.inner }
     public func getMut(&mut self) -> &mut W { &mut self.inner }
 
-    func flushBuf(&mut self) -> Result<()> {
+    func flushBuf(&mut self) raises Error {
         if self.buf.len() > 0 {
             let res = self.inner.writeAllBlocking(self.buf.asSlice())
             self.buf.clear()
-            res
-        } else {
-            CoreResult.Ok(())
+            res?
         }
     }
 }
 
 implement<W: BlockingWriter> BlockingWriter for BufWriter<W> {
-    func writeBlocking(&mut self, bytes: &[uint8]) -> Result<uint> {
+    func writeBlocking(&mut self, bytes: &[uint8]) raises Error -> uint {
         if self.buf.len() + bytes.len() > self.cap {
             self.flushBuf()?
         }
         if bytes.len() >= self.cap {
-            self.inner.writeBlocking(bytes)
+            self.inner.writeBlocking(bytes)?
         } else {
             self.buf.extendFromSlice(bytes)
-            CoreResult.Ok(bytes.len())
+            bytes.len()
         }
     }
 
-    func flushBlocking(&mut self) -> Result<()> {
+    func flushBlocking(&mut self) raises Error {
         self.flushBuf()?;
-        self.inner.flushBlocking()
+        self.inner.flushBlocking()?
     }
 }
 

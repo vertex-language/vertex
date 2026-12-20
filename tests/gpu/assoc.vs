@@ -26,7 +26,7 @@ kernel func binary<T: gpu.Plain, Op: BinaryOp<T>>(xs: &[T], ys: &[T], out: &mut 
     if i < out.len() { out[i] = Op.apply(xs[i], ys[i]) }
 }
 
-func main() -> gpu.Result<()> {
+func main() raises gpu.Error {
     let xs: Vec<float32> = vec[1.0, 5.0, 3.0]
     let ys: Vec<float32> = vec[4.0, 2.0, 3.5]
     var sum: Vec<float32> = vec[0.0; 3]
@@ -34,5 +34,4 @@ func main() -> gpu.Result<()> {
     var less: Vec<uint8> = vec[0; 3]
     binary<float32, LessOp>.launchBlocking(3, (&xs, &ys, &mut less))?
     println("{:?} {:?}", sum, less)
-    Ok(())
 }

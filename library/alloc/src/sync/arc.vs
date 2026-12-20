@@ -9,7 +9,7 @@ import { Default } from "core/default"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering as CmpOrdering } from "core/cmp"
 import { Hash, Hasher } from "core/hash"
 import { Deref, Drop } from "core/ops"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { Layout } from "core/alloc"
 import { forget, sizeOf, alignOf } from "core/mem"
 import { read as ptrRead, write as ptrWrite, dropInPlace } from "core/ptr"
@@ -177,14 +177,14 @@ implement<T: Hash> Hash for Arc<T> {
 }
 
 implement<T: Display> Display for Arc<T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        Display.fmt(self.deref(), f)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        Display.fmt(self.deref(), f)?
     }
 }
 
 implement<T: Debug> Debug for Arc<T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        Debug.fmt(self.deref(), f)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        Debug.fmt(self.deref(), f)?
     }
 }
 

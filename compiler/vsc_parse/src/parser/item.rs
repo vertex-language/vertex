@@ -234,7 +234,8 @@ impl<'a> Parser<'a> {
         let inherited = Visibility::inherited(lo.shrink_to_lo());
         if self.check_fn_front_matter() {
             let mut attrs = attrs;
-            if self.check_kernel_func() {
+            let is_kernel = self.check_kernel_func();
+            if is_kernel {
                 // `kernel func f` is `@kernel func f`.
                 let span = self.token.span;
                 self.bump();
@@ -255,6 +256,16 @@ impl<'a> Parser<'a> {
                 }
             }
             return match self.parse_fn(true)? {
+                (mut f, None) if is_kernel => {
+                    if let Some(err) = f.sig.decl.raises.take() {
+                        self.dcx()
+                            .struct_span_err(err.span, "a `kernel func` can't have `raises`")
+                            .with_note("a launch has nowhere to put an error from each thread")
+                            .with_help("handle errors in the kernel with `try { … } except { … }`")
+                            .emit();
+                    }
+                    Ok((ItemKind::Fn(P::new(f)), attrs, vis))
+                }
                 (f, None) => Ok((ItemKind::Fn(P::new(f)), attrs, vis)),
                 (f, Some(receiver)) => {
                     let impl_ = self.flat_receiver_impl(f, receiver, attrs, vis, lo)?;
@@ -472,12 +483,22 @@ impl<'a> Parser<'a> {
             let is_first = std::mem::replace(&mut first, false);
             p.parse_param(is_first && allow_self)
         })?;
+        let mut raises = self.parse_opt_raises()?;
         let output = if self.eat(TokenKind::RArrow) {
             FnRetTy::Ty(self.parse_ty()?)
         } else {
             FnRetTy::Default(self.prev_token.span.shrink_to_hi())
         };
-        Ok(P::new(FnDecl { inputs, output }))
+        // `-> T raises E`
+        if raises.is_none() && self.check_keyword(kw::Raises) {
+            let raises_span = self.token.span;
+            raises = self.parse_opt_raises()?;
+            self.dcx()
+                .struct_span_err(raises_span, "`raises` goes before the `->`")
+                .with_help("write `raises E -> T`")
+                .emit();
+        }
+        Ok(P::new(FnDecl { inputs, raises, output }))
     }
 
     fn parse_param(&mut self, allow_self: bool) -> PResult<'a, Param> {

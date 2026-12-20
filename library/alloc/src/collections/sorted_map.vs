@@ -7,7 +7,7 @@ import { Borrow } from "core/borrow"
 import { Clone } from "core/clone"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
 import { Default } from "core/default"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { Hash, Hasher } from "core/hash"
 import { Iterator, IntoIterator, DoubleEndedIterator, ExactSizeIterator, FromIterator, Extend } from "core/iter"
 import { Option } from "core/option"
@@ -244,12 +244,12 @@ implement<K: Hash, V: Hash> Hash for SortedMap<K, V> {
 }
 
 implement<K: Debug, V: Debug> Debug for SortedMap<K, V> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         var map = f.debugMap()
         for (k, v) in self.iter() {
             map.entry(k, v)
         }
-        map.finish()
+        map.finish()?
     }
 }
 
@@ -606,12 +606,12 @@ implement<T: Hash> Hash for SortedSet<T> {
 }
 
 implement<T: Debug> Debug for SortedSet<T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         var set = f.debugSet()
         for x in self.iter() {
             set.entry(x)
         }
-        set.finish()
+        set.finish()?
     }
 }
 

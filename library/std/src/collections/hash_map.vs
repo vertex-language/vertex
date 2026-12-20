@@ -7,7 +7,7 @@ import { Borrow } from "core/borrow"
 import { Clone } from "core/clone"
 import { PartialEq, Eq } from "core/cmp"
 import { Default } from "core/default"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { Hash, Hasher, BuildHasher } from "core/hash"
 import { Iterator, IntoIterator, FromIterator, Extend } from "core/iter"
 import { FnOnce, Index } from "core/ops"
@@ -416,12 +416,12 @@ implement<K: Hash + Eq, V: PartialEq, S: BuildHasher> PartialEq for HashMap<K, V
 implement<K: Hash + Eq, V: Eq, S: BuildHasher> Eq for HashMap<K, V, S> {}
 
 implement<K: Debug, V: Debug, S> Debug for HashMap<K, V, S> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         var map = f.debugMap()
         for (k, v) in self.iter() {
             map.entry(k, v)
         }
-        map.finish()
+        map.finish()?
     }
 }
 

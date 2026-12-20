@@ -10,7 +10,7 @@ import { Layout, LayoutError, GlobalAlloc } from "core/alloc"
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { Default } from "core/default"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 
 unsafe extern "C" {
     @linkName("__vertex_alloc")
@@ -63,8 +63,8 @@ implement Default for Global {
     func default() -> Global { Global }
 }
 implement Debug for Global {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("Global")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("Global")?
     }
 }
 

@@ -5,7 +5,7 @@ import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { Default } from "core/default"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { Error } from "core/error"
 import { Option } from "core/option"
 import { Result } from "core/result"
@@ -152,10 +152,10 @@ implement<T: Copy + PartialEq> PartialEq for Cell<T> {
 implement<T: Copy + Eq> Eq for Cell<T> {}
 
 implement<T: Copy + Debug> Debug for Cell<T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         var ds = f.debugStruct("Cell")
         let v = self.get()
-        ds.field("value", &v).finish()
+        ds.field("value", &v).finish()?
     }
 }
 
@@ -175,10 +175,10 @@ implement PartialEq for BorrowError {
 }
 implement Eq for BorrowError {}
 implement Debug for BorrowError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr("BorrowError") }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("BorrowError")? }
 }
 implement Display for BorrowError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr("already mutably borrowed") }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("already mutably borrowed")? }
 }
 implement Error for BorrowError {}
 
@@ -194,10 +194,10 @@ implement PartialEq for BorrowMutError {
 }
 implement Eq for BorrowMutError {}
 implement Debug for BorrowMutError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr("BorrowMutError") }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("BorrowMutError")? }
 }
 implement Display for BorrowMutError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr("already borrowed") }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("already borrowed")? }
 }
 implement Error for BorrowMutError {}
 
@@ -251,11 +251,11 @@ implement<a, T: ?Sized> Drop for Ref<a, T> {
 }
 
 implement<a, T: ?Sized + Debug> Debug for Ref<a, T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Debug.fmt(self.value, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Debug.fmt(self.value, f)? }
 }
 
 implement<a, T: ?Sized + Display> Display for Ref<a, T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Display.fmt(self.value, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Display.fmt(self.value, f)? }
 }
 
 /// A wrapper type for a mutably borrowed value from a `RefCell<T>`.
@@ -303,11 +303,11 @@ implement<a, T: ?Sized> Drop for RefMut<a, T> {
 }
 
 implement<a, T: ?Sized + Debug> Debug for RefMut<a, T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Debug.fmt(self.value, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Debug.fmt(self.value, f)? }
 }
 
 implement<a, T: ?Sized + Display> Display for RefMut<a, T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Display.fmt(self.value, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Display.fmt(self.value, f)? }
 }
 
 /// A mutable memory location with dynamically checked borrow rules.
@@ -367,13 +367,13 @@ implement<T> RefCell<T> {
     }
 
     /// Immutably borrows the wrapped value, returning an error if currently mutably borrowed.
-    public func tryBorrow<a>(&a self) -> Result<Ref<a, T>, BorrowError> {
+    public func tryBorrow<a>(&a self) raises BorrowError -> Ref<a, T> {
         let cur = self.borrow.get()
         if cur < 0 {
-            return Result.Err(BorrowError)
+            raise BorrowError
         }
         self.borrow.set(cur + 1)
-        Result.Ok(Ref { value: unsafe { &*self.value.get() }, borrow: &self.borrow })
+        Ref { value: unsafe { &*self.value.get() }, borrow: &self.borrow }
     }
 
     /// Mutably borrows the wrapped value. Panics if currently borrowed.
@@ -386,12 +386,12 @@ implement<T> RefCell<T> {
     }
 
     /// Mutably borrows the wrapped value, returning an error if currently borrowed.
-    public func tryBorrowMut<a>(&a self) -> Result<RefMut<a, T>, BorrowMutError> {
+    public func tryBorrowMut<a>(&a self) raises BorrowMutError -> RefMut<a, T> {
         if self.borrow.get() != UNUSED {
-            return Result.Err(BorrowMutError)
+            raise BorrowMutError
         }
         self.borrow.set(WRITING)
-        Result.Ok(RefMut { value: unsafe { &mut *self.value.get() }, borrow: &self.borrow })
+        RefMut { value: unsafe { &mut *self.value.get() }, borrow: &self.borrow }
     }
 
     /// Returns a raw pointer to the underlying data in this cell.
@@ -442,13 +442,13 @@ implement<T: Ord> Ord for RefCell<T> {
 }
 
 implement<T: Debug> Debug for RefCell<T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match self.tryBorrow() {
             Result.Ok(b) => {
                 var ds = f.debugStruct("RefCell")
-                ds.field("value", &*b).finish()
+                ds.field("value", &*b).finish()?
             }
-            Result.Err(_) => f.writeStr("RefCell { value: <borrowed> }")
+            Result.Err(_) => f.writeStr("RefCell { value: <borrowed> }")?
         }
     }
 }
@@ -499,13 +499,13 @@ implement<T> OnceCell<T> {
     }
 
     /// Gets the contents of the cell, initializing it with `f` if empty.
-    public func getOrTryInit<E, F: FnOnce() -> Result<T, E>>(&self, f: F) -> Result<&T, E> {
+    public func getOrTryInit<E, F: FnOnce() raises E -> T>(&self, f: F) raises E -> &T {
         if let Option.Some(v) = self.get() {
-            return Result.Ok(v)
+            return v
         }
         let val = f()?
         let _ = self.set(val)
-        Result.Ok(self.get().unwrap())
+        self.get().unwrap()
     }
 
     /// Consumes the cell, returning the wrapped value.
@@ -542,11 +542,11 @@ implement<T: PartialEq> PartialEq for OnceCell<T> {
 implement<T: Eq> Eq for OnceCell<T> {}
 
 implement<T: Debug> Debug for OnceCell<T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         var dt = f.debugTuple("OnceCell")
         match self.get() {
-            Option.Some(v) => dt.field(v).finish()
-            Option.None => f.writeStr("OnceCell(Uninit)")
+            Option.Some(v) => dt.field(v).finish()?
+            Option.None => f.writeStr("OnceCell(Uninit)")?
         }
     }
 }
@@ -606,13 +606,13 @@ implement<T, F: FnOnce() -> T> Deref for LazyCell<T, F> {
 }
 
 implement<T: Debug, F> Debug for LazyCell<T, F> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match unsafe { &*self.state.get() } {
             LazyState.Init(v) => {
                 var ds = f.debugStruct("LazyCell")
-                ds.field("value", v).finish()
+                ds.field("value", v).finish()?
             }
-            _ => f.writeStr("LazyCell { <uninit> }")
+            _ => f.writeStr("LazyCell { <uninit> }")?
         }
     }
 }

@@ -807,16 +807,16 @@ enum Style {
     UpperExp
 }
 
-func fmtFloat(x: float64, fmt: Format, style: Style, f: &mut Formatter) -> Result {
+func fmtFloat(x: float64, fmt: Format, style: Style, f: &mut Formatter) raises Error {
     if x != x {
-        return f.pad("NaN")
+        return f.pad("NaN")?
     }
     let bits = unsafe { transmute<float64, uint64>(x) }
     let negative = bits >> 63 == 1
     let a = if negative { -x } else { x }
     // Infinity times zero is NaN.
     if a * 0.0 != 0.0 {
-        return f.padIntegral(!negative, "", "inf")
+        return f.padIntegral(!negative, "", "inf")?
     }
     var buf = Buf.new()
     match style {
@@ -876,101 +876,101 @@ func fmtFloat(x: float64, fmt: Format, style: Style, f: &mut Formatter) -> Resul
             }
         }
     }
-    f.padIntegral(!negative, "", buf.asStr())
+    f.padIntegral(!negative, "", buf.asStr())?
 }
 
 implement Display for float64 {
-    func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self, Format.F64, Style.Display, f)
+    func fmt(&self, f: &mut Formatter) raises Error {
+        fmtFloat(*self, Format.F64, Style.Display, f)?
     }
 }
 
 implement Debug for float64 {
-    func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self, Format.F64, Style.Debug, f)
+    func fmt(&self, f: &mut Formatter) raises Error {
+        fmtFloat(*self, Format.F64, Style.Debug, f)?
     }
 }
 
 implement LowerExp for float64 {
-    func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self, Format.F64, Style.LowerExp, f)
+    func fmt(&self, f: &mut Formatter) raises Error {
+        fmtFloat(*self, Format.F64, Style.LowerExp, f)?
     }
 }
 
 implement UpperExp for float64 {
-    func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self, Format.F64, Style.UpperExp, f)
+    func fmt(&self, f: &mut Formatter) raises Error {
+        fmtFloat(*self, Format.F64, Style.UpperExp, f)?
     }
 }
 
 implement Display for float32 {
-    func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self as float64, Format.F32, Style.Display, f)
+    func fmt(&self, f: &mut Formatter) raises Error {
+        fmtFloat(*self as float64, Format.F32, Style.Display, f)?
     }
 }
 
 implement Debug for float32 {
-    func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self as float64, Format.F32, Style.Debug, f)
+    func fmt(&self, f: &mut Formatter) raises Error {
+        fmtFloat(*self as float64, Format.F32, Style.Debug, f)?
     }
 }
 
 implement LowerExp for float32 {
-    func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self as float64, Format.F32, Style.LowerExp, f)
+    func fmt(&self, f: &mut Formatter) raises Error {
+        fmtFloat(*self as float64, Format.F32, Style.LowerExp, f)?
     }
 }
 
 implement UpperExp for float32 {
-    func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self as float64, Format.F32, Style.UpperExp, f)
+    func fmt(&self, f: &mut Formatter) raises Error {
+        fmtFloat(*self as float64, Format.F32, Style.UpperExp, f)?
     }
 }
 
 implement Display for float16 {
-    func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self as float64, Format.F16, Style.Display, f)
+    func fmt(&self, f: &mut Formatter) raises Error {
+        fmtFloat(*self as float64, Format.F16, Style.Display, f)?
     }
 }
 
 implement Debug for float16 {
-    func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self as float64, Format.F16, Style.Debug, f)
+    func fmt(&self, f: &mut Formatter) raises Error {
+        fmtFloat(*self as float64, Format.F16, Style.Debug, f)?
     }
 }
 
 implement LowerExp for float16 {
-    func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self as float64, Format.F16, Style.LowerExp, f)
+    func fmt(&self, f: &mut Formatter) raises Error {
+        fmtFloat(*self as float64, Format.F16, Style.LowerExp, f)?
     }
 }
 
 implement UpperExp for float16 {
-    func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self as float64, Format.F16, Style.UpperExp, f)
+    func fmt(&self, f: &mut Formatter) raises Error {
+        fmtFloat(*self as float64, Format.F16, Style.UpperExp, f)?
     }
 }
 
 implement Display for bfloat16 {
-    func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self as float64, Format.Bf16, Style.Display, f)
+    func fmt(&self, f: &mut Formatter) raises Error {
+        fmtFloat(*self as float64, Format.Bf16, Style.Display, f)?
     }
 }
 
 implement Debug for bfloat16 {
-    func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self as float64, Format.Bf16, Style.Debug, f)
+    func fmt(&self, f: &mut Formatter) raises Error {
+        fmtFloat(*self as float64, Format.Bf16, Style.Debug, f)?
     }
 }
 
 implement LowerExp for bfloat16 {
-    func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self as float64, Format.Bf16, Style.LowerExp, f)
+    func fmt(&self, f: &mut Formatter) raises Error {
+        fmtFloat(*self as float64, Format.Bf16, Style.LowerExp, f)?
     }
 }
 
 implement UpperExp for bfloat16 {
-    func fmt(&self, f: &mut Formatter) -> Result {
-        fmtFloat(*self as float64, Format.Bf16, Style.UpperExp, f)
+    func fmt(&self, f: &mut Formatter) raises Error {
+        fmtFloat(*self as float64, Format.Bf16, Style.UpperExp, f)?
     }
 }

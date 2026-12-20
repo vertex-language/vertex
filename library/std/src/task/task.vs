@@ -24,7 +24,7 @@ import {
     yieldNow as coreYieldNow, join2, join3 as coreJoin3, tryJoin2, race2, select2,
 } from "core/future"
 import { Result } from "core/result"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { Duration } from "core/time"
 import { Sleep, sleep } from "std/time"
 import { Arc } from "alloc/sync"
@@ -201,14 +201,14 @@ where
 public struct TimedOut
 
 implement Debug for TimedOut {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("TimedOut")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("TimedOut")?
     }
 }
 
 implement Display for TimedOut {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("deadline has elapsed")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("deadline has elapsed")?
     }
 }
 

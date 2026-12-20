@@ -10,7 +10,7 @@ import { Result as CoreResult } from "core/result"
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { Drop } from "core/ops"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { fromUtf8 } from "core/str"
 import { nullMut } from "core/ptr"
 import { Vec } from "alloc/vec"
@@ -196,12 +196,12 @@ implement Metadata {
 }
 
 implement Debug for Metadata {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr("Metadata { len: ")?;
         Debug.fmt(&self.size, f)?;
         f.writeStr(", isDir: ")?;
         Debug.fmt(&self.isDir(), f)?;
-        f.writeStr(" }")
+        f.writeStr(" }")?
     }
 }
 
@@ -249,10 +249,10 @@ implement Clone for DirEntry {
 }
 
 implement Debug for DirEntry {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr("DirEntry(")?;
         Debug.fmt(&self.path, f)?;
-        f.writeChar(')')
+        f.writeChar(')')?
     }
 }
 
@@ -291,14 +291,14 @@ implement OpenOptions {
 
     /// Opens a file at `path` with the configured options, on the blocking
     /// pool.
-    public async func open(&self, path: &string) -> Result<File> {
+    public async func open(&self, path: &string) raises Error -> File {
         let opts = *self
         let owned = String.from(path)
-        spawnBlocking(func() -> Result<File> { opts.openBlocking(owned.asStr()) }).await
+        spawnBlocking(func() raises Error -> File { opts.openBlocking(owned.asStr())? }).await?
     }
 
     /// Opens a file at `path` with the configured options.
-    public func openBlocking(&self, path: &string) -> Result<File> {
+    public func openBlocking(&self, path: &string) raises Error -> File {
         let wantWrite = self.writeFlag || self.appendFlag
         var flags: c_int = if self.readFlag && wantWrite {
             O_RDWR
@@ -307,7 +307,7 @@ implement OpenOptions {
         } else if self.readFlag {
             O_RDONLY
         } else {
-            return CoreResult.Err(Error.fromRawOsError(INVALID_ARGUMENT)) // as Rust
+            raise Error.fromRawOsError(INVALID_ARGUMENT) // as Rust
         }
         if self.appendFlag { flags = flags | O_APPEND }
         if self.truncateFlag { flags = flags | O_TRUNC }
@@ -320,9 +320,9 @@ implement OpenOptions {
         // The mode (0o644 by default) is used only when the file is created.
         let fd = unsafe { open(cpath.asPtr(), flags, self.fileMode as c_int) }
         if fd < 0 {
-            CoreResult.Err(Error.lastOsError())
+            raise Error.lastOsError()
         } else {
-            CoreResult.Ok(File.fromRaw(fd))
+            File.fromRaw(fd)
         }
     }
 }
@@ -367,8 +367,8 @@ public struct File {
 }
 
 implement Debug for File {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.debugStruct("File").field("fd", &self.fd.raw).finish()
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.debugStruct("File").field("fd", &self.fd.raw).finish()?
     }
 }
 
@@ -378,40 +378,40 @@ implement File {
     }
 
     /// Opens a file in read-only mode.
-    public async func open(path: &string) -> Result<File> {
+    public async func open(path: &string) raises Error -> File {
         var opts = OpenOptions.new()
-        opts.read(true).open(path).await
+        opts.read(true).open(path).await?
     }
 
     /// Opens a file in write-only mode, creating it if it doesn't exist and
     /// truncating it if it does.
-    public async func create(path: &string) -> Result<File> {
+    public async func create(path: &string) raises Error -> File {
         var opts = OpenOptions.new()
-        opts.write(true).create(true).truncate(true).open(path).await
+        opts.write(true).create(true).truncate(true).open(path).await?
     }
 
     /// Creates a new file in read-write mode, failing if it already exists.
-    public async func createNew(path: &string) -> Result<File> {
+    public async func createNew(path: &string) raises Error -> File {
         var opts = OpenOptions.new()
-        opts.read(true).write(true).createNew(true).open(path).await
+        opts.read(true).write(true).createNew(true).open(path).await?
     }
 
     /// Opens a file in read-only mode.
-    public func openBlocking(path: &string) -> Result<File> {
+    public func openBlocking(path: &string) raises Error -> File {
         var opts = OpenOptions.new()
-        opts.read(true).openBlocking(path)
+        opts.read(true).openBlocking(path)?
     }
 
     /// Opens a file in write-only mode, creating it if it doesn't exist and truncating it if it does.
-    public func createBlocking(path: &string) -> Result<File> {
+    public func createBlocking(path: &string) raises Error -> File {
         var opts = OpenOptions.new()
-        opts.write(true).create(true).truncate(true).openBlocking(path)
+        opts.write(true).create(true).truncate(true).openBlocking(path)?
     }
 
     /// Creates a new file in read-write mode, failing if it already exists.
-    public func createNewBlocking(path: &string) -> Result<File> {
+    public func createNewBlocking(path: &string) raises Error -> File {
         var opts = OpenOptions.new()
-        opts.read(true).write(true).createNew(true).openBlocking(path)
+        opts.read(true).write(true).createNew(true).openBlocking(path)?
     }
 
     /// Returns a fresh `OpenOptions` builder.
@@ -436,30 +436,29 @@ implement File {
 
     /// Waits for the job of a dropped call, keeping what a read fetched.
     /// A dropped write's error is returned here.
-    async func settle(&mut self) -> Result<()> {
+    async func settle(&mut self) raises Error {
         let done = match &mut self.pending {
             Option.Some(h) => h.await
-            Option.None => return CoreResult.Ok(())
+            Option.None => return
         }
         self.pending = Option.None
-        self.keep(done)
+        self.keep(done)?
     }
 
-    func settleBlocking(&mut self) -> Result<()> {
+    func settleBlocking(&mut self) raises Error {
         match self.pending.take() {
-            Option.Some(h) => self.keep(blockOn(h))
-            Option.None => CoreResult.Ok(())
+            Option.Some(h) => self.keep(blockOn(h))?
+            Option.None => {}
         }
     }
 
-    func keep(&mut self, done: Done) -> Result<()> {
+    func keep(&mut self, done: Done) raises Error {
         match done {
             Done.Read(CoreResult.Ok(v)) => {
                 self.ahead = ByteBuffer.fromVec(v)
-                CoreResult.Ok(())
             }
-            Done.Wrote(CoreResult.Err(e)) => CoreResult.Err(e)
-            _ => CoreResult.Ok(())
+            Done.Wrote(CoreResult.Err(e)) => raise e
+            _ => {}
         }
     }
 
@@ -472,171 +471,171 @@ implement File {
     }
 
     /// Moves to `pos` and returns the new position from the start.
-    public async func seek(&mut self, pos: SeekFrom) -> Result<uint64> {
+    public async func seek(&mut self, pos: SeekFrom) raises Error -> uint64 {
         self.settle().await?
         let back = self.takeAhead()
         let fd = self.fd.clone()
         match self.run(func() -> Done { Done.Moved(seekFd(fd.raw, pos, back)) }).await {
-            Done.Moved(r) => r
+            Done.Moved(r) => r?
             _ => panic("unexpected job result")
         }
     }
 
     /// Moves to `pos` and returns the new position from the start.
-    public func seekBlocking(&mut self, pos: SeekFrom) -> Result<uint64> {
+    public func seekBlocking(&mut self, pos: SeekFrom) raises Error -> uint64 {
         self.settleBlocking()?
         let back = self.takeAhead()
-        seekFd(self.fd.raw, pos, back)
+        seekFd(self.fd.raw, pos, back)?
     }
 
     /// Truncates or extends the file to `len` bytes (`ftruncate`). The
     /// position doesn't move.
-    public async func setLen(&mut self, len: uint64) -> Result<()> {
+    public async func setLen(&mut self, len: uint64) raises Error {
         self.settle().await?
         let back = self.takeAhead()
         let fd = self.fd.clone()
         match self.run(func() -> Done { Done.Finished(setLenFd(fd.raw, len, back)) }).await {
-            Done.Finished(r) => r
+            Done.Finished(r) => r?
             _ => panic("unexpected job result")
         }
     }
 
     /// Truncates or extends the file to `len` bytes (`ftruncate`).
-    public func setLenBlocking(&mut self, len: uint64) -> Result<()> {
+    public func setLenBlocking(&mut self, len: uint64) raises Error {
         self.settleBlocking()?
         let back = self.takeAhead()
-        setLenFd(self.fd.raw, len, back)
+        setLenFd(self.fd.raw, len, back)?
     }
 
     /// Writes everything to disk (`fsync`).
-    public async func syncAll(&mut self) -> Result<()> {
+    public async func syncAll(&mut self) raises Error {
         self.settle().await?
         let fd = self.fd.clone()
         match self.run(func() -> Done { Done.Finished(syncFd(fd.raw)) }).await {
-            Done.Finished(r) => r
+            Done.Finished(r) => r?
             _ => panic("unexpected job result")
         }
     }
 
     /// Synchronizes all OS-internal metadata and data to disk (`fsync`).
-    public func syncAllBlocking(&self) -> Result<()> {
-        syncFd(self.fd.raw)
+    public func syncAllBlocking(&self) raises Error {
+        syncFd(self.fd.raw)?
     }
 
     /// The file's metadata.
-    public async func metadata(&mut self) -> Result<Metadata> {
+    public async func metadata(&mut self) raises Error -> Metadata {
         self.settle().await?
         let fd = self.fd.clone()
         match self.run(func() -> Done { Done.Stat(statFd(fd.raw)) }).await {
-            Done.Stat(r) => r
+            Done.Stat(r) => r?
             _ => panic("unexpected job result")
         }
     }
 
     /// Queries metadata about the underlying file.
-    public func metadataBlocking(&self) -> Result<Metadata> {
-        statFd(self.fd.raw)
+    public func metadataBlocking(&self) raises Error -> Metadata {
+        statFd(self.fd.raw)?
     }
 
     /// Acquires an exclusive advisory lock on this file, waiting until it is
     /// available (`flock(LOCK_EX)` / `LockFileEx`).
-    public async func lock(&mut self) -> Result<()> {
+    public async func lock(&mut self) raises Error {
         self.settle().await?
         let fd = self.fd.clone()
         match self.run(func() -> Done { Done.Finished(flockFd(fd.raw, LOCK_EX)) }).await {
-            Done.Finished(r) => r
+            Done.Finished(r) => r?
             _ => panic("unexpected job result")
         }
     }
 
     /// Acquires an exclusive advisory lock on this file, blocking the current thread.
-    public func lockBlocking(&self) -> Result<()> {
-        flockFd(self.fd.raw, LOCK_EX)
+    public func lockBlocking(&self) raises Error {
+        flockFd(self.fd.raw, LOCK_EX)?
     }
 
     /// Acquires a shared advisory lock on this file, waiting until it is
     /// available (`flock(LOCK_SH)` / `LockFileEx`).
-    public async func lockShared(&mut self) -> Result<()> {
+    public async func lockShared(&mut self) raises Error {
         self.settle().await?
         let fd = self.fd.clone()
         match self.run(func() -> Done { Done.Finished(flockFd(fd.raw, LOCK_SH)) }).await {
-            Done.Finished(r) => r
+            Done.Finished(r) => r?
             _ => panic("unexpected job result")
         }
     }
 
     /// Acquires a shared advisory lock on this file, blocking the current thread.
-    public func lockSharedBlocking(&self) -> Result<()> {
-        flockFd(self.fd.raw, LOCK_SH)
+    public func lockSharedBlocking(&self) raises Error {
+        flockFd(self.fd.raw, LOCK_SH)?
     }
 
     /// Tries to acquire an exclusive advisory lock without blocking. Returns
     /// an error with `ErrorKind.WouldBlock` if the lock is already held.
-    public async func tryLock(&mut self) -> Result<()> {
+    public async func tryLock(&mut self) raises Error {
         self.settle().await?
         let fd = self.fd.clone()
         match self.run(func() -> Done { Done.Finished(flockFd(fd.raw, LOCK_EX | LOCK_NB)) }).await {
-            Done.Finished(r) => r
+            Done.Finished(r) => r?
             _ => panic("unexpected job result")
         }
     }
 
     /// Tries to acquire an exclusive advisory lock without blocking. Returns
     /// an error with `ErrorKind.WouldBlock` if the lock is already held.
-    public func tryLockBlocking(&self) -> Result<()> {
-        flockFd(self.fd.raw, LOCK_EX | LOCK_NB)
+    public func tryLockBlocking(&self) raises Error {
+        flockFd(self.fd.raw, LOCK_EX | LOCK_NB)?
     }
 
     /// Tries to acquire a shared advisory lock without blocking. Returns
     /// an error with `ErrorKind.WouldBlock` if an exclusive lock is held.
-    public async func tryLockShared(&mut self) -> Result<()> {
+    public async func tryLockShared(&mut self) raises Error {
         self.settle().await?
         let fd = self.fd.clone()
         match self.run(func() -> Done { Done.Finished(flockFd(fd.raw, LOCK_SH | LOCK_NB)) }).await {
-            Done.Finished(r) => r
+            Done.Finished(r) => r?
             _ => panic("unexpected job result")
         }
     }
 
     /// Tries to acquire a shared advisory lock without blocking. Returns
     /// an error with `ErrorKind.WouldBlock` if an exclusive lock is held.
-    public func tryLockSharedBlocking(&self) -> Result<()> {
-        flockFd(self.fd.raw, LOCK_SH | LOCK_NB)
+    public func tryLockSharedBlocking(&self) raises Error {
+        flockFd(self.fd.raw, LOCK_SH | LOCK_NB)?
     }
 
     /// Releases any advisory lock held on this file (`flock(LOCK_UN)` / `UnlockFileEx`).
-    public async func unlock(&mut self) -> Result<()> {
+    public async func unlock(&mut self) raises Error {
         self.settle().await?
         let fd = self.fd.clone()
         match self.run(func() -> Done { Done.Finished(flockFd(fd.raw, LOCK_UN)) }).await {
-            Done.Finished(r) => r
+            Done.Finished(r) => r?
             _ => panic("unexpected job result")
         }
     }
 
     /// Releases any advisory lock held on this file, blocking the current thread.
-    public func unlockBlocking(&self) -> Result<()> {
-        flockFd(self.fd.raw, LOCK_UN)
+    public func unlockBlocking(&self) raises Error {
+        flockFd(self.fd.raw, LOCK_UN)?
     }
 }
 
-func readFd(fd: c_int, len: uint) -> Result<Vec<uint8>> {
+func readFd(fd: c_int, len: uint) raises Error -> Vec<uint8> {
     var v: Vec<uint8> = Vec.withCapacity(len)
     loop {
         let n = unsafe { read(fd, v.asMutPtr(), len) }
         if n >= 0 {
             unsafe { v.setLen(n as uint) }
-            return CoreResult.Ok(v)
+            return v
         }
         let e = Error.lastOsError()
         if e.kind() != ErrorKind.Interrupted {
-            return CoreResult.Err(e)
+            raise e
         }
     }
 }
 
 /// Moves back over `back` bytes read ahead, then writes all of `bytes`.
-func writeAllFd(fd: c_int, back: int64, bytes: &[uint8]) -> Result<()> {
+func writeAllFd(fd: c_int, back: int64, bytes: &[uint8]) raises Error {
     if back > 0 {
         seekFd(fd, SeekFrom.Current(0), back)?
     }
@@ -648,19 +647,18 @@ func writeAllFd(fd: c_int, back: int64, bytes: &[uint8]) -> Result<()> {
             if e.kind() == ErrorKind.Interrupted {
                 continue
             }
-            return CoreResult.Err(e)
+            raise e
         }
         if n == 0 {
-            return CoreResult.Err(Error.fromStatic(ErrorKind.WriteZero, "failed to write whole buffer"))
+            raise Error.fromStatic(ErrorKind.WriteZero, "failed to write whole buffer")
         }
         done += n as uint
     }
-    CoreResult.Ok(())
 }
 
 /// `lseek`, counting `Current` from `back` bytes before the descriptor's
 /// position (bytes read ahead that the caller hasn't seen).
-func seekFd(fd: c_int, pos: SeekFrom, back: int64) -> Result<uint64> {
+func seekFd(fd: c_int, pos: SeekFrom, back: int64) raises Error -> uint64 {
     let (offset, whence) = match pos {
         SeekFrom.Start(n) => (n as int64, SEEK_SET)
         SeekFrom.End(n) => (n, SEEK_END)
@@ -668,130 +666,126 @@ func seekFd(fd: c_int, pos: SeekFrom, back: int64) -> Result<uint64> {
     }
     let r = unsafe { lseek(fd, offset, whence) }
     if r < 0 {
-        CoreResult.Err(Error.lastOsError())
+        raise Error.lastOsError()
     } else {
-        CoreResult.Ok(r as uint64)
+        r as uint64
     }
 }
 
-func setLenFd(fd: c_int, len: uint64, back: int64) -> Result<()> {
+func setLenFd(fd: c_int, len: uint64, back: int64) raises Error {
     if back > 0 {
         seekFd(fd, SeekFrom.Current(0), back)?
     }
     if unsafe { ftruncate(fd, len as int64) } < 0 {
-        CoreResult.Err(Error.lastOsError())
-    } else {
-        CoreResult.Ok(())
+        raise Error.lastOsError()
     }
 }
 
-func syncFd(fd: c_int) -> Result<()> {
+func syncFd(fd: c_int) raises Error {
     if unsafe { fsync(fd) } < 0 {
-        CoreResult.Err(Error.lastOsError())
-    } else {
-        CoreResult.Ok(())
+        raise Error.lastOsError()
     }
 }
 
-func statFd(fd: c_int) -> Result<Metadata> {
+func statFd(fd: c_int) raises Error -> Metadata {
     var buf: [uint8; 160] = [0; 160]
     if unsafe { fstat(fd, buf.asMutPtr()) } < 0 {
-        CoreResult.Err(Error.lastOsError())
+        raise Error.lastOsError()
     } else {
-        CoreResult.Ok(decodeStatBuf(&buf))
+        decodeStatBuf(&buf)
     }
 }
 
-func flockFd(fd: c_int, op: c_int) -> Result<()> {
+func flockFd(fd: c_int, op: c_int) raises Error {
     loop {
         if unsafe { flock(fd, op) } == 0 {
-            return CoreResult.Ok(())
+            return
         }
         let e = Error.lastOsError()
         if e.kind() != ErrorKind.Interrupted {
-            return CoreResult.Err(e)
+            raise e
         }
     }
 }
 
 implement Reader for File {
-    async func read(&mut self, buf: &mut [uint8]) -> Result<uint> {
+    async func read(&mut self, buf: &mut [uint8]) raises Error -> uint {
         self.settle().await?
         if !self.ahead.isEmpty() {
             let n = min(buf.len(), self.ahead.len())
             buf[..n].copyFromSlice(&self.ahead[..n])
             self.ahead.advance(n)
-            return CoreResult.Ok(n)
+            return n
         }
         if buf.len() == 0 {
-            return CoreResult.Ok(0)
+            return 0
         }
         let len = min(buf.len(), MAX_BUF)
         let fd = self.fd.clone()
         match self.run(func() -> Done { Done.Read(readFd(fd.raw, len)) }).await {
             Done.Read(CoreResult.Ok(v)) => {
                 buf[..v.len()].copyFromSlice(v.asSlice())
-                CoreResult.Ok(v.len())
+                v.len()
             }
-            Done.Read(CoreResult.Err(e)) => CoreResult.Err(e)
+            Done.Read(CoreResult.Err(e)) => raise e
             _ => panic("unexpected job result")
         }
     }
 }
 
 implement Writer for File {
-    async func write(&mut self, buf: &[uint8]) -> Result<uint> {
+    async func write(&mut self, buf: &[uint8]) raises Error -> uint {
         self.settle().await?
         let back = self.takeAhead()
         let n = min(buf.len(), MAX_BUF)
         if n == 0 && back == 0 {
-            return CoreResult.Ok(0)
+            return 0
         }
         var owned: Vec<uint8> = Vec.withCapacity(n)
         owned.extendFromSlice(&buf[..n])
         let fd = self.fd.clone()
         match self.run(func() -> Done { Done.Wrote(writeAllFd(fd.raw, back, owned.asSlice())) }).await {
-            Done.Wrote(CoreResult.Ok(())) => CoreResult.Ok(n)
-            Done.Wrote(CoreResult.Err(e)) => CoreResult.Err(e)
+            Done.Wrote(CoreResult.Ok(())) => n
+            Done.Wrote(CoreResult.Err(e)) => raise e
             _ => panic("unexpected job result")
         }
     }
 
     /// Waits for any write a dropped call left running.
-    async func flush(&mut self) -> Result<()> { self.settle().await }
+    async func flush(&mut self) raises Error { self.settle().await? }
 
     /// Same as `flush`: a file has no half-close. Dropping it closes it.
-    async func close(&mut self) -> Result<()> { self.settle().await }
+    async func close(&mut self) raises Error { self.settle().await? }
 }
 
 implement Seek for File {
-    async func seek(&mut self, pos: SeekFrom) -> Result<uint64> { File.seek(self, pos).await }
+    async func seek(&mut self, pos: SeekFrom) raises Error -> uint64 { File.seek(self, pos).await? }
 }
 
 implement BlockingSeek for File {
-    func seekBlocking(&mut self, pos: SeekFrom) -> Result<uint64> { File.seekBlocking(self, pos) }
+    func seekBlocking(&mut self, pos: SeekFrom) raises Error -> uint64 { File.seekBlocking(self, pos)? }
 }
 
 implement BlockingReader for File {
-    func readBlocking(&mut self, buf: &mut [uint8]) -> Result<uint> {
+    func readBlocking(&mut self, buf: &mut [uint8]) raises Error -> uint {
         self.settleBlocking()?
         if !self.ahead.isEmpty() {
             let n = min(buf.len(), self.ahead.len())
             buf[..n].copyFromSlice(&self.ahead[..n])
             self.ahead.advance(n)
-            return CoreResult.Ok(n)
+            return n
         }
         let n = unsafe { read(self.fd.raw, buf.asMutPtr(), buf.len()) }
         if n < 0 {
-            CoreResult.Err(Error.lastOsError())
+            raise Error.lastOsError()
         } else {
-            CoreResult.Ok(n as uint)
+            n as uint
         }
     }
 }
 
 implement BlockingWriter for File {
-    func writeBlocking(&mut self, buf: &[uint8]) -> Result<uint> {
+    func writeBlocking(&mut self, buf: &[uint8]) raises Error -> uint {
         self.settleBlocking()?
         let back = self.takeAhead()
         if back > 0 {
@@ -799,43 +793,43 @@ implement BlockingWriter for File {
         }
         let n = unsafe { write(self.fd.raw, buf.asPtr(), buf.len()) }
         if n < 0 {
-            CoreResult.Err(Error.lastOsError())
+            raise Error.lastOsError()
         } else {
-            CoreResult.Ok(n as uint)
+            n as uint
         }
     }
 
-    func flushBlocking(&mut self) -> Result<()> {
-        self.settleBlocking()
+    func flushBlocking(&mut self) raises Error {
+        self.settleBlocking()?
     }
 }
 
 /// Reads the entire contents of a file into a byte vector.
-public func readBytesBlocking(path: &string) -> Result<Vec<uint8>> {
+public func readBytesBlocking(path: &string) raises Error -> Vec<uint8> {
     var f = File.openBlocking(path)?
     var out: Vec<uint8> = Vec.new()
     let _ = f.readToEndBlocking(&mut out)?
-    CoreResult.Ok(out)
+    out
 }
 
 /// Reads the entire contents of a file into a UTF-8 `string`.
-public func readTextBlocking(path: &string) -> Result<string> {
+public func readTextBlocking(path: &string) raises Error -> string {
     let bytes = readBytesBlocking(path)?
     match fromUtf8(bytes.asSlice()) {
-        CoreResult.Ok(s) => CoreResult.Ok(String.from(s))
-        CoreResult.Err(_) => CoreResult.Err(Error.fromStatic(ErrorKind.InvalidData, "stream did not contain valid UTF-8"))
+        CoreResult.Ok(s) => String.from(s)
+        CoreResult.Err(_) => raise Error.fromStatic(ErrorKind.InvalidData, "stream did not contain valid UTF-8")
     }
 }
 
 /// Writes a byte slice as the entire contents of a file.
-public func writeBytesBlocking(path: &string, bytes: &[uint8]) -> Result<()> {
+public func writeBytesBlocking(path: &string, bytes: &[uint8]) raises Error {
     var f = File.createBlocking(path)?
-    f.writeAllBlocking(bytes)
+    f.writeAllBlocking(bytes)?
 }
 
 /// Writes a UTF-8 string as the entire contents of a file.
-public func writeTextBlocking(path: &string, text: &string) -> Result<()> {
-    writeBytesBlocking(path, text.asBytes())
+public func writeTextBlocking(path: &string, text: &string) raises Error {
+    writeBytesBlocking(path, text.asBytes())?
 }
 
 /// Returns `true` if `path` exists on the filesystem.
@@ -845,40 +839,38 @@ public func existsBlocking(path: &string) -> bool {
 }
 
 /// Queries metadata for `path`.
-public func metadataBlocking(path: &string) -> Result<Metadata> {
+public func metadataBlocking(path: &string) raises Error -> Metadata {
     let cpath = cStringBytes(path)
     var buf: [uint8; 160] = [0; 160]
     if unsafe { stat(cpath.asPtr(), buf.asMutPtr()) } < 0 {
-        CoreResult.Err(Error.lastOsError())
+        raise Error.lastOsError()
     } else {
-        CoreResult.Ok(decodeStatBuf(&buf))
+        decodeStatBuf(&buf)
     }
 }
 
 /// Queries metadata for `path` without following symbolic links (`lstat`).
-public func symlinkMetadataBlocking(path: &string) -> Result<Metadata> {
+public func symlinkMetadataBlocking(path: &string) raises Error -> Metadata {
     let cpath = cStringBytes(path)
     var buf: [uint8; 160] = [0; 160]
     if unsafe { lstat(cpath.asPtr(), buf.asMutPtr()) } < 0 {
-        CoreResult.Err(Error.lastOsError())
+        raise Error.lastOsError()
     } else {
-        CoreResult.Ok(decodeStatBuf(&buf))
+        decodeStatBuf(&buf)
     }
 }
 
 /// Creates a new symbolic link at `link` pointing to `original`.
-public func symlinkBlocking(original: &string, link: &string) -> Result<()> {
+public func symlinkBlocking(original: &string, link: &string) raises Error {
     let corig = cStringBytes(original)
     let clink = cStringBytes(link)
     if unsafe { cSymlink(corig.asPtr(), clink.asPtr()) } < 0 {
-        CoreResult.Err(Error.lastOsError())
-    } else {
-        CoreResult.Ok(())
+        raise Error.lastOsError()
     }
 }
 
 /// Reads a symbolic link, returning the path that the link points to.
-public func readLinkBlocking(path: &string) -> Result<Path> {
+public func readLinkBlocking(path: &string) raises Error -> Path {
     let cpath = cStringBytes(path)
     var cap: uint = 256
     loop {
@@ -890,35 +882,35 @@ public func readLinkBlocking(path: &string) -> Result<Path> {
         }
         let n = unsafe { cReadlink(cpath.asPtr(), buf.asMutPtr(), cap) }
         if n < 0 {
-            return CoreResult.Err(Error.lastOsError())
+            raise Error.lastOsError()
         }
         let len = n as uint
         if len < cap {
             match fromUtf8(&buf.asSlice()[..len]) {
-                CoreResult.Ok(s) => return CoreResult.Ok(Path.from(s))
+                CoreResult.Ok(s) => return Path.from(s)
                 CoreResult.Err(_) => {
-                    return CoreResult.Err(Error.fromStatic(ErrorKind.InvalidData, "symlink target is not valid UTF-8"))
+                    raise Error.fromStatic(ErrorKind.InvalidData, "symlink target is not valid UTF-8")
                 }
             }
         }
         cap *= 2
         if cap > 65536 {
-            return CoreResult.Err(Error.fromStatic(ErrorKind.Other, "symlink target path is too long"))
+            raise Error.fromStatic(ErrorKind.Other, "symlink target path is too long")
         }
     }
 }
 
 /// Returns the canonical, absolute form of `path` with all intermediate
 /// components normalized and symbolic links resolved.
-public func canonicalizeBlocking(path: &string) -> Result<Path> {
+public func canonicalizeBlocking(path: &string) raises Error -> Path {
     let cpath = cStringBytes(path)
     let resolved = unsafe { realpath(cpath.asPtr(), nullMut<uint8>()) }
     if resolved.isNull() {
-        return CoreResult.Err(Error.lastOsError())
+        raise Error.lastOsError()
     }
     let s = unsafe { cStrToString(resolved as *const uint8) }
     unsafe { free(resolved) }
-    CoreResult.Ok(Path.fromString(s))
+    Path.fromString(s)
 }
 
 /// Returns `true` if `path` exists and is a regular file.
@@ -938,19 +930,17 @@ public func isDirBlocking(path: &string) -> bool {
 }
 
 /// Creates a new, empty directory at `path`.
-public func createDirBlocking(path: &string) -> Result<()> {
+public func createDirBlocking(path: &string) raises Error {
     let cpath = cStringBytes(path)
     if unsafe { mkdir(cpath.asPtr(), 493) } < 0 { // 0o755 = 493
-        CoreResult.Err(Error.lastOsError())
-    } else {
-        CoreResult.Ok(())
+        raise Error.lastOsError()
     }
 }
 
 /// Recursively creates a directory and all of its missing parent components.
-public func createDirAllBlocking(path: &string) -> Result<()> {
+public func createDirAllBlocking(path: &string) raises Error {
     if path.isEmpty() || isDirBlocking(path) {
-        return CoreResult.Ok(())
+        return
     }
     let p = Path.from(path)
     match p.parent() {
@@ -961,40 +951,29 @@ public func createDirAllBlocking(path: &string) -> Result<()> {
         }
         Option.None => {}
     }
-    match createDirBlocking(path) {
-        CoreResult.Ok(()) => CoreResult.Ok(())
-        CoreResult.Err(e) => {
-            if e.kind() == ErrorKind.AlreadyExists && isDirBlocking(path) {
-                CoreResult.Ok(())
-            } else {
-                CoreResult.Err(e)
-            }
-        }
+    try { createDirBlocking(path)? } except e {
+        if e.kind() != ErrorKind.AlreadyExists || !isDirBlocking(path) { raise e }
     }
 }
 
 /// Removes a file from the filesystem.
-public func removeFileBlocking(path: &string) -> Result<()> {
+public func removeFileBlocking(path: &string) raises Error {
     let cpath = cStringBytes(path)
     if unsafe { unlink(cpath.asPtr()) } < 0 {
-        CoreResult.Err(Error.lastOsError())
-    } else {
-        CoreResult.Ok(())
+        raise Error.lastOsError()
     }
 }
 
 /// Removes an empty directory.
-public func removeDirBlocking(path: &string) -> Result<()> {
+public func removeDirBlocking(path: &string) raises Error {
     let cpath = cStringBytes(path)
     if unsafe { rmdir(cpath.asPtr()) } < 0 {
-        CoreResult.Err(Error.lastOsError())
-    } else {
-        CoreResult.Ok(())
+        raise Error.lastOsError()
     }
 }
 
 /// Recursively removes a directory and all of its contents.
-public func removeDirAllBlocking(path: &string) -> Result<()> {
+public func removeDirAllBlocking(path: &string) raises Error {
     let entries = readDirBlocking(path)?
     var i: uint = 0
     while i < entries.len() {
@@ -1009,51 +988,49 @@ public func removeDirAllBlocking(path: &string) -> Result<()> {
         }
         i += 1
     }
-    removeDirBlocking(path)
+    removeDirBlocking(path)?
 }
 
 /// Removes the symbolic link `path`. On Windows a link to a directory (or a
 /// junction) is removed as a directory.
 @cfg(not(target_os = "windows"))
-func removeLinkBlocking(path: &string) -> Result<()> {
-    removeFileBlocking(path)
+func removeLinkBlocking(path: &string) raises Error {
+    removeFileBlocking(path)?
 }
 
 @cfg(target_os = "windows")
-func removeLinkBlocking(path: &string) -> Result<()> {
+func removeLinkBlocking(path: &string) raises Error {
     let wide = sys.toWide(path)
     let attrs = unsafe { sys.GetFileAttributesW(wide.asPtr()) }
     if attrs != 0xFFFF_FFFF && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 {
-        removeDirBlocking(path)
+        removeDirBlocking(path)?
     } else {
-        removeFileBlocking(path)
+        removeFileBlocking(path)?
     }
 }
 
 /// Renames a file or directory to a new name.
-public func renameBlocking(from: &string, to: &string) -> Result<()> {
+public func renameBlocking(from: &string, to: &string) raises Error {
     let cfrom = cStringBytes(from)
     let cto = cStringBytes(to)
     if unsafe { renamePath(cfrom.asPtr(), cto.asPtr()) } < 0 {
-        CoreResult.Err(Error.lastOsError())
-    } else {
-        CoreResult.Ok(())
+        raise Error.lastOsError()
     }
 }
 
 /// Copies the contents of one file to another, returning the number of bytes copied.
-public func copyBlocking(from: &string, to: &string) -> Result<uint64> {
+public func copyBlocking(from: &string, to: &string) raises Error -> uint64 {
     var src = File.openBlocking(from)?
     var dst = File.createBlocking(to)?
-    ioCopyBlocking(&mut src, &mut dst)
+    ioCopyBlocking(&mut src, &mut dst)?
 }
 
 /// Lists the entries in a directory (excluding `.` and `..`).
-public func readDirBlocking(path: &string) -> Result<Vec<DirEntry>> {
+public func readDirBlocking(path: &string) raises Error -> Vec<DirEntry> {
     let cpath = cStringBytes(path)
     let dir = unsafe { opendir(cpath.asPtr()) }
     if dir.isNull() {
-        return CoreResult.Err(Error.lastOsError())
+        raise Error.lastOsError()
     }
     let base = Path.from(path)
     var entries: Vec<DirEntry> = Vec.new()
@@ -1070,34 +1047,34 @@ public func readDirBlocking(path: &string) -> Result<Vec<DirEntry>> {
         entries.push(DirEntry { path: full, name, dtype })
     }
     let _ = unsafe { closedir(dir) }
-    CoreResult.Ok(entries)
+    entries
 }
 
 /// Asynchronously reads the entire contents of a file into a byte vector.
-public async func readBytes(path: &string) -> Result<Vec<uint8>> {
+public async func readBytes(path: &string) raises Error -> Vec<uint8> {
     let owned = String.from(path)
-    spawnBlocking(func() -> Result<Vec<uint8>> { readBytesBlocking(owned.asStr()) }).await
+    spawnBlocking(func() raises Error -> Vec<uint8> { readBytesBlocking(owned.asStr())? }).await?
 }
 
 /// Asynchronously reads the entire contents of a file into a UTF-8 `string`.
-public async func readText(path: &string) -> Result<string> {
+public async func readText(path: &string) raises Error -> string {
     let owned = String.from(path)
-    spawnBlocking(func() -> Result<string> { readTextBlocking(owned.asStr()) }).await
+    spawnBlocking(func() raises Error -> string { readTextBlocking(owned.asStr())? }).await?
 }
 
 /// Asynchronously writes a byte slice as the entire contents of a file.
-public async func writeBytes(path: &string, bytes: &[uint8]) -> Result<()> {
+public async func writeBytes(path: &string, bytes: &[uint8]) raises Error {
     let ownedPath = String.from(path)
     var ownedBytes: Vec<uint8> = Vec.withCapacity(bytes.len())
     ownedBytes.extendFromSlice(bytes)
-    spawnBlocking(func() -> Result<()> { writeBytesBlocking(ownedPath.asStr(), ownedBytes.asSlice()) }).await
+    spawnBlocking(func() raises Error { writeBytesBlocking(ownedPath.asStr(), ownedBytes.asSlice())? }).await?
 }
 
 /// Asynchronously writes a UTF-8 string as the entire contents of a file.
-public async func writeText(path: &string, text: &string) -> Result<()> {
+public async func writeText(path: &string, text: &string) raises Error {
     let ownedPath = String.from(path)
     let ownedText = String.from(text)
-    spawnBlocking(func() -> Result<()> { writeTextBlocking(ownedPath.asStr(), ownedText.asStr()) }).await
+    spawnBlocking(func() raises Error { writeTextBlocking(ownedPath.asStr(), ownedText.asStr())? }).await?
 }
 
 /// Returns `true` if `path` exists on the filesystem.
@@ -1107,9 +1084,9 @@ public async func exists(path: &string) -> bool {
 }
 
 /// Queries metadata for `path`.
-public async func metadata(path: &string) -> Result<Metadata> {
+public async func metadata(path: &string) raises Error -> Metadata {
     let owned = String.from(path)
-    spawnBlocking(func() -> Result<Metadata> { metadataBlocking(owned.asStr()) }).await
+    spawnBlocking(func() raises Error -> Metadata { metadataBlocking(owned.asStr())? }).await?
 }
 
 /// Returns `true` if `path` exists and is a regular file.
@@ -1125,79 +1102,79 @@ public async func isDir(path: &string) -> bool {
 }
 
 /// Creates a new, empty directory at `path`.
-public async func createDir(path: &string) -> Result<()> {
+public async func createDir(path: &string) raises Error {
     let owned = String.from(path)
-    spawnBlocking(func() -> Result<()> { createDirBlocking(owned.asStr()) }).await
+    spawnBlocking(func() raises Error { createDirBlocking(owned.asStr())? }).await?
 }
 
 /// Creates a directory and any missing parents.
-public async func createDirAll(path: &string) -> Result<()> {
+public async func createDirAll(path: &string) raises Error {
     let owned = String.from(path)
-    spawnBlocking(func() -> Result<()> { createDirAllBlocking(owned.asStr()) }).await
+    spawnBlocking(func() raises Error { createDirAllBlocking(owned.asStr())? }).await?
 }
 
 /// Removes a file.
-public async func removeFile(path: &string) -> Result<()> {
+public async func removeFile(path: &string) raises Error {
     let owned = String.from(path)
-    spawnBlocking(func() -> Result<()> { removeFileBlocking(owned.asStr()) }).await
+    spawnBlocking(func() raises Error { removeFileBlocking(owned.asStr())? }).await?
 }
 
 /// Removes an empty directory.
-public async func removeDir(path: &string) -> Result<()> {
+public async func removeDir(path: &string) raises Error {
     let owned = String.from(path)
-    spawnBlocking(func() -> Result<()> { removeDirBlocking(owned.asStr()) }).await
+    spawnBlocking(func() raises Error { removeDirBlocking(owned.asStr())? }).await?
 }
 
 /// Removes a directory and everything in it.
-public async func removeDirAll(path: &string) -> Result<()> {
+public async func removeDirAll(path: &string) raises Error {
     let owned = String.from(path)
-    spawnBlocking(func() -> Result<()> { removeDirAllBlocking(owned.asStr()) }).await
+    spawnBlocking(func() raises Error { removeDirAllBlocking(owned.asStr())? }).await?
 }
 
 /// Lists the entries in a directory (without `.` and `..`).
-public async func readDir(path: &string) -> Result<Vec<DirEntry>> {
+public async func readDir(path: &string) raises Error -> Vec<DirEntry> {
     let owned = String.from(path)
-    spawnBlocking(func() -> Result<Vec<DirEntry>> { readDirBlocking(owned.asStr()) }).await
+    spawnBlocking(func() raises Error -> Vec<DirEntry> { readDirBlocking(owned.asStr())? }).await?
 }
 
 /// Renames a file or directory.
-public async func rename(from: &string, to: &string) -> Result<()> {
+public async func rename(from: &string, to: &string) raises Error {
     let ownedFrom = String.from(from)
     let ownedTo = String.from(to)
-    spawnBlocking(func() -> Result<()> { renameBlocking(ownedFrom.asStr(), ownedTo.asStr()) }).await
+    spawnBlocking(func() raises Error { renameBlocking(ownedFrom.asStr(), ownedTo.asStr())? }).await?
 }
 
 /// Copies a file's contents to another, returning how many bytes it copied.
-public async func copy(from: &string, to: &string) -> Result<uint64> {
+public async func copy(from: &string, to: &string) raises Error -> uint64 {
     let ownedFrom = String.from(from)
     let ownedTo = String.from(to)
-    spawnBlocking(func() -> Result<uint64> { copyBlocking(ownedFrom.asStr(), ownedTo.asStr()) }).await
+    spawnBlocking(func() raises Error -> uint64 { copyBlocking(ownedFrom.asStr(), ownedTo.asStr())? }).await?
 }
 
 /// Asynchronously queries metadata for `path` without following symbolic links.
-public async func symlinkMetadata(path: &string) -> Result<Metadata> {
+public async func symlinkMetadata(path: &string) raises Error -> Metadata {
     let owned = String.from(path)
-    spawnBlocking(func() -> Result<Metadata> { symlinkMetadataBlocking(owned.asStr()) }).await
+    spawnBlocking(func() raises Error -> Metadata { symlinkMetadataBlocking(owned.asStr())? }).await?
 }
 
 /// Asynchronously creates a new symbolic link at `link` pointing to `original`.
-public async func symlink(original: &string, link: &string) -> Result<()> {
+public async func symlink(original: &string, link: &string) raises Error {
     let ownedOrig = String.from(original)
     let ownedLink = String.from(link)
-    spawnBlocking(func() -> Result<()> { symlinkBlocking(ownedOrig.asStr(), ownedLink.asStr()) }).await
+    spawnBlocking(func() raises Error { symlinkBlocking(ownedOrig.asStr(), ownedLink.asStr())? }).await?
 }
 
 /// Asynchronously reads a symbolic link, returning the path that the link points to.
-public async func readLink(path: &string) -> Result<Path> {
+public async func readLink(path: &string) raises Error -> Path {
     let owned = String.from(path)
-    spawnBlocking(func() -> Result<Path> { readLinkBlocking(owned.asStr()) }).await
+    spawnBlocking(func() raises Error -> Path { readLinkBlocking(owned.asStr())? }).await?
 }
 
 /// Asynchronously returns the canonical, absolute form of `path` with all
 /// intermediate components normalized and symbolic links resolved.
-public async func canonicalize(path: &string) -> Result<Path> {
+public async func canonicalize(path: &string) raises Error -> Path {
     let owned = String.from(path)
-    spawnBlocking(func() -> Result<Path> { canonicalizeBlocking(owned.asStr()) }).await
+    spawnBlocking(func() raises Error -> Path { canonicalizeBlocking(owned.asStr())? }).await?
 }
 
 // ---------------------------------------------------------------------------

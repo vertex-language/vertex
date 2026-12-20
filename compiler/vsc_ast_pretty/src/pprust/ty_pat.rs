@@ -179,7 +179,7 @@ impl Printer {
                 self.w("(");
                 self.comma_sep(&a.inputs, |p, t| p.ty(t));
                 self.w(")");
-                self.ret_ty(&a.output);
+                self.ret_ty(a.raises.as_deref(), &a.output);
             }
         }
     }
@@ -285,7 +285,7 @@ impl Printer {
             p.ty(&param.ty);
         });
         self.w(")");
-        self.ret_ty(&decl.output);
+        self.ret_ty(decl.raises.as_deref(), &decl.output);
     }
 
     // -----------------------------------------------------------------------

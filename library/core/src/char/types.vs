@@ -10,7 +10,7 @@ import { Copy } from "core/marker"
 import { PartialEq, Eq } from "core/cmp"
 import { From, TryFrom } from "core/convert"
 import { Error } from "core/error"
-import { Debug, Display, LowerHex, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, LowerHex, Formatter, Error as FmtError } from "core/fmt"
 import { Iterator, DoubleEndedIterator, ExactSizeIterator, FusedIterator } from "core/iter"
 import { FromStr } from "core/str"
 import { transmute } from "core/intrinsics"
@@ -56,7 +56,7 @@ implement ExactSizeIterator for ToLowercase {
 implement FusedIterator for ToLowercase {}
 
 implement Display for ToLowercase {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { self.inner.writeTo(f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { self.inner.writeTo(f)? }
 }
 
 implement Iterator for ToUppercase {
@@ -75,7 +75,7 @@ implement ExactSizeIterator for ToUppercase {
 implement FusedIterator for ToUppercase {}
 
 implement Display for ToUppercase {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { self.inner.writeTo(f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { self.inner.writeTo(f)? }
 }
 
 implement Iterator for EscapeUnicode {
@@ -90,7 +90,7 @@ implement ExactSizeIterator for EscapeUnicode {
 implement FusedIterator for EscapeUnicode {}
 
 implement Display for EscapeUnicode {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { self.inner.writeTo(f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { self.inner.writeTo(f)? }
 }
 
 implement Iterator for EscapeDebug {
@@ -105,7 +105,7 @@ implement ExactSizeIterator for EscapeDebug {
 implement FusedIterator for EscapeDebug {}
 
 implement Display for EscapeDebug {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { self.inner.writeTo(f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { self.inner.writeTo(f)? }
 }
 
 implement Iterator for EscapeDefault {
@@ -120,7 +120,7 @@ implement ExactSizeIterator for EscapeDefault {
 implement FusedIterator for EscapeDefault {}
 
 implement Display for EscapeDefault {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { self.inner.writeTo(f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { self.inner.writeTo(f)? }
 }
 
 /// The characters of `char.decodeUtf16`.
@@ -183,17 +183,17 @@ implement PartialEq for DecodeUtf16Error {
 implement Eq for DecodeUtf16Error {}
 
 implement Debug for DecodeUtf16Error {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr("DecodeUtf16Error { code: ")?
         Debug.fmt(&self.code, f)?
-        f.writeStr(" }")
+        f.writeStr(" }")?
     }
 }
 
 implement Display for DecodeUtf16Error {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr("unpaired surrogate found: ")?
-        LowerHex.fmt(&self.code, f)
+        LowerHex.fmt(&self.code, f)?
     }
 }
 
@@ -220,39 +220,39 @@ implement From<uint8> for char {
 
 implement TryFrom<uint32> for char {
     type Error = CharTryFromError
-    func tryFrom(i: uint32) -> Result<char, CharTryFromError> {
+    func tryFrom(i: uint32) raises CharTryFromError -> char {
         match char.fromU32(i) {
-            Option.Some(c) => Result.Ok(c)
-            Option.None => Result.Err(CharTryFromError)
+            Option.Some(c) => c
+            Option.None => raise CharTryFromError
         }
     }
 }
 
 implement TryFrom<char> for uint8 {
     type Error = TryFromCharError
-    func tryFrom(c: char) -> Result<uint8, TryFromCharError> {
-        if (c as uint32) < 256 { Result.Ok(c as uint8) } else { Result.Err(TryFromCharError) }
+    func tryFrom(c: char) raises TryFromCharError -> uint8 {
+        if (c as uint32) < 256 { c as uint8 } else { raise TryFromCharError }
     }
 }
 
 implement TryFrom<char> for uint16 {
     type Error = TryFromCharError
-    func tryFrom(c: char) -> Result<uint16, TryFromCharError> {
-        if (c as uint32) < 65536 { Result.Ok(c as uint16) } else { Result.Err(TryFromCharError) }
+    func tryFrom(c: char) raises TryFromCharError -> uint16 {
+        if (c as uint32) < 65536 { c as uint16 } else { raise TryFromCharError }
     }
 }
 
 /// A string of exactly one `char`.
 implement FromStr for char {
     type Err = ParseCharError
-    func fromStr(s: &string) -> Result<char, ParseCharError> {
+    func fromStr(s: &string) raises ParseCharError -> char {
         let b = s.asBytes()
         if b.len() == 0 {
-            return Result.Err(ParseCharError { tooMany: false })
+            raise ParseCharError { tooMany: false }
         }
         let n: uint = if b[0] < 0x80 { 1 } else if b[0] < 0xE0 { 2 } else if b[0] < 0xF0 { 3 } else { 4 }
         if b.len() != n {
-            return Result.Err(ParseCharError { tooMany: true })
+            raise ParseCharError { tooMany: true }
         }
         var code: uint32 = if n == 1 { b[0] as uint32 } else if n == 2 { (b[0] & 0x1F) as uint32 } else if n == 3 { (b[0] & 0x0F) as uint32 } else { (b[0] & 0x07) as uint32 }
         var i: uint = 1
@@ -260,7 +260,7 @@ implement FromStr for char {
             code = (code << 6) | (b[i] & 0x3F) as uint32
             i += 1
         }
-        Result.Ok(unsafe { transmute<uint32, char>(code) })
+        unsafe { transmute<uint32, char>(code) }
     }
 }
 
@@ -282,11 +282,11 @@ implement PartialEq for CharTryFromError {
 implement Eq for CharTryFromError {}
 
 implement Debug for CharTryFromError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr("CharTryFromError(())") }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("CharTryFromError(())")? }
 }
 
 implement Display for CharTryFromError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr("converted integer out of range for `char`") }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("converted integer out of range for `char`")? }
 }
 
 implement Error for CharTryFromError {}
@@ -307,11 +307,11 @@ implement PartialEq for TryFromCharError {
 implement Eq for TryFromCharError {}
 
 implement Debug for TryFromCharError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr("TryFromCharError(())") }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("TryFromCharError(())")? }
 }
 
 implement Display for TryFromCharError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr("unicode code point out of range") }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("unicode code point out of range")? }
 }
 
 implement Error for TryFromCharError {}
@@ -333,14 +333,14 @@ implement PartialEq for ParseCharError {
 implement Eq for ParseCharError {}
 
 implement Debug for ParseCharError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr(if self.tooMany { "ParseCharError { kind: TooManyChars }" } else { "ParseCharError { kind: EmptyString }" })
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr(if self.tooMany { "ParseCharError { kind: TooManyChars }" } else { "ParseCharError { kind: EmptyString }" })?
     }
 }
 
 implement Display for ParseCharError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr(if self.tooMany { "too many characters in string" } else { "cannot parse char from empty string" })
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr(if self.tooMany { "too many characters in string" } else { "cannot parse char from empty string" })?
     }
 }
 

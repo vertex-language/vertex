@@ -43,6 +43,12 @@ lang_items! {
     ControlFlowContinue: "Continue", "variant";
     ControlFlowBreak: "Break", "variant";
 
+    // `raises`, `raise` and `try … except`.
+    Result: "Result", "enum";
+    ResultOk: "Ok", "variant";
+    ResultErr: "Err", "variant";
+    FromFrom: "from", "method";
+
     // Ranges.
     Range: "Range", "struct";
     RangeFrom: "RangeFrom", "struct";

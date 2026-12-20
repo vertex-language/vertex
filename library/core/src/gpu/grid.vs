@@ -6,7 +6,7 @@ package gpu
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { PartialEq, Eq } from "core/cmp"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 
 /// A 1D, 2D or 3D size convertible to `Dim3`: `n`, `(w, h)`, `(w, h, d)`,
 /// or `Dim3`.
@@ -63,11 +63,11 @@ implement PartialEq<Grid> for Grid {
 implement Eq for Grid {}
 
 implement Debug for Grid {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         if self.explicitGroups {
-            write(f, "Grid.groups({:?}, {:?})", self.groups, self.groupSize)
+            write(f, "Grid.groups({:?}, {:?})", self.groups, self.groupSize)?
         } else {
-            write(f, "Grid.threads({:?})", self.threads)
+            write(f, "Grid.threads({:?})", self.threads)?
         }
     }
 }

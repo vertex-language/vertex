@@ -7,7 +7,7 @@ import { Copy, Send, Sync } from "core/marker"
 import { Clone } from "core/clone"
 import { PartialEq, Eq } from "core/cmp"
 import { Drop } from "core/ops"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { null } from "core/ptr"
 import { join2 } from "core/future"
 import { Vec } from "alloc/vec"
@@ -91,36 +91,35 @@ func setCloexec(fd: c_int) {
 }
 
 @cfg(not(target_os = "windows"))
-func setNonBlocking(fd: c_int) -> Result<()> {
+func setNonBlocking(fd: c_int) raises Error {
     let flags = unsafe { fcntl(fd, F_GETFL) }
     if flags < 0 {
-        return CoreResult.Err(Error.lastOsError())
+        raise Error.lastOsError()
     }
     if (flags & O_NONBLOCK) == 0 {
         if unsafe { fcntl(fd, F_SETFL, flags | O_NONBLOCK) } < 0 {
-            return CoreResult.Err(Error.lastOsError())
+            raise Error.lastOsError()
         }
     }
-    CoreResult.Ok(())
 }
 
 @cfg(not(target_os = "windows"))
-func waitPoll(fd: c_int, events: int16) -> Result<()> {
+func waitPoll(fd: c_int, events: int16) raises Error {
     var pfd = PollFd { fd, events, revents: 0 }
     loop {
         let rc = unsafe { poll(&mut pfd as *mut PollFd, 1, -1) }
         if rc >= 0 {
-            return CoreResult.Ok(())
+            return
         }
         let err = Error.lastOsError()
         if err.kind() != ErrorKind.Interrupted {
-            return CoreResult.Err(err)
+            raise err
         }
     }
 }
 
 @cfg(not(target_os = "windows"))
-func waitPidBlocking(pid: c_int, handle: int) -> Result<ExitStatus> {
+func waitPidBlocking(pid: c_int, handle: int) raises Error -> ExitStatus {
     var rawStatus: c_int = 0
     loop {
         let w = unsafe { waitpid(pid, &mut rawStatus as *mut c_int, 0) }
@@ -129,11 +128,11 @@ func waitPidBlocking(pid: c_int, handle: int) -> Result<ExitStatus> {
             if err.kind() == ErrorKind.Interrupted {
                 continue
             }
-            return CoreResult.Err(err)
+            raise err
         }
         break
     }
-    CoreResult.Ok(ExitStatus { raw: rawStatus as int32 })
+    ExitStatus { raw: rawStatus as int32 }
 }
 
 /// Terminates the current process with the specified exit code.
@@ -210,17 +209,17 @@ implement ExitStatus {
 }
 
 implement Debug for ExitStatus {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match self.code() {
             Option.Some(c) => {
                 f.writeStr("ExitStatus(code=")?;
                 Debug.fmt(&c, f)?;
-                f.writeChar(')')
+                f.writeChar(')')?
             }
             Option.None => {
                 f.writeStr("ExitStatus(raw=")?;
                 Debug.fmt(&self.raw, f)?;
-                f.writeChar(')')
+                f.writeChar(')')?
             }
         }
     }
@@ -234,7 +233,7 @@ public struct Output {
 }
 
 implement Debug for Output {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr("Output { status: ")?;
         Debug.fmt(&self.status, f)?;
         f.writeStr(", stdoutLen: ")?;
@@ -243,7 +242,7 @@ implement Debug for Output {
         f.writeStr(", stderrLen: ")?;
         let errLen = self.stderr.len()
         Debug.fmt(&errLen, f)?;
-        f.writeStr(" }")
+        f.writeStr(" }")?
     }
 }
 
@@ -265,22 +264,21 @@ implement PipeReader {
     }
 
     @cfg(not(target_os = "windows"))
-    func ensureReady(&mut self) -> Result<()> {
+    func ensureReady(&mut self) raises Error {
         if self.ready.isNone() {
             setNonBlocking(self.fd)?
             self.ready = Option.Some(Readiness.register(self.fd)?)
         }
-        CoreResult.Ok(())
     }
 
-    func readBlocking(&mut self, buf: &mut [uint8]) -> Result<uint> {
+    func readBlocking(&mut self, buf: &mut [uint8]) raises Error -> uint {
         if buf.len() == 0 {
-            return CoreResult.Ok(0)
+            return 0
         }
         loop {
             let n = unsafe { read(self.fd, buf.asMutPtr(), buf.len()) }
             if n >= 0 {
-                return CoreResult.Ok(n as uint)
+                return n as uint
             }
             let err = Error.lastOsError()
             if err.kind() == ErrorKind.Interrupted {
@@ -290,14 +288,14 @@ implement PipeReader {
                 waitPoll(self.fd, POLLIN)?
                 continue
             }
-            return CoreResult.Err(err)
+            raise err
         }
     }
 
     @cfg(not(target_os = "windows"))
-    async func readAsync(&mut self, buf: &mut [uint8]) -> Result<uint> {
+    async func readAsync(&mut self, buf: &mut [uint8]) raises Error -> uint {
         if buf.len() == 0 {
-            return CoreResult.Ok(0)
+            return 0
         }
         self.ensureReady()?
         let fd = self.fd
@@ -305,19 +303,19 @@ implement PipeReader {
         let len = buf.len()
         match &self.ready {
             Option.Some(r) => {
-                r.io(Interest.Read, func() -> Result<uint> {
+                r.io(Interest.Read, func() raises Error -> uint {
                     loop {
                         let n = unsafe { read(fd, ptr, len) }
                         if n >= 0 {
-                            return CoreResult.Ok(n as uint)
+                            return n as uint
                         }
                         let err = Error.lastOsError()
                         if err.kind() == ErrorKind.Interrupted {
                             continue
                         }
-                        return CoreResult.Err(err)
+                        raise err
                     }
-                }).await
+                }).await?
             }
             Option.None => panic("missing readiness")
         }
@@ -352,15 +350,14 @@ implement ChildStdin {
     public func asRawFd(&self) -> c_int { self.fd }
 
     @cfg(not(target_os = "windows"))
-    func ensureReady(&mut self) -> Result<()> {
+    func ensureReady(&mut self) raises Error {
         if self.fd < 0 {
-            return CoreResult.Err(Error.fromStatic(ErrorKind.BrokenPipe, "child stdin is closed"))
+            raise Error.fromStatic(ErrorKind.BrokenPipe, "child stdin is closed")
         }
         if self.ready.isNone() {
             setNonBlocking(self.fd)?
             self.ready = Option.Some(Readiness.register(self.fd)?)
         }
-        CoreResult.Ok(())
     }
 
     func closeNow(&mut self) {
@@ -379,23 +376,23 @@ implement Drop for ChildStdin {
 }
 
 implement Debug for ChildStdin {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.debugStruct("ChildStdin").field("fd", &self.fd).finish()
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.debugStruct("ChildStdin").field("fd", &self.fd).finish()?
     }
 }
 
 implement BlockingWriter for ChildStdin {
-    func writeBlocking(&mut self, buf: &[uint8]) -> Result<uint> {
+    func writeBlocking(&mut self, buf: &[uint8]) raises Error -> uint {
         if self.fd < 0 {
-            return CoreResult.Err(Error.fromStatic(ErrorKind.BrokenPipe, "child stdin is closed"))
+            raise Error.fromStatic(ErrorKind.BrokenPipe, "child stdin is closed")
         }
         if buf.len() == 0 {
-            return CoreResult.Ok(0)
+            return 0
         }
         loop {
             let n = unsafe { write(self.fd, buf.asPtr(), buf.len()) }
             if n >= 0 {
-                return CoreResult.Ok(n as uint)
+                return n as uint
             }
             let err = Error.lastOsError()
             if err.kind() == ErrorKind.Interrupted {
@@ -405,26 +402,26 @@ implement BlockingWriter for ChildStdin {
                 waitPoll(self.fd, POLLOUT)?
                 continue
             }
-            return CoreResult.Err(err)
+            raise err
         }
     }
 
-    func flushBlocking(&mut self) -> Result<()> { CoreResult.Ok(()) }
+    func flushBlocking(&mut self) raises Error {}
 }
 
 implement Writer for ChildStdin {
     @cfg(target_os = "windows")
-    async func write(&mut self, buf: &[uint8]) -> Result<uint> {
-        self.writeAsync(buf).await
+    async func write(&mut self, buf: &[uint8]) raises Error -> uint {
+        self.writeAsync(buf).await?
     }
 
     @cfg(not(target_os = "windows"))
-    async func write(&mut self, buf: &[uint8]) -> Result<uint> {
+    async func write(&mut self, buf: &[uint8]) raises Error -> uint {
         if self.fd < 0 {
-            return CoreResult.Err(Error.fromStatic(ErrorKind.BrokenPipe, "child stdin is closed"))
+            raise Error.fromStatic(ErrorKind.BrokenPipe, "child stdin is closed")
         }
         if buf.len() == 0 {
-            return CoreResult.Ok(0)
+            return 0
         }
         self.ensureReady()?
         let fd = self.fd
@@ -432,29 +429,28 @@ implement Writer for ChildStdin {
         let len = buf.len()
         match &self.ready {
             Option.Some(r) => {
-                r.io(Interest.Write, func() -> Result<uint> {
+                r.io(Interest.Write, func() raises Error -> uint {
                     loop {
                         let n = unsafe { write(fd, ptr, len) }
                         if n >= 0 {
-                            return CoreResult.Ok(n as uint)
+                            return n as uint
                         }
                         let err = Error.lastOsError()
                         if err.kind() == ErrorKind.Interrupted {
                             continue
                         }
-                        return CoreResult.Err(err)
+                        raise err
                     }
-                }).await
+                }).await?
             }
             Option.None => panic("missing readiness")
         }
     }
 
-    async func flush(&mut self) -> Result<()> { CoreResult.Ok(()) }
+    async func flush(&mut self) raises Error {}
 
-    async func close(&mut self) -> Result<()> {
+    async func close(&mut self) raises Error {
         self.closeNow()
-        CoreResult.Ok(())
     }
 }
 
@@ -469,20 +465,20 @@ implement ChildStdout {
 }
 
 implement Debug for ChildStdout {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.debugStruct("ChildStdout").field("fd", &self.inner.fd).finish()
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.debugStruct("ChildStdout").field("fd", &self.inner.fd).finish()?
     }
 }
 
 implement BlockingReader for ChildStdout {
-    func readBlocking(&mut self, buf: &mut [uint8]) -> Result<uint> {
-        self.inner.readBlocking(buf)
+    func readBlocking(&mut self, buf: &mut [uint8]) raises Error -> uint {
+        self.inner.readBlocking(buf)?
     }
 }
 
 implement Reader for ChildStdout {
-    async func read(&mut self, buf: &mut [uint8]) -> Result<uint> {
-        self.inner.readAsync(buf).await
+    async func read(&mut self, buf: &mut [uint8]) raises Error -> uint {
+        self.inner.readAsync(buf).await?
     }
 }
 
@@ -497,24 +493,24 @@ implement ChildStderr {
 }
 
 implement Debug for ChildStderr {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.debugStruct("ChildStderr").field("fd", &self.inner.fd).finish()
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.debugStruct("ChildStderr").field("fd", &self.inner.fd).finish()?
     }
 }
 
 implement BlockingReader for ChildStderr {
-    func readBlocking(&mut self, buf: &mut [uint8]) -> Result<uint> {
-        self.inner.readBlocking(buf)
+    func readBlocking(&mut self, buf: &mut [uint8]) raises Error -> uint {
+        self.inner.readBlocking(buf)?
     }
 }
 
 implement Reader for ChildStderr {
-    async func read(&mut self, buf: &mut [uint8]) -> Result<uint> {
-        self.inner.readAsync(buf).await
+    async func read(&mut self, buf: &mut [uint8]) raises Error -> uint {
+        self.inner.readAsync(buf).await?
     }
 }
 
-async func drainReaderAsync<R: Reader>(opt: Option<R>) -> Result<Vec<uint8>> {
+async func drainReaderAsync<R: Reader>(opt: Option<R>) raises Error -> Vec<uint8> {
     var out: Vec<uint8> = Vec.new()
     match opt {
         Option.Some(r) => {
@@ -523,7 +519,7 @@ async func drainReaderAsync<R: Reader>(opt: Option<R>) -> Result<Vec<uint8>> {
         }
         Option.None => {}
     }
-    CoreResult.Ok(out)
+    out
 }
 
 /// Representation of a running or exited child process.
@@ -558,9 +554,9 @@ func closeProcessHandle(h: int) {
 }
 
 implement Debug for Child {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         let pid = self.pid as uint32
-        f.debugStruct("Child").field("id", &pid).finish()
+        f.debugStruct("Child").field("id", &pid).finish()?
     }
 }
 
@@ -572,65 +568,63 @@ implement Child {
     /// `TerminateProcess`). Does nothing if the child has already been
     /// waited on.
     @cfg(not(target_os = "windows"))
-    public func kill(&mut self) -> Result<()> {
+    public func kill(&mut self) raises Error {
         if self.status.isSome() {
-            return CoreResult.Ok(())
+            return
         }
         if unsafe { cKill(self.pid, SIGKILL) } < 0 {
-            CoreResult.Err(Error.lastOsError())
-        } else {
-            CoreResult.Ok(())
+            raise Error.lastOsError()
         }
     }
 
     /// Attempts to collect the exit status of the child if it has already exited,
     /// without blocking.
     @cfg(not(target_os = "windows"))
-    public func tryWait(&mut self) -> Result<Option<ExitStatus>> {
+    public func tryWait(&mut self) raises Error -> Option<ExitStatus> {
         match self.status {
-            Option.Some(st) => return CoreResult.Ok(Option.Some(st))
+            Option.Some(st) => return Option.Some(st)
             Option.None => {}
         }
         var rawStatus: c_int = 0
         let w = unsafe { waitpid(self.pid, &mut rawStatus as *mut c_int, WNOHANG) }
         if w < 0 {
-            return CoreResult.Err(Error.lastOsError())
+            raise Error.lastOsError()
         }
         if w == 0 {
-            return CoreResult.Ok(Option.None)
+            return Option.None
         }
         let st = ExitStatus { raw: rawStatus as int32 }
         self.status = Option.Some(st)
-        CoreResult.Ok(Option.Some(st))
+        Option.Some(st)
     }
 
     /// Waits for the child to exit completely, returning the status that it exited with.
-    public func waitBlocking(&mut self) -> Result<ExitStatus> {
+    public func waitBlocking(&mut self) raises Error -> ExitStatus {
         match self.status {
-            Option.Some(st) => return CoreResult.Ok(st)
+            Option.Some(st) => return st
             Option.None => {}
         }
         let st = waitPidBlocking(self.pid, self.handle)?
         self.status = Option.Some(st)
-        CoreResult.Ok(st)
+        st
     }
 
     /// Asynchronously waits for the child to exit completely, returning its exit status.
-    public async func wait(&mut self) -> Result<ExitStatus> {
+    public async func wait(&mut self) raises Error -> ExitStatus {
         match self.tryWait()? {
-            Option.Some(st) => return CoreResult.Ok(st)
+            Option.Some(st) => return st
             Option.None => {}
         }
         let pid = self.pid
         let handle = self.handle
-        let st = spawnBlocking(func() -> Result<ExitStatus> { waitPidBlocking(pid, handle) }).await?
+        let st = spawnBlocking(func() raises Error -> ExitStatus { waitPidBlocking(pid, handle)? }).await?
         self.status = Option.Some(st)
-        CoreResult.Ok(st)
+        st
     }
 
     /// Simultaneously waits for the child to exit and collects all remaining output
     /// on its `stdout` and `stderr` handles (blocking).
-    public func waitWithOutputBlocking(var self) -> Result<Output> {
+    public func waitWithOutputBlocking(var self) raises Error -> Output {
         self.stdin = Option.None
         let outOpt = self.stdout.take()
         let errOpt = self.stderr.take()
@@ -642,11 +636,11 @@ implement Child {
         match errOpt {
             Option.Some(e) => {
                 if outOpt.isSome() {
-                    stderrHandle = Option.Some(spawnThread(func() -> Result<Vec<uint8>> {
+                    stderrHandle = Option.Some(spawnThread(func() raises Error -> Vec<uint8> {
                         var er = e
                         var buf: Vec<uint8> = Vec.new()
                         let _ = er.readToEndBlocking(&mut buf)?
-                        CoreResult.Ok(buf)
+                        buf
                     }))
                 } else {
                     var er = e
@@ -669,7 +663,7 @@ implement Child {
                 match h.join() {
                     CoreResult.Ok(res) => { stderr = res? }
                     CoreResult.Err(_) => {
-                        return CoreResult.Err(Error.fromStatic(ErrorKind.Other, "stderr reader thread panicked"))
+                        raise Error.fromStatic(ErrorKind.Other, "stderr reader thread panicked")
                     }
                 }
             }
@@ -677,12 +671,12 @@ implement Child {
         }
 
         let status = self.waitBlocking()?
-        CoreResult.Ok(Output { status, stdout, stderr })
+        Output { status, stdout, stderr }
     }
 
     /// Asynchronously waits for the child to exit and collects all remaining output
     /// on its `stdout` and `stderr` handles concurrently.
-    public async func waitWithOutput(var self) -> Result<Output> {
+    public async func waitWithOutput(var self) raises Error -> Output {
         self.stdin = Option.None
         let outOpt = self.stdout.take()
         let errOpt = self.stderr.take()
@@ -691,7 +685,7 @@ implement Child {
         let stdout = outRes?
         let stderr = errRes?
         let status = self.wait().await?
-        CoreResult.Ok(Output { status, stdout, stderr })
+        Output { status, stdout, stderr }
     }
 }
 
@@ -771,14 +765,14 @@ implement Command {
     }
 
     @cfg(not(target_os = "windows"))
-    func spawnWith(&self, stdinCfg: Stdio, stdoutCfg: Stdio, stderrCfg: Stdio) -> Result<Child> {
+    func spawnWith(&self, stdinCfg: Stdio, stdoutCfg: Stdio, stderrCfg: Stdio) raises Error -> Child {
         var inPipe: [c_int; 2] = [-1, -1]
         var outPipe: [c_int; 2] = [-1, -1]
         var errPipe: [c_int; 2] = [-1, -1]
 
         if stdinCfg == Stdio.Piped {
             if unsafe { pipe(inPipe.asMutPtr()) } < 0 {
-                return CoreResult.Err(Error.lastOsError())
+                raise Error.lastOsError()
             }
             setCloexec(inPipe[1])
         }
@@ -786,7 +780,7 @@ implement Command {
             if unsafe { pipe(outPipe.asMutPtr()) } < 0 {
                 let err = Error.lastOsError()
                 closePair(&inPipe)
-                return CoreResult.Err(err)
+                raise err
             }
             setCloexec(outPipe[0])
         }
@@ -795,7 +789,7 @@ implement Command {
                 let err = Error.lastOsError()
                 closePair(&inPipe)
                 closePair(&outPipe)
-                return CoreResult.Err(err)
+                raise err
             }
             setCloexec(errPipe[0])
         }
@@ -834,7 +828,7 @@ implement Command {
             closePair(&inPipe)
             closePair(&outPipe)
             closePair(&errPipe)
-            return CoreResult.Err(err)
+            raise err
         }
         if pid == 0 {
             // Configure stdin
@@ -912,45 +906,45 @@ implement Command {
         let childStdout = if outPipe[0] >= 0 { Option.Some(ChildStdout { inner: PipeReader.new(outPipe[0]) }) } else { Option.None }
         let childStderr = if errPipe[0] >= 0 { Option.Some(ChildStderr { inner: PipeReader.new(errPipe[0]) }) } else { Option.None }
 
-        CoreResult.Ok(Child {
+        Child {
             pid,
             handle: 0,
             status: Option.None,
             stdin: childStdin,
             stdout: childStdout,
             stderr: childStderr,
-        })
+        }
     }
 
     /// Executes the command as a child process, returning a handle to it without waiting.
-    public func spawn(&self) -> Result<Child> {
-        self.spawnWith(self.stdinCfg, self.stdoutCfg, self.stderrCfg)
+    public func spawn(&self) raises Error -> Child {
+        self.spawnWith(self.stdinCfg, self.stdoutCfg, self.stderrCfg)?
     }
 
     /// Executes the command as a child process, asynchronously waiting for it to finish
     /// and returning its exit status.
-    public async func status(&self) -> Result<ExitStatus> {
+    public async func status(&self) raises Error -> ExitStatus {
         var child = self.spawn()?
-        child.wait().await
+        child.wait().await?
     }
 
     /// Executes the command as a child process, waiting for it to finish and returning its status.
-    public func statusBlocking(&self) -> Result<ExitStatus> {
+    public func statusBlocking(&self) raises Error -> ExitStatus {
         var child = self.spawn()?
-        child.waitBlocking()
+        child.waitBlocking()?
     }
 
     /// Executes the command as a child process, asynchronously waiting for it to finish
     /// and collecting its stdout and stderr.
-    public async func output(&self) -> Result<Output> {
+    public async func output(&self) raises Error -> Output {
         let child = self.spawnWith(self.stdinCfg, Stdio.Piped, Stdio.Piped)?
-        child.waitWithOutput().await
+        child.waitWithOutput().await?
     }
 
     /// Executes the command as a child process, waiting for it to finish and collecting its stdout and stderr.
-    public func outputBlocking(&self) -> Result<Output> {
+    public func outputBlocking(&self) raises Error -> Output {
         let child = self.spawnWith(self.stdinCfg, Stdio.Piped, Stdio.Piped)?
-        child.waitWithOutputBlocking()
+        child.waitWithOutputBlocking()?
     }
 }
 
@@ -994,10 +988,10 @@ implement PartialEq for ExitCode {
     func eq(&self, other: &ExitCode) -> bool { self.raw == other.raw }
 }
 implement Debug for ExitCode {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr("ExitCode(")?
         Debug.fmt(&self.raw, f)?
-        f.writeStr(")")
+        f.writeStr(")")?
     }
 }
 
@@ -1054,108 +1048,107 @@ implement ExitStatus {
 }
 
 @cfg(target_os = "windows")
-func waitPidBlocking(pid: c_int, handle: int) -> Result<ExitStatus> {
+func waitPidBlocking(pid: c_int, handle: int) raises Error -> ExitStatus {
     if unsafe { sys.WaitForSingleObject(handle, sys.INFINITE) } != sys.WAIT_OBJECT_0 {
-        return CoreResult.Err(Error.lastOsError())
+        raise Error.lastOsError()
     }
-    exitStatusOf(handle)
+    exitStatusOf(handle)?
 }
 
 @cfg(target_os = "windows")
-func exitStatusOf(handle: int) -> Result<ExitStatus> {
+func exitStatusOf(handle: int) raises Error -> ExitStatus {
     var code: uint32 = 0
     if unsafe { sys.GetExitCodeProcess(handle, &mut code as *mut uint32) } == 0 {
-        return CoreResult.Err(Error.lastOsError())
+        raise Error.lastOsError()
     }
-    CoreResult.Ok(ExitStatus { raw: code as int32 })
+    ExitStatus { raw: code as int32 }
 }
 
 @cfg(target_os = "windows")
 implement Child {
     /// Forces the child process to exit (`TerminateProcess`, exit code 1).
     /// Does nothing if the child has already been waited on.
-    public func kill(&mut self) -> Result<()> {
+    public func kill(&mut self) raises Error {
         if self.status.isSome() {
-            return CoreResult.Ok(())
+            return
         }
         if unsafe { sys.TerminateProcess(self.handle, 1) } == 0 {
             // It may have exited already, which isn't an error.
             if self.tryWait()?.isSome() {
-                return CoreResult.Ok(())
+                return
             }
-            return CoreResult.Err(Error.lastOsError())
+            raise Error.lastOsError()
         }
-        CoreResult.Ok(())
     }
 
     /// Attempts to collect the exit status of the child if it has already exited,
     /// without blocking.
-    public func tryWait(&mut self) -> Result<Option<ExitStatus>> {
+    public func tryWait(&mut self) raises Error -> Option<ExitStatus> {
         match self.status {
-            Option.Some(st) => return CoreResult.Ok(Option.Some(st))
+            Option.Some(st) => return Option.Some(st)
             Option.None => {}
         }
         match unsafe { sys.WaitForSingleObject(self.handle, 0) } {
             sys.WAIT_OBJECT_0 => {
                 let st = exitStatusOf(self.handle)?
                 self.status = Option.Some(st)
-                CoreResult.Ok(Option.Some(st))
+                Option.Some(st)
             }
-            sys.WAIT_TIMEOUT => CoreResult.Ok(Option.None)
-            _ => CoreResult.Err(Error.lastOsError())
+            sys.WAIT_TIMEOUT => Option.None
+            _ => raise Error.lastOsError()
         }
     }
 }
 
 @cfg(target_os = "windows")
 implement PipeReader {
-    async func readAsync(&mut self, buf: &mut [uint8]) -> Result<uint> {
+    async func readAsync(&mut self, buf: &mut [uint8]) raises Error -> uint {
         if buf.len() == 0 {
-            return CoreResult.Ok(0)
+            return 0
         }
         let fd = self.fd
         let len = buf.len()
-        let got = spawnBlocking(func() -> Result<Vec<uint8>> {
+        let got = spawnBlocking(func() raises Error -> Vec<uint8> {
             var tmp: Vec<uint8> = vec[0 as uint8; len]
             let n = unsafe { read(fd, tmp.asMutPtr(), len) }
             if n < 0 {
-                return CoreResult.Err(Error.lastOsError())
+                raise Error.lastOsError()
             }
             tmp.truncate(n as uint)
-            CoreResult.Ok(tmp)
+            tmp
         }).await?
         var i: uint = 0
         while i < got.len() {
             buf[i] = got[i]
             i += 1
         }
-        CoreResult.Ok(got.len())
+        got.len()
     }
 }
 
 @cfg(target_os = "windows")
 implement ChildStdin {
-    async func writeAsync(&mut self, buf: &[uint8]) -> Result<uint> {
+    async func writeAsync(&mut self, buf: &[uint8]) raises Error -> uint {
         if self.fd < 0 {
-            return CoreResult.Err(Error.fromStatic(ErrorKind.BrokenPipe, "child stdin is closed"))
+            raise Error.fromStatic(ErrorKind.BrokenPipe, "child stdin is closed")
         }
         if buf.len() == 0 {
-            return CoreResult.Ok(0)
+            return 0
         }
         let fd = self.fd
         var owned: Vec<uint8> = Vec.withCapacity(buf.len())
         owned.extendFromSlice(buf)
-        spawnBlocking(func() -> Result<uint> {
+        spawnBlocking(func() raises Error -> uint {
             let n = unsafe { write(fd, owned.asPtr(), owned.len()) }
-            if n < 0 { CoreResult.Err(Error.lastOsError()) } else { CoreResult.Ok(n as uint) }
-        }).await
+            if n < 0 { raise Error.lastOsError() } else { n as uint }
+        }).await?
     }
 }
 
 /// Pipes and handles never block on a "would block" on Windows: these are
 /// never reached.
 @cfg(target_os = "windows")
-func waitPoll(fd: c_int, events: int16) -> Result<()> { CoreResult.Ok(()) }
+func waitPoll(fd: c_int, events: int16) raises Error {}
 
 @cfg(target_os = "windows")
 unsafe func close(fd: c_int) -> c_int {
@@ -1179,31 +1172,31 @@ struct SecurityAttributes {
 /// An inheritable pipe: (read end, write end). The parent's end, `keep`
 /// (0 for the read end, 1 for the write end), isn't inherited.
 @cfg(target_os = "windows")
-func makePipe(keep: uint) -> Result<[c_int; 2]> {
+func makePipe(keep: uint) raises Error -> [c_int; 2] {
     let sa = SecurityAttributes { length: 24, descriptor: null<uint8>(), inherit: 1 }
     var r: sys.Handle = 0
     var w: sys.Handle = 0
     if unsafe { sys.CreatePipe(&mut r as *mut sys.Handle, &mut w as *mut sys.Handle, &sa as *const SecurityAttributes as *const uint8, 0) } == 0 {
-        return CoreResult.Err(Error.lastOsError())
+        raise Error.lastOsError()
     }
     let fds: [c_int; 2] = [r as c_int, w as c_int]
     // HANDLE_FLAG_INHERIT off for the parent's end.
     let _ = unsafe { sys.SetHandleInformation(fds[keep] as sys.Handle, 1, 0) }
-    CoreResult.Ok(fds)
+    fds
 }
 
 /// The `NUL` device, inheritable, for reading or writing.
 @cfg(target_os = "windows")
-func openNul(writing: bool) -> Result<c_int> {
+func openNul(writing: bool) raises Error -> c_int {
     let sa = SecurityAttributes { length: 24, descriptor: null<uint8>(), inherit: 1 }
     let name = sys.toWide("NUL")
     let access: uint32 = if writing { 0x4000_0000 } else { 0x8000_0000 }
     // FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING
     let h = unsafe { sys.CreateFileW(name.asPtr(), access, 3, &sa as *const SecurityAttributes as *const uint8, 3, 0, 0) }
     if h == sys.INVALID_HANDLE_VALUE {
-        return CoreResult.Err(Error.lastOsError())
+        raise Error.lastOsError()
     }
-    CoreResult.Ok(h as c_int)
+    h as c_int
 }
 
 /// Appends `arg` to a command line, quoted so the C runtime's parser (and
@@ -1279,7 +1272,7 @@ func environmentBlock(overrides: &Vec<(string, string)>) -> Vec<uint16> {
 
 @cfg(target_os = "windows")
 implement Command {
-    func spawnWith(&self, stdinCfg: Stdio, stdoutCfg: Stdio, stderrCfg: Stdio) -> Result<Child> {
+    func spawnWith(&self, stdinCfg: Stdio, stdoutCfg: Stdio, stderrCfg: Stdio) raises Error -> Child {
         var line: Vec<uint16> = Vec.new()
         appendArg(&mut line, self.program.asStr())
         for a in self.argsList.iter() {
@@ -1301,10 +1294,10 @@ implement Command {
         }
         let result = self.spawnLocked(stdinCfg, stdoutCfg, stderrCfg, &mut line, &env, &cwd)
         SPAWN_LOCK.store(false, Ordering.Release)
-        result
+        result?
     }
 
-    func spawnLocked(&self, stdinCfg: Stdio, stdoutCfg: Stdio, stderrCfg: Stdio, line: &mut Vec<uint16>, env: &Vec<uint16>, cwd: &Option<Vec<uint16>>) -> Result<Child> {
+    func spawnLocked(&self, stdinCfg: Stdio, stdoutCfg: Stdio, stderrCfg: Stdio, line: &mut Vec<uint16>, env: &Vec<uint16>, cwd: &Option<Vec<uint16>>) raises Error -> Child {
         // Each stream: (the child's handle, the parent's end or -1, whether
         // the child's handle is ours to close).
         var ends: [(c_int, c_int, bool); 3] = [(-1, -1, false); 3]
@@ -1330,7 +1323,7 @@ implement Command {
                 CoreResult.Ok(e) => ends[i] = e
                 CoreResult.Err(e) => {
                     closeEnds(&ends, true)
-                    return CoreResult.Err(e)
+                    raise e
                 }
             }
             i += 1
@@ -1357,7 +1350,7 @@ implement Command {
         if ok == 0 {
             let e = Error.lastOsError()
             closeEnds(&ends, true)
-            return CoreResult.Err(e)
+            raise e
         }
         closeEnds(&ends, false)
         let process = int64.fromLeBytes([pi[0], pi[1], pi[2], pi[3], pi[4], pi[5], pi[6], pi[7]]) as int
@@ -1368,14 +1361,14 @@ implement Command {
         let childStdin = if ends[0].1 >= 0 { Option.Some(ChildStdin.new(ends[0].1)) } else { Option.None }
         let childStdout = if ends[1].1 >= 0 { Option.Some(ChildStdout { inner: PipeReader.new(ends[1].1) }) } else { Option.None }
         let childStderr = if ends[2].1 >= 0 { Option.Some(ChildStderr { inner: PipeReader.new(ends[2].1) }) } else { Option.None }
-        CoreResult.Ok(Child {
+        Child {
             pid: pid as c_int,
             handle: process,
             status: Option.None,
             stdin: childStdin,
             stdout: childStdout,
             stderr: childStderr,
-        })
+        }
     }
 }
 

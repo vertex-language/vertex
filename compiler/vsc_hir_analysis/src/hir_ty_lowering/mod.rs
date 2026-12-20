@@ -297,6 +297,13 @@ impl<'tcx> ItemCtxt<'tcx> {
                 let args = tcx.identity_args(parent);
                 tcx.mk_ty(TyKind::Opaque(def_id, args))
             }
+            hir::TyKind::Result(ok, err) => {
+                let args = [GenericArg::Type(self.lower_ty(ok)), GenericArg::Type(self.lower_ty(err))];
+                match tcx.require_lang_item(LangItem::Result, t.span) {
+                    Some(def) => tcx.mk_adt(tcx.adt_def(def), tcx.mk_args(&args)),
+                    None => tcx.types.error,
+                }
+            }
             hir::TyKind::Infer if self.elided == ElidedRegions::Body => self.fresh_ty(),
             hir::TyKind::Infer => {
                 tcx.dcx()

@@ -7,8 +7,8 @@
 //!    complete. Inside `( )`, `[ ]` and comma-separated lists it is always
 //!    whitespace. The parser tracks this: see `Parser::at_line_break`.
 //! 2. Even there, the next line continues the previous one if it starts with
-//!    `.`, with a binary operator followed by whitespace, with `as`, `where` or
-//!    `else`, or with `{` right after a declaration header. This module
+//!    `.`, with a binary operator followed by whitespace, with `as`, `where`,
+//!    `else`, `raises` or `except`, or with `{` right after a declaration header. This module
 //!    implements that rule; declaration headers are handled by the item
 //!    parser, which never treats a line feed before a body's `{` as an end.
 //! 3. Comments don't count, and blank lines are one line feed (the lexer).
@@ -24,7 +24,9 @@ pub(crate) fn continues_line(tok: &Token, next: &Token) -> bool {
     match tok.kind {
         // Method chains: `.Iter()` on its own line.
         Dot => true,
-        Ident(name, IdentIsRaw::No) => name == kw::As || name == kw::Where || name == kw::Else,
+        Ident(name, IdentIsRaw::No) => {
+            [kw::As, kw::Where, kw::Else, kw::Raises, kw::Except].contains(&name)
+        }
         // A binary operator continues only when followed by whitespace: `- x`
         // continues, while `-x` starts a new statement (Swift's rule).
         Plus | Minus | Star | Slash | Percent | Caret | And | Or | Shl | Shr | EqEq | Ne | Lt | Le | Gt | Ge

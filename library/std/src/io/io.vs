@@ -2,7 +2,7 @@
 /// that `print`, `println`, `eprint` and `eprintln` write to.
 package io
 
-import { FormatArguments, Write, Error as FmtError, Result as FmtResult, write as fmtWrite } from "core/fmt"
+import { FormatArguments, Write, Error as FmtError, write as fmtWrite } from "core/fmt"
 import { fromRawParts } from "core/slice"
 import { fromUtf8Unchecked } from "core/str"
 @cfg(target_os = "windows")
@@ -82,7 +82,7 @@ implement StreamWriter {
 }
 
 implement Write for StreamWriter {
-    func writeStr(&mut self, s: &string) -> FmtResult {
+    func writeStr(&mut self, s: &string) raises FmtError {
         let bytes = s.asBytes()
         if self.len + bytes.len() > 1024 {
             self.flush()
@@ -99,7 +99,7 @@ implement Write for StreamWriter {
             }
             self.len += bytes.len()
         }
-        if self.failed { Err(FmtError) } else { Ok(()) }
+        if self.failed { raise FmtError }
     }
 }
 

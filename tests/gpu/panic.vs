@@ -66,7 +66,7 @@ func show(res: gpu.Result<()>) {
     }
 }
 
-func main() -> gpu.Result<()> {
+func main() raises gpu.Error {
     let xs: Vec<int32> = vec[1, 2, 3, 4]
     var out: Vec<int32> = vec[99, 99, 99, 99]
 
@@ -83,5 +83,4 @@ func main() -> gpu.Result<()> {
     var ok: Vec<int32> = vec[1, 2, 3, 4]
     okAfter.launchBlocking(ok.len(), (&mut ok,))?
     println("{:?}", ok)
-    Ok(())
 }

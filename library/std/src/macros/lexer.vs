@@ -4,7 +4,6 @@
 package macros
 
 import { Option } from "core/option"
-import { Result as CoreResult } from "core/result"
 import { Vec } from "alloc/vec"
 import { String } from "alloc/string"
 import { fromUtf8Unchecked } from "core/str"
@@ -26,7 +25,7 @@ struct Open {
 
 func lexError(message: &string) -> LexError { LexError { message: String.from(message) } }
 
-internal func lex(src: &string) -> CoreResult<TokenStream, LexError> {
+internal func lex(src: &string) raises LexError -> TokenStream {
     var lx = Lexer { src: src.asBytes(), pos: 0, lineBreak: false }
     var stack: Vec<Open> = Vec.new()
     var trees: Vec<TokenTree> = Vec.new()
@@ -50,22 +49,22 @@ internal func lex(src: &string) -> CoreResult<TokenStream, LexError> {
             match stack.pop() {
                 Option.Some(open) => {
                     if open.open != want {
-                        return CoreResult.Err(lexError("mismatched closing delimiter"))
+                        raise lexError("mismatched closing delimiter")
                     }
                     let inner = TokenStream { trees: replace(&mut trees, open.trees) }
                     let g = Group.withSpans(open.delimiter, inner, Span.callSite(), Span.callSite(), Span.callSite(), open.startsLine, startsLine)
                     trees.push(TokenTree.Group(g))
                 }
-                Option.None => return CoreResult.Err(lexError("unexpected closing delimiter"))
+                Option.None => raise lexError("unexpected closing delimiter")
             }
             continue
         }
         lx.token(startsLine, &mut trees)?
     }
     if !stack.isEmpty() {
-        return CoreResult.Err(lexError("unclosed delimiter"))
+        raise lexError("unclosed delimiter")
     }
-    CoreResult.Ok(TokenStream { trees })
+    TokenStream { trees }
 }
 
 implement<a> Lexer<a> {
@@ -79,10 +78,10 @@ implement<a> Lexer<a> {
 
     /// Skips whitespace and comments, noting line breaks. Doc comments are
     /// left for `token`.
-    func skipTrivia(&mut self) -> CoreResult<(), LexError> {
+    func skipTrivia(&mut self) raises LexError {
         loop {
             if self.pos >= self.src.len() {
-                return CoreResult.Ok(())
+                return
             }
             let b = self.src[self.pos]
             if b == 10 {
@@ -93,29 +92,29 @@ implement<a> Lexer<a> {
             } else if b == 47 && self.peek(1) == 47 {
                 // `///` (not `////`) is a doc comment.
                 if self.peek(2) == 47 && self.peek(3) != 47 {
-                    return CoreResult.Ok(())
+                    return
                 }
                 while self.pos < self.src.len() && self.src[self.pos] != 10 {
                     self.pos += 1
                 }
             } else if b == 47 && self.peek(1) == 42 {
                 if self.peek(2) == 42 && self.peek(3) != 42 && self.peek(3) != 47 {
-                    return CoreResult.Ok(())
+                    return
                 }
                 self.blockComment()?
             } else {
-                return CoreResult.Ok(())
+                return
             }
         }
     }
 
     /// Past a `/* … */`, which nests. A line feed in it counts as a break.
-    func blockComment(&mut self) -> CoreResult<(), LexError> {
+    func blockComment(&mut self) raises LexError {
         self.pos += 2
         var depth = 1
         while depth > 0 {
             if self.pos >= self.src.len() {
-                return CoreResult.Err(lexError("unterminated block comment"))
+                raise lexError("unterminated block comment")
             }
             let b = self.src[self.pos]
             if b == 10 {
@@ -131,10 +130,9 @@ implement<a> Lexer<a> {
                 self.pos += 1
             }
         }
-        CoreResult.Ok(())
     }
 
-    func token(&mut self, startsLine: bool, trees: &mut Vec<TokenTree>) -> CoreResult<(), LexError> {
+    func token(&mut self, startsLine: bool, trees: &mut Vec<TokenTree>) raises LexError {
         let start = self.pos
         let b = self.src[self.pos]
         // Doc comments become `@doc = "…"`, as Rust's become `#[doc = "…"]`.
@@ -146,7 +144,7 @@ implement<a> Lexer<a> {
             }
             let doc = self.text(from)
             pushDoc(doc.asStr(), startsLine, trees)
-            return CoreResult.Ok(())
+            return
         }
         if b == 47 && self.peek(1) == 42 {
             let from = self.pos + 3
@@ -154,7 +152,7 @@ implement<a> Lexer<a> {
             self.lineBreak = false
             let doc = String.from(unsafe { fromUtf8Unchecked(&self.src[from..self.pos - 2]) })
             pushDoc(doc.asStr(), startsLine, trees)
-            return CoreResult.Ok(())
+            return
         }
         // `r#name` is a raw identifier, as in Rust.
         if b == 114 && self.peek(1) == 35 && isIdentStartByte(self.peek(2)) {
@@ -162,7 +160,7 @@ implement<a> Lexer<a> {
             let from = self.pos
             self.identRest()
             trees.push(TokenTree.Ident(Ident.withSpan(self.text(from), true, Span.callSite(), startsLine)))
-            return CoreResult.Ok(())
+            return
         }
         // Prefixed strings and characters: b"", b'', br"", c"", cr"", r"", r#""#.
         if b == 98 || b == 99 || b == 114 {
@@ -174,39 +172,39 @@ implement<a> Lexer<a> {
                 self.rawString()?
                 self.suffix()
                 trees.push(self.literal(start, startsLine))
-                return CoreResult.Ok(())
+                return
             }
             if (b == 98 || b == 99) && p1 == 34 {
                 self.pos += 1
                 self.quoted(34)?
                 self.suffix()
                 trees.push(self.literal(start, startsLine))
-                return CoreResult.Ok(())
+                return
             }
             if b == 98 && p1 == 39 {
                 self.pos += 1
                 self.quoted(39)?
                 self.suffix()
                 trees.push(self.literal(start, startsLine))
-                return CoreResult.Ok(())
+                return
             }
         }
         if isIdentStartByte(b) {
             self.identRest()
             let name = self.text(start)
             trees.push(TokenTree.Ident(Ident.withSpan(name, false, Span.callSite(), startsLine)))
-            return CoreResult.Ok(())
+            return
         }
         if b >= 48 && b <= 57 {
             self.number()
             trees.push(self.literal(start, startsLine))
-            return CoreResult.Ok(())
+            return
         }
         if b == 34 {
             self.quoted(34)?
             self.suffix()
             trees.push(self.literal(start, startsLine))
-            return CoreResult.Ok(())
+            return
         }
         if b == 39 {
             // `'c'` is a character; `'a` (no closing quote) is `'` then `a`,
@@ -215,11 +213,11 @@ implement<a> Lexer<a> {
                 self.quoted(39)?
                 self.suffix()
                 trees.push(self.literal(start, startsLine))
-                return CoreResult.Ok(())
+                return
             }
             self.pos += 1
             trees.push(TokenTree.Punct(Punct.withSpan('\'', Spacing.Joint, Span.callSite(), startsLine)))
-            return CoreResult.Ok(())
+            return
         }
         if b < 128 && isPunctChar(b as char) {
             self.pos += 1
@@ -227,9 +225,9 @@ implement<a> Lexer<a> {
             let joint = next < 128 && next != 39 && isPunctChar(next as char)
             let spacing = if joint { Spacing.Joint } else { Spacing.Alone }
             trees.push(TokenTree.Punct(Punct.withSpan(b as char, spacing, Span.callSite(), startsLine)))
-            return CoreResult.Ok(())
+            return
         }
-        CoreResult.Err(lexError("unexpected character"))
+        raise lexError("unexpected character")
     }
 
     func literal(&self, start: uint, startsLine: bool) -> TokenTree {
@@ -266,18 +264,18 @@ implement<a> Lexer<a> {
     }
 
     /// From the opening quote to past the closing one, skipping escapes.
-    func quoted(&mut self, quote: uint8) -> CoreResult<(), LexError> {
+    func quoted(&mut self, quote: uint8) raises LexError {
         self.pos += 1
         loop {
             if self.pos >= self.src.len() {
-                return CoreResult.Err(lexError(if quote == 34 { "unterminated string" } else { "unterminated character literal" }))
+                raise lexError(if quote == 34 { "unterminated string" } else { "unterminated character literal" })
             }
             let b = self.src[self.pos]
             if b == 92 {
                 self.pos += 2
             } else if b == quote {
                 self.pos += 1
-                return CoreResult.Ok(())
+                return
             } else {
                 self.pos += 1
             }
@@ -285,19 +283,19 @@ implement<a> Lexer<a> {
     }
 
     /// `#…#"…"#…#`, from the first `#` or quote.
-    func rawString(&mut self) -> CoreResult<(), LexError> {
+    func rawString(&mut self) raises LexError {
         var hashes: uint = 0
         while self.peek(0) == 35 {
             hashes += 1
             self.pos += 1
         }
         if self.peek(0) != 34 {
-            return CoreResult.Err(lexError("expected `\"` in a raw string"))
+            raise lexError("expected `\"` in a raw string")
         }
         self.pos += 1
         loop {
             if self.pos >= self.src.len() {
-                return CoreResult.Err(lexError("unterminated raw string"))
+                raise lexError("unterminated raw string")
             }
             if self.src[self.pos] == 34 {
                 var n: uint = 0
@@ -306,7 +304,7 @@ implement<a> Lexer<a> {
                 }
                 if n == hashes {
                     self.pos += 1 + hashes
-                    return CoreResult.Ok(())
+                    return
                 }
             }
             self.pos += 1

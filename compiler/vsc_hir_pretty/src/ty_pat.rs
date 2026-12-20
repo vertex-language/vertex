@@ -204,6 +204,13 @@ impl<'a> Printer<'a> {
                 self.w("impl ");
                 self.bounds(bounds);
             }
+            TyKind::Result(ok, err) => {
+                self.w("Result<");
+                self.ty(ok);
+                self.w(", ");
+                self.ty(err);
+                self.w(">");
+            }
             TyKind::Infer => self.w("_"),
             TyKind::Err => self.w("/*error*/"),
         }

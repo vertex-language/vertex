@@ -1,0 +1,40 @@
+warning: this `except` can't run
+ --> $DIR/cant-raise.vs:9:22
+  |
+9 |     try { 1 } except { 2 } //~ WARN this `except` can't run
+  |         -----        ^^^^^
+  |         |
+  |         nothing here can raise an error: it has no `?` and no `raise`
+
+warning: this `except` can't run
+  --> $DIR/cant-raise.vs:13:26
+   |
+13 |     try { 1 } except err { err } //~ WARN this `except` can't run
+   |         -----            ^^^^^^^
+   |         |
+   |         nothing here can raise an error: it has no `?` and no `raise`
+
+warning: this `except` can't run
+  --> $DIR/cant-raise.vs:17:53
+   |
+17 |     try raises string { "a".toString() } except err { err } //~ WARN this `except` can't run
+   |                       ------------------            ^^^^^^^
+   |                       |
+   |                       nothing here can raise an error: it has no `?` and no `raise`
+
+warning: this `except` can't run
+  --> $DIR/cant-raise.vs:21:58
+   |
+21 |     try { let g = func() raises string { f()? } } except { } //~ WARN this `except` can't run
+   |         -----------------------------------------        ^^^
+   |         |
+   |         nothing here can raise an error: it has no `?` and no `raise`
+
+warning: this `except` can't run
+  --> $DIR/cant-raise.vs:25:46
+   |
+25 |     try { try { f()? } except { 2 } } except { 3 } //~ WARN this `except` can't run
+   |         -----------------------------        ^^^^^
+   |         |
+   |         nothing here can raise an error: it has no `?` and no `raise`
+

@@ -9,7 +9,7 @@ import { RawVec } from "alloc/raw_vec"
 import { Clone } from "core/clone"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
 import { Default } from "core/default"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { Hash, Hasher } from "core/hash"
 import { Iterator, IntoIterator, DoubleEndedIterator, ExactSizeIterator, FusedIterator, FromIterator, Extend } from "core/iter"
 import { ManuallyDrop, sizeOf, alignOf, needsDrop, forget } from "core/mem"
@@ -559,8 +559,8 @@ implement<T: Hash> Hash for Vec<T> {
 }
 
 implement<T: Debug> Debug for Vec<T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        Debug.fmt(self.asSlice(), f)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        Debug.fmt(self.asSlice(), f)?
     }
 }
 

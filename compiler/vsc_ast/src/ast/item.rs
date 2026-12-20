@@ -239,6 +239,9 @@ impl Default for FnHeader {
 #[derive(Clone, Debug)]
 pub struct FnDecl {
     pub inputs: Vec<Param>,
+    /// `raises E`: the function returns `Result<output, E>`, and its body
+    /// evaluates to the success value.
+    pub raises: Option<P<Ty>>,
     pub output: FnRetTy,
 }
 

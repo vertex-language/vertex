@@ -207,7 +207,7 @@ impl Printer {
         self.w("(");
         self.comma_sep(rest, |p, param| p.param(param));
         self.w(")");
-        self.ret_ty(&f.sig.decl.output);
+        self.ret_ty(f.sig.decl.raises.as_deref(), &f.sig.decl.output);
         self.where_clause(&f.generics.where_clause);
         if let Some(body) = &f.body {
             self.w(" ");
@@ -273,7 +273,12 @@ impl Printer {
         }
     }
 
-    pub(super) fn ret_ty(&mut self, r: &FnRetTy) {
+    /// `raises E -> T`, either part of which may be missing.
+    pub(super) fn ret_ty(&mut self, raises: Option<&Ty>, r: &FnRetTy) {
+        if let Some(t) = raises {
+            self.w(" raises ");
+            self.ty(t);
+        }
         if let FnRetTy::Ty(t) = r {
             self.w(" -> ");
             self.ty(t);

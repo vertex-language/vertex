@@ -4,9 +4,8 @@ package base64
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { PartialEq, Eq } from "core/cmp"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { Error } from "core/error"
-import { Result } from "core/result"
 import { Vec } from "alloc/vec"
 import { String } from "alloc/string"
 
@@ -36,20 +35,20 @@ implement PartialEq for DecodeError {
 }
 implement Eq for DecodeError {}
 implement Debug for DecodeError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match self {
-            DecodeError.InvalidLength => f.writeStr("DecodeError.InvalidLength")
-            DecodeError.InvalidChar(b, i) => write(f, "DecodeError.InvalidChar({:#x}, {})", *b, *i)
-            DecodeError.InvalidPadding => f.writeStr("DecodeError.InvalidPadding")
+            DecodeError.InvalidLength => f.writeStr("DecodeError.InvalidLength")?
+            DecodeError.InvalidChar(b, i) => write(f, "DecodeError.InvalidChar({:#x}, {})", *b, *i)?
+            DecodeError.InvalidPadding => f.writeStr("DecodeError.InvalidPadding")?
         }
     }
 }
 implement Display for DecodeError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match self {
-            DecodeError.InvalidLength => f.writeStr("invalid base64 length")
-            DecodeError.InvalidChar(b, i) => write(f, "invalid base64 byte {:#x} at index {}", *b, *i)
-            DecodeError.InvalidPadding => f.writeStr("invalid base64 padding")
+            DecodeError.InvalidLength => f.writeStr("invalid base64 length")?
+            DecodeError.InvalidChar(b, i) => write(f, "invalid base64 byte {:#x} at index {}", *b, *i)?
+            DecodeError.InvalidPadding => f.writeStr("invalid base64 padding")?
         }
     }
 }
@@ -131,16 +130,16 @@ func decodeChar(b: uint8, url: bool) -> int8 {
     }
 }
 
-func decodeWith(s: &string, url: bool) -> Result<Vec<uint8>, DecodeError> {
+func decodeWith(s: &string, url: bool) raises DecodeError -> Vec<uint8> {
     let raw = s.asBytes()
     var end = raw.len()
     if end == 0 {
-        return Result.Ok(Vec.new())
+        return Vec.new()
     }
     var padCount: uint = 0
     if raw[end - 1] == 61 {
         if (end % 4) != 0 {
-            return Result.Err(DecodeError.InvalidPadding)
+            raise DecodeError.InvalidPadding
         }
         padCount = 1
         end -= 1
@@ -150,19 +149,19 @@ func decodeWith(s: &string, url: bool) -> Result<Vec<uint8>, DecodeError> {
         }
     }
     if (end % 4) == 1 {
-        return Result.Err(DecodeError.InvalidLength)
+        raise DecodeError.InvalidLength
     }
     var out: Vec<uint8> = Vec.withCapacity((end / 4) * 3 + 2)
     var i: uint = 0
     while i + 4 <= end {
         let a = decodeChar(raw[i], url)
-        if a < 0 { return Result.Err(DecodeError.InvalidChar(raw[i], i)) }
+        if a < 0 { raise DecodeError.InvalidChar(raw[i], i) }
         let b = decodeChar(raw[i + 1], url)
-        if b < 0 { return Result.Err(DecodeError.InvalidChar(raw[i + 1], i + 1)) }
+        if b < 0 { raise DecodeError.InvalidChar(raw[i + 1], i + 1) }
         let c = decodeChar(raw[i + 2], url)
-        if c < 0 { return Result.Err(DecodeError.InvalidChar(raw[i + 2], i + 2)) }
+        if c < 0 { raise DecodeError.InvalidChar(raw[i + 2], i + 2) }
         let d = decodeChar(raw[i + 3], url)
-        if d < 0 { return Result.Err(DecodeError.InvalidChar(raw[i + 3], i + 3)) }
+        if d < 0 { raise DecodeError.InvalidChar(raw[i + 3], i + 3) }
         let v: uint32 = ((a as uint32) << 18) | ((b as uint32) << 12) | ((c as uint32) << 6) | (d as uint32)
         out.push(((v >> 16) & 0xFF) as uint8)
         out.push(((v >> 8) & 0xFF) as uint8)
@@ -172,42 +171,42 @@ func decodeWith(s: &string, url: bool) -> Result<Vec<uint8>, DecodeError> {
     let rem = end - i
     if rem == 2 {
         if padCount != 0 && padCount != 2 {
-            return Result.Err(DecodeError.InvalidPadding)
+            raise DecodeError.InvalidPadding
         }
         let a = decodeChar(raw[i], url)
-        if a < 0 { return Result.Err(DecodeError.InvalidChar(raw[i], i)) }
+        if a < 0 { raise DecodeError.InvalidChar(raw[i], i) }
         let b = decodeChar(raw[i + 1], url)
-        if b < 0 { return Result.Err(DecodeError.InvalidChar(raw[i + 1], i + 1)) }
+        if b < 0 { raise DecodeError.InvalidChar(raw[i + 1], i + 1) }
         if (b & 0x0F) != 0 {
-            return Result.Err(DecodeError.InvalidPadding)
+            raise DecodeError.InvalidPadding
         }
         out.push((((a as uint32) << 2) | ((b as uint32) >> 4)) as uint8)
     } else if rem == 3 {
         if padCount != 0 && padCount != 1 {
-            return Result.Err(DecodeError.InvalidPadding)
+            raise DecodeError.InvalidPadding
         }
         let a = decodeChar(raw[i], url)
-        if a < 0 { return Result.Err(DecodeError.InvalidChar(raw[i], i)) }
+        if a < 0 { raise DecodeError.InvalidChar(raw[i], i) }
         let b = decodeChar(raw[i + 1], url)
-        if b < 0 { return Result.Err(DecodeError.InvalidChar(raw[i + 1], i + 1)) }
+        if b < 0 { raise DecodeError.InvalidChar(raw[i + 1], i + 1) }
         let c = decodeChar(raw[i + 2], url)
-        if c < 0 { return Result.Err(DecodeError.InvalidChar(raw[i + 2], i + 2)) }
+        if c < 0 { raise DecodeError.InvalidChar(raw[i + 2], i + 2) }
         if (c & 0x03) != 0 {
-            return Result.Err(DecodeError.InvalidPadding)
+            raise DecodeError.InvalidPadding
         }
         let v: uint32 = ((a as uint32) << 10) | ((b as uint32) << 4) | ((c as uint32) >> 2)
         out.push(((v >> 8) & 0xFF) as uint8)
         out.push((v & 0xFF) as uint8)
     }
-    Result.Ok(out)
+    out
 }
 
 /// Decodes standard Base64 (with or without `=` padding) into bytes.
-public func decode(s: &string) -> Result<Vec<uint8>, DecodeError> {
-    decodeWith(s, false)
+public func decode(s: &string) raises DecodeError -> Vec<uint8> {
+    decodeWith(s, false)?
 }
 
 /// Decodes URL-safe Base64 (`-_`, with or without `=` padding) into bytes.
-public func decodeUrl(s: &string) -> Result<Vec<uint8>, DecodeError> {
-    decodeWith(s, true)
+public func decodeUrl(s: &string) raises DecodeError -> Vec<uint8> {
+    decodeWith(s, true)?
 }

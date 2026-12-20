@@ -2,6 +2,7 @@
 
 use vsc_ast::visit::{self, AssocCtxt, FnKind, Visitor};
 use vsc_ast::*;
+use vsc_data_structures::FxHashMap;
 use vsc_hir::def::{DefKind, Namespace, PartialRes, Res};
 use vsc_span::kw;
 
@@ -206,6 +207,9 @@ impl<'ast> Visitor<'ast> for LateResolutionVisitor<'_, '_> {
                 for p in &f.decl.inputs {
                     self.visit_ty(&p.ty);
                 }
+                if let Some(t) = &f.decl.raises {
+                    self.visit_ty(t);
+                }
                 self.visit_fn_ret_ty(&f.decl.output);
                 self.lifetime_ribs.pop();
             }
@@ -217,6 +221,9 @@ impl<'ast> Visitor<'ast> for LateResolutionVisitor<'_, '_> {
                 }
                 for p in &f.decl.inputs {
                     self.visit_ty(&p.ty);
+                }
+                if let Some(t) = &f.decl.raises {
+                    self.visit_ty(t);
                 }
                 self.visit_fn_ret_ty(&f.decl.output);
                 self.lifetime_ribs.pop();
@@ -334,6 +341,22 @@ impl<'ast> Visitor<'ast> for LateResolutionVisitor<'_, '_> {
                 for arm in arms {
                     self.visit_arm(arm);
                 }
+            }
+            ExprKind::TryExcept(t) => {
+                if let Some(ty) = &t.raises {
+                    self.visit_ty(ty);
+                }
+                self.visit_block(&t.body);
+                self.with_rib(Namespace::ValueNS, RibKind::Normal, |this| {
+                    // `except err` always binds a new name, even where a
+                    // constant called `err` is in scope.
+                    if let Some(Pat { kind: PatKind::Ident(_, ident, _), id, .. }) = t.err.as_deref() {
+                        this.pat_bindings.push(FxHashMap::default());
+                        this.new_binding(*ident, *id);
+                        this.pat_bindings.pop();
+                    }
+                    this.visit_block(&t.handler);
+                });
             }
             ExprKind::Closure(c) => self.with_label_barrier(|this| this.resolve_fn_decl_and_body(&c.fn_decl, Some(&c.body))),
             ExprKind::Async(b) => self.with_label_barrier(|this| this.visit_block(b)),

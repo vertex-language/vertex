@@ -2,15 +2,16 @@ package main
 
 import { ParseIntError } from "num"
 
-func parsePort(text: &string) -> Result<uint16, ParseIntError> {
-    let port = text.trim().parse<uint16>()?
-    Ok(port)
+func parsePort(text: &string) raises ParseIntError -> uint16 {
+    text.trim().parse<uint16>()?
 }
 
 func main() {
-    match parsePort("8080") {
-        Ok(port) => println("listening on {port}")
-        Err(e) => println("bad port: {e}")
+    try {
+        let port = parsePort("8080")?
+        println("listening on {port}")
+    } except e {
+        println("bad port: {e}")
     }
     let port = parsePort("eighty").unwrapOr(80)
     println("falling back to {port}")

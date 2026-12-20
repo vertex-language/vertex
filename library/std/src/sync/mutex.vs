@@ -9,7 +9,7 @@ import { Option } from "core/option"
 import { Send, Sync } from "core/marker"
 import { Default } from "core/default"
 import { Deref, DerefMut, Drop, FnOnce } from "core/ops"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { UnsafeCell } from "core/cell"
 import { AtomicBool, Ordering } from "core/sync/atomic"
 import { null } from "core/ptr"
@@ -208,11 +208,11 @@ implement<T: Default> Default for Mutex<T> {
 }
 
 implement<T: Debug> Debug for Mutex<T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr("Mutex { data: ")?;
         let guard = self.lock()
         Debug.fmt(guard.deref(), f)?;
-        f.writeStr(" }")
+        f.writeStr(" }")?
     }
 }
 

@@ -7,7 +7,7 @@ import { Option } from "core/option"
 import { Iterator } from "core/iter"
 import { transmute } from "core/intrinsics"
 import { fromUtf8Unchecked } from "core/str"
-import { Formatter, Result as FmtResult } from "core/fmt"
+import { Formatter, Error as FmtError } from "core/fmt"
 import {
     isAlphabetic as uniAlphabetic, isLowercase as uniLowercase, isUppercase as uniUppercase,
     isWhiteSpace as uniWhiteSpace, isNumeric as uniNumeric, needsUnicodeEscape,
@@ -417,13 +417,12 @@ implement Escape {
         self.back - self.front == 1 && self.chars[self.front] == c
     }
 
-    internal func writeTo(&self, f: &mut Formatter) -> FmtResult {
+    internal func writeTo(&self, f: &mut Formatter) raises FmtError {
         var i = self.front
         while i < self.back {
             f.writeChar(self.chars[i])?
             i += 1
         }
-        FmtResult.Ok(())
     }
 }
 
@@ -462,12 +461,11 @@ implement CaseMappingIter {
         self.back - self.front
     }
 
-    func writeTo(&self, f: &mut Formatter) -> FmtResult {
+    func writeTo(&self, f: &mut Formatter) raises FmtError {
         var i = self.front
         while i < self.back {
             f.writeChar(self.chars[i])?
             i += 1
         }
-        FmtResult.Ok(())
     }
 }

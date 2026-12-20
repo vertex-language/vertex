@@ -955,6 +955,18 @@ impl MutVisitor for Expander<'_> {
                     });
                 }
             }
+            ExprKind::TryExcept(t) => {
+                if let Some(ty) = &mut t.raises {
+                    self.visit_ty(ty);
+                }
+                self.visit_block(&mut t.body);
+                self.with_scope(|this| {
+                    if let Some(p) = &mut t.err {
+                        this.visit_pat(p);
+                    }
+                    this.visit_block(&mut t.handler);
+                });
+            }
             _ => mut_visit::walk_expr(self, e),
         }
     }

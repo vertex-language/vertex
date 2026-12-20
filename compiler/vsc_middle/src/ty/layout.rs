@@ -388,12 +388,17 @@ impl<'tcx> FnAbiOfHelpers<'tcx> for LayoutCx<'tcx> {
 impl<'tcx, C: HasDataLayout + HasTyCtxt<'tcx>> TyAbiInterface<'tcx, C> for Ty<'tcx> {
     fn ty_and_layout_for_variant(
         this: vsc_abi::TyAndLayout<'tcx, Self>,
-        _cx: &C,
+        cx: &C,
         variant_index: VariantIdx,
     ) -> vsc_abi::TyAndLayout<'tcx, Self> {
         match this.layout.variants() {
             Variants::Single { index } if *index == variant_index => this,
-            Variants::Single { .. } | Variants::Empty => this,
+            Variants::Single { .. } | Variants::Empty => {
+                let TyKind::Adt(def, _) = *this.ty.kind() else { return this };
+                let fields = def.variants()[variant_index.as_usize()].fields.len();
+                let data = vsc_abi::LayoutData::uninhabited_variant(cx, variant_index, fields);
+                vsc_abi::TyAndLayout { ty: this.ty, layout: cx.tcx().alloc_layout(data) }
+            }
             Variants::Multiple { variants, .. } => {
                 vsc_abi::TyAndLayout { ty: this.ty, layout: Layout(&variants[variant_index]) }
             }

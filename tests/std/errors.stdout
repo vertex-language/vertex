@@ -1,0 +1,52 @@
+80
+bad config: Io(Os { code: 2, kind: NotFound, message: "No such file or directory" })
+77
+bad config: Io(Os { code: 2, kind: NotFound, message: "No such file or directory" })
+-1
+drop a
+handler: too big
+after
+ok 1
+caught too big
+ok 3
+99
+ok 1
+0
+ok 2
+4
+Err("again: outer: too big")
+5
+literal: zero
+ok 1
+g: too big
+5
+6
+ok 2
+None Some(3)
+ok 2
+Ok(3)
+Err("async big")
+ok 1
+async 2
+Ok(())
+ok 1
+Ok(2)
+Ok(())
+no
+Ok(()) Ok(())
+one
+Ok(()) Ok(()) Err("other")
+Ok(()) Err("big")
+big
+Err("big") 2 5 Err("big")
+drop inner
+name inner
+caught inner
+drop inner
+name none
+ok 1
+from too big
+from other
+from in try
+Code(6)
+Ok(1) Err(Code(7)) Err(Code(5)) Err(Code(6))

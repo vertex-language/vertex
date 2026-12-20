@@ -3,7 +3,8 @@
 Vertex is **Rust with fourteen exceptions**. Programs are written, checked and compiled
 with Rust's meaning: ownership, borrowing, traits, generics, `Result` and `?`, async. The
 fourteen exceptions change how some of it is spelled, using syntax taken from Go, Swift,
-TypeScript and Scala.
+TypeScript and Scala. Functions that can fail also have their own spelling, `raises`, for
+the same `Result` (see [Errors](#errors)).
 
 This guide shows each feature as a pair: the Rust code first, then the same code in
 Vertex. It covers `.vs` source files. The formal grammar is
@@ -964,8 +965,8 @@ implement Add for Point {
 }
 
 implement fmt.Display for Point {
-    func fmt(&self, f: &mut fmt.Formatter) -> fmt.Result {
-        write(f, "({}, {})", self.x, self.y)
+    func fmt(&self, f: &mut fmt.Formatter) raises fmt.Error {
+        write(f, "({}, {})", self.x, self.y)?
     }
 }
 
@@ -1142,8 +1143,19 @@ Lifetimes are `camelCase` (`a`, `src`), while type parameters are `PascalCase` (
 
 ## Errors
 
-Errors are `Result<T, E>` values, and `?` passes them up, as in Rust. `?` converts error
-types through `From`.
+Errors are values, as in Rust. A function that can fail says so with `raises E`, before the
+`->`:
+
+| Vertex | Meaning |
+| --- | --- |
+| `func f() raises E -> T` | `func f() -> Result<T, E>`; the body's value is the success |
+| `func f() raises E` | `func f() -> Result<(), E>`; no `Ok(())` at the end |
+| `raise e` | fail with `e`, converted with `From` |
+| `f()?` | pass an error up, converted with `From` |
+| `try { … } except e { … }` | handle every error of a block here |
+
+They are the same type, so a `raises` function can be called from Rust-style code, and the
+other way round. `raises` is the preferred spelling.
 
 ```rust
 // Rust
@@ -1212,30 +1224,66 @@ implement From<ParseIntError> for ConfigError {
     func from(e: ParseIntError) -> Self { ConfigError.Parse(e) }
 }
 
-func readPort(path: &string) -> Result<uint16, ConfigError> {
+func readPort(path: &string) raises ConfigError -> uint16 {
     let text = fs.readTextBlocking(path)?
     let line = text
         .lines()
         .find(func(l) { l.startsWith("port=") })
         .okOr(ConfigError.Missing("port".toString()))?
     let port: uint16 = line["port=".len()..].trim().parse()?
-    Ok(port)
+    port
 }
 
-func main() -> Result<(), ConfigError> {
+func main() raises ConfigError {
     let port = readPort("app.conf")?
     println("listening on {port}")
 
     let fallback = readPort("other.conf").unwrapOr(8080)
     let maybe = readPort("missing.conf").ok()
-    match readPort("bad.conf") {
-        Ok(p) => println("{p}")
-        Err(ConfigError.Missing(key)) => println("missing {key}")
-        Err(e) => return Err(e)
+    try {
+        println("{}", readPort("bad.conf")?)
+    } except e {
+        match e {
+            ConfigError.Missing(key) => println("missing {key}")
+            _ => raise e
+        }
     }
-    Ok(())
 }
 ```
+
+**`try … except`** is an expression, like `if … else`. A `?` or `raise` in the `try` block
+goes to `except`, which has the error under the name you give it. There's one `except`, and
+it catches every error; `match` on it to tell them apart. `return`, `break` and `continue`
+work in both blocks:
+
+```vertex
+func portOr(path: &string, fallback: uint16) -> uint16 {
+    try { readPort(path)? } except { fallback }
+}
+```
+
+All errors in a `try` have the same type. When they differ, name the type to convert them
+to:
+
+```vertex
+let port = try raises ConfigError {
+    let text = fs.readTextBlocking("port.txt")?
+    text.trim().parse<uint16>()?
+} except e {
+    println("using 8080: {e:?}")
+    8080
+}
+```
+
+**Keeping the `Result`.** Without `?`, a call gives you the `Result`, so `unwrapOr`,
+`mapErr`, `match` and storing it in a `Vec` all still work. A `Result` you neither use nor
+pass on is a compile error in a function with `raises` and in a `try`, since a `?` was
+probably forgotten; `let _ = f()` ignores it on purpose.
+
+**Function types** take `raises` too: `func(&string) raises ConfigError -> uint16`,
+`F: Fn(int) raises E -> T`. So do function literals and methods, in traits and outside.
+
+A `kernel func` can't raise: a GPU thread has no caller to return an error to.
 
 `?` works on `Option` too, in a function that returns `Option`:
 
@@ -1868,18 +1916,17 @@ package main
 import "http"
 import "task"
 
-async func fetchLen(url: &string) -> Result<uint, http.Error> {
+async func fetchLen(url: &string) raises http.Error -> uint {
     let body = http.get(url).await?.text().await?
-    Ok(body.len())
+    body.len()
 }
 
-async func main() -> Result<(), http.Error> {
+async func main() raises http.Error {
     let (a, b) = task.join(
         fetchLen("https://example.com/a"),
         fetchLen("https://example.com/b"),
     ).await
     println("{} + {}", a?, b?)
-    Ok(())
 }
 ```
 
@@ -1931,10 +1978,10 @@ async fn relay<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(r: &mut R, w: &mut W
 import { Reader, Writer } from "io"
 import "io"
 
-async func relay<R: Reader, W: Writer>(r: &mut R, w: &mut W) -> io.Result<uint64> {
+async func relay<R: Reader, W: Writer>(r: &mut R, w: &mut W) raises io.Error -> uint64 {
     let n = io.copy(r, w).await?
     w.close().await?
-    Ok(n)
+    n
 }
 ```
 
@@ -2119,7 +2166,7 @@ import "io"
 import { BlockingReader, BlockingWriter } from "io"
 import "thread"
 
-func main() -> io.Result<()> {
+func main() raises io.Error {
     let listener = TcpListener.bindBlocking("127.0.0.1:0")?
     let addr = listener.localAddress()?
     thread.spawn(func() {
@@ -2137,7 +2184,6 @@ func main() -> io.Result<()> {
     var reply = String.new()
     client.readToStringBlocking(&mut reply)?
     println("{reply} from {}", client.remoteAddress()?)
-    Ok(())
 }
 ```
 
@@ -2168,7 +2214,7 @@ Android) instead of blocking a thread.
 
 ```vertex
 // Vertex
-async func main() -> io.Result<()> {
+async func main() raises io.Error {
     let listener = TcpListener.bind("127.0.0.1:8080").await?
     loop {
         let (stream, _) = listener.accept().await?
@@ -2236,12 +2282,11 @@ kernel func saxpy(a: float32, x: &[float32], y: &mut [float32]) {
     }
 }
 
-func main() -> gpu.Result<()> {
+func main() raises gpu.Error {
     let x: Vec<float32> = vec[1.0; 1_000_000]
     var y: Vec<float32> = vec[2.0; 1_000_000]
     saxpy.launchBlocking(y.len(), (2.0, &x, &mut y))?
     println("{}", y[0])                       // 4
-    Ok(())
 }
 ```
 
@@ -2494,7 +2539,7 @@ union Number { i: int64; f: float64 }
 @unsafe(exportName = "vx_add")
 public extern "C" func add(a: c_int, b: c_int) -> c_int { a + b }
 
-func main() -> Result<(), ffi.NulError> {
+func main() raises ffi.NulError {
     println("{}", abs(-5))
     let n = unsafe { strlen(c"hello".asPtr()) }
     unsafe { printf(c"%d apples\n".asPtr(), 3) }
@@ -2511,7 +2556,6 @@ func main() -> Result<(), ffi.NulError> {
     var num = Number { f: 1.5 }
     num.i = 42
     println("{}", unsafe { num.i })
-    Ok(())
 }
 ```
 
@@ -2546,7 +2590,7 @@ public func distance(a: &Point, b: &Point) -> float64 {
     ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt()
 }
 
-public func parse(text: &string) -> Result<Vec<Point>, ParseError> { … }
+public func parse(text: &string) raises ParseError -> Vec<Point> { … }
 ```
 
 ```rust
@@ -2558,7 +2602,8 @@ fn main() -> Result<(), geo::ParseError> {
 }
 ```
 
-`&Point` stays `&Point`, `Result` stays `Result`, and `?` works on both sides.
+`&Point` stays `&Point`, `raises ParseError -> Vec<Point>` is
+`Result<Vec<Point>, ParseError>`, and `?` works on both sides.
 
 ---
 
@@ -2919,7 +2964,7 @@ implement From<http.Error> for StoreError {
     func from(e: http.Error) -> Self { StoreError.Http(e) }
 }
 
-func parseLine(line: &string, n: int64) -> Result<Task, StoreError> {
+func parseLine(line: &string, n: int64) raises StoreError -> Task {
     let (rawId, title) = line.splitOnce('|').okOr(StoreError.Parse {
         line: n,
         message: "expected id|title".toString(),
@@ -2927,7 +2972,7 @@ func parseLine(line: &string, n: int64) -> Result<Task, StoreError> {
     let id: int64 = rawId.trim().parse().mapErr(func(_) {
         StoreError.Parse { line: n, message: format("bad id {rawId:?}") }
     })?
-    Ok(Task.new(id, title.trim().toString()))
+    Task.new(id, title.trim().toString())
 }
 
 class Store {
@@ -2936,7 +2981,7 @@ class Store {
 }
 
 implement Store {
-    public func open(path: &string) -> Result<Store, StoreError> {
+    public func open(path: &string) raises StoreError -> Store {
         let text = fs.readTextBlocking(path)?
         var tasks = HashMap.new()
         for (i, line) in text.lines().enumerate() {
@@ -2944,7 +2989,7 @@ implement Store {
             tasks.insert(task.id, task)
         }
         let nextId = tasks.keys().max().copied().unwrapOr(0) + 1
-        Ok(Store { tasks, nextId })
+        Store { tasks, nextId }
     }
 }
 
@@ -2955,10 +3000,9 @@ public func (s: &Store) add(title: string) -> int64 {
     id
 }
 
-public func (s: &Store) advance(id: int64) -> Result<(), StoreError> {
+public func (s: &Store) advance(id: int64) raises StoreError {
     let task = s.tasks.getMut(&id).okOr(StoreError.NotFound(id))?
     task.advance()
-    Ok(())
 }
 
 public func (s: &Store) openTasks() -> Vec<Task> {
@@ -2980,17 +3024,17 @@ func longestTitle<a>(a: &a Task, b: &a Task) -> &a string {
     if a.title.len() >= b.title.len() { &a.title } else { &b.title }
 }
 
-async func syncRemote(store: &Store, url: &string) -> Result<uint, StoreError> {
+async func syncRemote(store: &Store, url: &string) raises StoreError -> uint {
     let body = http.get(url).await?.text().await?
     var added = 0
     for line in body.lines() {
         store.add(line.toString())
         added += 1
     }
-    Ok(added)
+    added
 }
 
-async func main() -> Result<(), StoreError> {
+async func main() raises StoreError {
     let store = Store.open("tasks.txt")?
     let id = store.add("write the usage guide".toString())
     store.advance(id)?
@@ -3014,9 +3058,8 @@ async func main() -> Result<(), StoreError> {
     match store.advance(999) {
         Ok(()) => println("advanced")
         Err(StoreError.NotFound(id)) => println("no task #{id}")
-        Err(e) => return Err(e)
+        Err(e) => raise e
     }
-    Ok(())
 }
 ```
 

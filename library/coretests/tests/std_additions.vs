@@ -18,7 +18,7 @@ import "fs"
 import "io"
 import "thread"
 import { Error } from "error"
-import { Debug, Display, Formatter, Result as FmtResult } from "fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "fmt"
 import { Vec } from "vec"
 import { String } from "string"
 import { Arc } from "sync"
@@ -141,14 +141,14 @@ struct AppInnerErr {
 }
 
 implement Debug for AppInnerErr {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        write(f, "AppInnerErr({})", self.code)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        write(f, "AppInnerErr({})", self.code)?
     }
 }
 
 implement Display for AppInnerErr {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        write(f, "inner {}", self.code)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        write(f, "inner {}", self.code)?
     }
 }
 
@@ -159,14 +159,14 @@ struct AppOuterErr {
 }
 
 implement Debug for AppOuterErr {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("AppOuterErr")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("AppOuterErr")?
     }
 }
 
 implement Display for AppOuterErr {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("outer failed")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("outer failed")?
     }
 }
 
@@ -177,12 +177,12 @@ implement Error for AppOuterErr {
     }
 }
 
-func fallibleHelper(flag: bool) -> Result<int32, AnyError> {
+func fallibleHelper(flag: bool) raises AnyError -> int32 {
     if flag {
         let _ = fs.readTextBlocking("/nonexistent_vertex_std_test_file_xyz")?
-        Result.Ok(1)
+        1
     } else {
-        Result.Err(AnyError.new(AppOuterErr { cause: AppInnerErr { code: 42 } }))
+        raise AnyError.new(AppOuterErr { cause: AppInnerErr { code: 42 } })
     }
 }
 

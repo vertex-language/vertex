@@ -6,7 +6,7 @@ import { Option } from "core/option"
 import { Clone } from "core/clone"
 import { Copy } from "core/marker"
 import { PartialEq, Eq } from "core/cmp"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { Error } from "core/error"
 import { Iterator, DoubleEndedIterator, ExactSizeIterator, FusedIterator } from "core/iter"
 import { FnMut } from "core/ops"
@@ -40,19 +40,19 @@ implement PartialEq for GetDisjointMutError {
 implement Eq for GetDisjointMutError {}
 
 implement Debug for GetDisjointMutError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match self {
-            GetDisjointMutError.IndexOutOfBounds => f.writeStr("IndexOutOfBounds")
-            GetDisjointMutError.OverlappingIndices => f.writeStr("OverlappingIndices")
+            GetDisjointMutError.IndexOutOfBounds => f.writeStr("IndexOutOfBounds")?
+            GetDisjointMutError.OverlappingIndices => f.writeStr("OverlappingIndices")?
         }
     }
 }
 
 implement Display for GetDisjointMutError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match self {
-            GetDisjointMutError.IndexOutOfBounds => f.writeStr("an index is out of bounds")
-            GetDisjointMutError.OverlappingIndices => f.writeStr("two indices are overlapping")
+            GetDisjointMutError.IndexOutOfBounds => f.writeStr("an index is out of bounds")?
+            GetDisjointMutError.OverlappingIndices => f.writeStr("two indices are overlapping")?
         }
     }
 }

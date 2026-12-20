@@ -1,5 +1,7 @@
 //! Simple, infallible layout constructors (`rustc_abi::layout::simple`).
 
+use std::num::NonZero;
+
 use vsc_index::{Idx, IndexVec};
 
 use crate::{
@@ -18,6 +20,29 @@ impl<FieldIdx: Idx, VariantIdx: Idx> LayoutData<FieldIdx, VariantIdx> {
             backend_repr: BackendRepr::Memory { sized },
             largest_niche: None,
             uninhabited: false,
+            align: dl.i8_align,
+            size: Size::ZERO,
+            max_repr_align: None,
+            unadjusted_abi_align: dl.i8_align,
+            repr_c: false,
+            randomization_seed: 0,
+        }
+    }
+
+    /// The layout of a variant that can't exist, which the layout of its
+    /// enum leaves out: `Err` of `Result<T, never>`. Unreachable code can
+    /// still name its `fields`, so they have offsets.
+    pub fn uninhabited_variant<C: HasDataLayout>(cx: &C, index: VariantIdx, fields: usize) -> Self {
+        let dl = cx.data_layout();
+        LayoutData {
+            variants: Variants::Single { index },
+            fields: match NonZero::new(fields) {
+                Some(fields) => FieldsShape::Union(fields),
+                None => FieldsShape::Arbitrary { offsets: IndexVec::new(), in_memory_order: IndexVec::new() },
+            },
+            backend_repr: BackendRepr::Memory { sized: true },
+            largest_niche: None,
+            uninhabited: true,
             align: dl.i8_align,
             size: Size::ZERO,
             max_repr_align: None,

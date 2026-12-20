@@ -20,7 +20,7 @@ import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { PartialEq, PartialOrd } from "core/cmp"
 import { Default } from "core/default"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import {
     Add, Sub, Mul, Div, Rem, Neg, Not, BitAnd, BitOr, BitXor,
     AddAssign, SubAssign, MulAssign, DivAssign, RemAssign, Index, IndexMut
@@ -133,8 +133,8 @@ implement<T: SimdElement + PartialEq, const N: uint> PartialEq for Simd<T, N> {
 
 /// Written as its lanes: `[1.0, 2.0, 3.0, 4.0]`.
 implement<T: SimdElement + Debug, const N: uint> Debug for Simd<T, N> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        self.lanes.fmt(f)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        self.lanes.fmt(f)?
     }
 }
 

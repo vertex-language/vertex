@@ -44,3 +44,23 @@ help: use `let _ = ...` to ignore the resulting value
 29 |     let _ = (func(x: int32) -> int32 { x }) //~ WARN unused function literal that must be used
    |     ++++++++
 
+warning: unused `Token` that must be used
+  --> $DIR/unused-must-use.vs:33:20
+   |
+33 |     if h.fd == 3 { token() } else { token() } //~ WARN unused `Token` that must be used
+   |                    ^^^^^^^
+help: use `let _ = ...` to ignore the resulting value
+   |
+33 |     if h.fd == 3 { let _ = token() } else { token() } //~ WARN unused `Token` that must be used
+   |                    ++++++++
+
+warning: unused `Token` that must be used
+  --> $DIR/unused-must-use.vs:33:37
+   |
+33 |     if h.fd == 3 { token() } else { token() } //~ WARN unused `Token` that must be used
+   |                                     ^^^^^^^
+help: use `let _ = ...` to ignore the resulting value
+   |
+33 |     if h.fd == 3 { token() } else { let _ = token() } //~ WARN unused `Token` that must be used
+   |                                     ++++++++
+

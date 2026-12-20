@@ -4,7 +4,7 @@ package atomic
 import { Copy, Sync } from "core/marker"
 import { Clone } from "core/clone"
 import { Default } from "core/default"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { Option } from "core/option"
 import { Result } from "core/result"
 import { FnMut } from "core/ops"
@@ -287,9 +287,9 @@ implement Default for AtomicBool {
 }
 
 implement Debug for AtomicBool {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         let v = self.load(Ordering.Relaxed)
-        Debug.fmt(&v, f)
+        Debug.fmt(&v, f)?
     }
 }
 
@@ -365,7 +365,7 @@ implement AtomicInt8 {
 }
 
 implement Default for AtomicInt8 { func default() -> AtomicInt8 { AtomicInt8.new(0) } }
-implement Debug for AtomicInt8 { func fmt(&self, f: &mut Formatter) -> FmtResult { let v = self.load(Ordering.Relaxed); Debug.fmt(&v, f) } }
+implement Debug for AtomicInt8 { func fmt(&self, f: &mut Formatter) raises FmtError { let v = self.load(Ordering.Relaxed); Debug.fmt(&v, f)? } }
 
 // ---------------------------------------------------------------------------
 // AtomicInt16
@@ -439,7 +439,7 @@ implement AtomicInt16 {
 }
 
 implement Default for AtomicInt16 { func default() -> AtomicInt16 { AtomicInt16.new(0) } }
-implement Debug for AtomicInt16 { func fmt(&self, f: &mut Formatter) -> FmtResult { let v = self.load(Ordering.Relaxed); Debug.fmt(&v, f) } }
+implement Debug for AtomicInt16 { func fmt(&self, f: &mut Formatter) raises FmtError { let v = self.load(Ordering.Relaxed); Debug.fmt(&v, f)? } }
 
 // ---------------------------------------------------------------------------
 // AtomicInt32
@@ -513,7 +513,7 @@ implement AtomicInt32 {
 }
 
 implement Default for AtomicInt32 { func default() -> AtomicInt32 { AtomicInt32.new(0) } }
-implement Debug for AtomicInt32 { func fmt(&self, f: &mut Formatter) -> FmtResult { let v = self.load(Ordering.Relaxed); Debug.fmt(&v, f) } }
+implement Debug for AtomicInt32 { func fmt(&self, f: &mut Formatter) raises FmtError { let v = self.load(Ordering.Relaxed); Debug.fmt(&v, f)? } }
 
 // ---------------------------------------------------------------------------
 // AtomicInt64
@@ -587,7 +587,7 @@ implement AtomicInt64 {
 }
 
 implement Default for AtomicInt64 { func default() -> AtomicInt64 { AtomicInt64.new(0) } }
-implement Debug for AtomicInt64 { func fmt(&self, f: &mut Formatter) -> FmtResult { let v = self.load(Ordering.Relaxed); Debug.fmt(&v, f) } }
+implement Debug for AtomicInt64 { func fmt(&self, f: &mut Formatter) raises FmtError { let v = self.load(Ordering.Relaxed); Debug.fmt(&v, f)? } }
 
 // ---------------------------------------------------------------------------
 // AtomicInt
@@ -661,7 +661,7 @@ implement AtomicInt {
 }
 
 implement Default for AtomicInt { func default() -> AtomicInt { AtomicInt.new(0) } }
-implement Debug for AtomicInt { func fmt(&self, f: &mut Formatter) -> FmtResult { let v = self.load(Ordering.Relaxed); Debug.fmt(&v, f) } }
+implement Debug for AtomicInt { func fmt(&self, f: &mut Formatter) raises FmtError { let v = self.load(Ordering.Relaxed); Debug.fmt(&v, f)? } }
 
 // ---------------------------------------------------------------------------
 // AtomicUint8
@@ -735,7 +735,7 @@ implement AtomicUint8 {
 }
 
 implement Default for AtomicUint8 { func default() -> AtomicUint8 { AtomicUint8.new(0) } }
-implement Debug for AtomicUint8 { func fmt(&self, f: &mut Formatter) -> FmtResult { let v = self.load(Ordering.Relaxed); Debug.fmt(&v, f) } }
+implement Debug for AtomicUint8 { func fmt(&self, f: &mut Formatter) raises FmtError { let v = self.load(Ordering.Relaxed); Debug.fmt(&v, f)? } }
 
 // ---------------------------------------------------------------------------
 // AtomicUint16
@@ -809,7 +809,7 @@ implement AtomicUint16 {
 }
 
 implement Default for AtomicUint16 { func default() -> AtomicUint16 { AtomicUint16.new(0) } }
-implement Debug for AtomicUint16 { func fmt(&self, f: &mut Formatter) -> FmtResult { let v = self.load(Ordering.Relaxed); Debug.fmt(&v, f) } }
+implement Debug for AtomicUint16 { func fmt(&self, f: &mut Formatter) raises FmtError { let v = self.load(Ordering.Relaxed); Debug.fmt(&v, f)? } }
 
 // ---------------------------------------------------------------------------
 // AtomicUint32
@@ -883,7 +883,7 @@ implement AtomicUint32 {
 }
 
 implement Default for AtomicUint32 { func default() -> AtomicUint32 { AtomicUint32.new(0) } }
-implement Debug for AtomicUint32 { func fmt(&self, f: &mut Formatter) -> FmtResult { let v = self.load(Ordering.Relaxed); Debug.fmt(&v, f) } }
+implement Debug for AtomicUint32 { func fmt(&self, f: &mut Formatter) raises FmtError { let v = self.load(Ordering.Relaxed); Debug.fmt(&v, f)? } }
 
 // ---------------------------------------------------------------------------
 // AtomicUint64
@@ -957,7 +957,7 @@ implement AtomicUint64 {
 }
 
 implement Default for AtomicUint64 { func default() -> AtomicUint64 { AtomicUint64.new(0) } }
-implement Debug for AtomicUint64 { func fmt(&self, f: &mut Formatter) -> FmtResult { let v = self.load(Ordering.Relaxed); Debug.fmt(&v, f) } }
+implement Debug for AtomicUint64 { func fmt(&self, f: &mut Formatter) raises FmtError { let v = self.load(Ordering.Relaxed); Debug.fmt(&v, f)? } }
 
 // ---------------------------------------------------------------------------
 // AtomicUint
@@ -1031,7 +1031,7 @@ implement AtomicUint {
 }
 
 implement Default for AtomicUint { func default() -> AtomicUint { AtomicUint.new(0) } }
-implement Debug for AtomicUint { func fmt(&self, f: &mut Formatter) -> FmtResult { let v = self.load(Ordering.Relaxed); Debug.fmt(&v, f) } }
+implement Debug for AtomicUint { func fmt(&self, f: &mut Formatter) raises FmtError { let v = self.load(Ordering.Relaxed); Debug.fmt(&v, f)? } }
 
 // ---------------------------------------------------------------------------
 // AtomicPtr<T>
@@ -1122,8 +1122,8 @@ implement<T> Default for AtomicPtr<T> {
 }
 
 implement<T> Debug for AtomicPtr<T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        write(f, "{:#x}", self.load(Ordering.Relaxed) as uint)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        write(f, "{:#x}", self.load(Ordering.Relaxed) as uint)?
     }
 }
 

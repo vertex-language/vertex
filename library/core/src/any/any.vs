@@ -8,7 +8,7 @@ import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
 import { Hash, Hasher } from "core/hash"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 
 @intrinsic("type_id")
 func typeIdIntrinsic<T: ?Sized>() -> uint128 {
@@ -54,8 +54,8 @@ implement Hash for TypeId {
     }
 }
 implement Debug for TypeId {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        write(f, "TypeId({:#034x})", self.t)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        write(f, "TypeId({:#034x})", self.t)?
     }
 }
 
@@ -109,7 +109,7 @@ implement dyn Any {
 }
 
 implement Debug for dyn Any {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("Any { .. }")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("Any { .. }")?
     }
 }

@@ -6,7 +6,7 @@ package task
 import { Option } from "core/option"
 import { Send, Sync } from "core/marker"
 import { Default } from "core/default"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { Deref, DerefMut, Drop } from "core/ops"
 import { UnsafeCell } from "core/cell"
 import { Poll, Context, Waker } from "core/task"
@@ -136,13 +136,13 @@ implement<T: Default> Default for Mutex<T> {
 }
 
 implement<T: Debug> Debug for Mutex<T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match self.tryLock() {
             Option.Some(g) => {
                 var ds = f.debugStruct("Mutex")
-                ds.field("data", &*g).finish()
+                ds.field("data", &*g).finish()?
             }
-            Option.None => f.writeStr("Mutex { data: <locked> }")
+            Option.None => f.writeStr("Mutex { data: <locked> }")?
         }
     }
 }
@@ -305,13 +305,13 @@ implement<T: Default> Default for RwLock<T> {
 }
 
 implement<T: Debug> Debug for RwLock<T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match self.tryRead() {
             Option.Some(g) => {
                 var ds = f.debugStruct("RwLock")
-                ds.field("data", &*g).finish()
+                ds.field("data", &*g).finish()?
             }
-            Option.None => f.writeStr("RwLock { data: <locked> }")
+            Option.None => f.writeStr("RwLock { data: <locked> }")?
         }
     }
 }

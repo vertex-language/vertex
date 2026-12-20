@@ -2,7 +2,7 @@
 
 package panic
 
-import { Display, Formatter, Result } from "core/fmt"
+import { Display, Formatter, Error } from "core/fmt"
 
 /// A place in the source: a file, a line and a column, both from 1.
 ///
@@ -43,11 +43,11 @@ implement Location {
 
 /// `file:line:column`.
 implement Display for Location {
-    func fmt(&self, f: &mut Formatter) -> Result {
+    func fmt(&self, f: &mut Formatter) raises Error {
         f.writeStr(self.file)?
         f.writeChar(':')?
         Display.fmt(&self.line, f)?
         f.writeChar(':')?
-        Display.fmt(&self.col, f)
+        Display.fmt(&self.col, f)?
     }
 }

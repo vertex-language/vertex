@@ -6,7 +6,7 @@ import { RawVec } from "alloc/raw_vec"
 import { Clone } from "core/clone"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
 import { Default } from "core/default"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { Hash, Hasher } from "core/hash"
 import { Iterator, IntoIterator, DoubleEndedIterator, ExactSizeIterator, FromIterator } from "core/iter"
 import { sizeOf, needsDrop } from "core/mem"
@@ -288,12 +288,12 @@ implement<T: Hash> Hash for Deque<T> {
 }
 
 implement<T: Debug> Debug for Deque<T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         var list = f.debugList()
         for x in self.iter() {
             list.entry(x)
         }
-        list.finish()
+        list.finish()?
     }
 }
 

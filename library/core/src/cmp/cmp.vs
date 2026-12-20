@@ -5,7 +5,7 @@ import { Option } from "core/option"
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { Default } from "core/default"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { Hash, Hasher } from "core/hash"
 import { FnOnce, FnMut } from "core/ops"
 
@@ -24,11 +24,11 @@ implement Clone for Ordering {
 }
 
 implement Debug for Ordering {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match self {
-            Ordering.Less => f.writeStr("Less")
-            Ordering.Equal => f.writeStr("Equal")
-            Ordering.Greater => f.writeStr("Greater")
+            Ordering.Less => f.writeStr("Less")?
+            Ordering.Equal => f.writeStr("Equal")?
+            Ordering.Greater => f.writeStr("Greater")?
         }
     }
 }

@@ -2,7 +2,7 @@
 package random
 
 import { Clone } from "core/clone"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { Option } from "core/option"
 import { Range } from "core/ops"
 import { panicMsg } from "core/panicking"
@@ -263,7 +263,7 @@ implement Clone for Seeded {
 }
 
 implement Debug for Seeded {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("Seeded { .. }")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("Seeded { .. }")?
     }
 }

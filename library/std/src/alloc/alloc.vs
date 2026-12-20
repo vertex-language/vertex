@@ -12,7 +12,7 @@ import { Layout, GlobalAlloc } from "core/alloc"
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { Default } from "core/default"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { copyNonoverlapping, writeBytes, nullMut } from "core/ptr"
 import { sizeOf } from "core/mem"
 import { AtomicUint, Ordering } from "core/sync/atomic"
@@ -177,8 +177,8 @@ implement Default for System {
     func default() -> System { System }
 }
 implement Debug for System {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("System")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("System")?
     }
 }
 

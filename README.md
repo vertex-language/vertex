@@ -194,10 +194,10 @@ work over any type that has it. `dyn` picks the implementation at run time.
 
 ### Handle errors
 
-Failures are values. A function returns a `Result`, `?` passes an error up, and
-the caller decides what to do with it.
+Failures are values. A function says what it `raises`, `?` passes an error up,
+and `try … except` handles it.
 
-<img src="docs/assets/snippets/errors.png" alt="A parsePort function returning Result, matched on Ok and Err, with unwrapOr for a fallback of 80" width="100%">
+<img src="docs/assets/snippets/errors.png" alt="A parsePort function that raises ParseIntError, handled with try and except, with unwrapOr for a fallback of 80" width="100%">
 
 ### Own and borrow memory
 

@@ -5,7 +5,7 @@ import { Clone } from "core/clone"
 import { PartialEq, Eq } from "core/cmp"
 import { Default } from "core/default"
 import { From } from "core/convert"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { Hash, Hasher } from "core/hash"
 import { Deref, DerefMut, Drop } from "core/ops"
 import { forget } from "core/mem"
@@ -295,7 +295,7 @@ implement Default for ByteBuffer {
 }
 
 implement Debug for ByteBuffer {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { debugBytes(self.asSlice(), f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { debugBytes(self.asSlice(), f)? }
 }
 
 implement Hash for ByteBuffer {

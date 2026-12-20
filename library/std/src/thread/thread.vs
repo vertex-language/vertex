@@ -8,7 +8,7 @@ import { PartialEq, Eq } from "core/cmp"
 import { Hash, Hasher } from "core/hash"
 import { Clone } from "core/clone"
 import { Drop, FnOnce } from "core/ops"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { null, nullMut } from "core/ptr"
 import { UnsafeCell } from "core/cell"
 import { AtomicBool, AtomicUint, Ordering } from "core/sync/atomic"
@@ -17,7 +17,7 @@ import { Box } from "alloc/boxed"
 import { String } from "alloc/string"
 import { Vec } from "alloc/vec"
 import { Arc } from "alloc/sync"
-import { Error as IoError, Result as IoResult } from "std/io"
+import { Error as IoError } from "std/io"
 import { Mutex, Condition } from "std/sync"
 import { sleepBlocking } from "std/time"
 @cfg(target_os = "windows")
@@ -184,18 +184,18 @@ public struct ThreadError {
 }
 
 implement Debug for ThreadError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr("ThreadError { code: ")?;
         Debug.fmt(&self.code, f)?;
-        f.writeStr(" }")
+        f.writeStr(" }")?
     }
 }
 
 implement Display for ThreadError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr("thread operation failed (code ")?;
         Display.fmt(&self.code, f)?;
-        f.writeChar(')')
+        f.writeChar(')')?
     }
 }
 
@@ -232,10 +232,10 @@ implement Hash for ThreadId {
 }
 
 implement Debug for ThreadId {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr("ThreadId(")?;
         Debug.fmt(&self.value, f)?;
-        f.writeChar(')')
+        f.writeChar(')')?
     }
 }
 
@@ -307,12 +307,12 @@ implement Clone for Thread {
 }
 
 implement Debug for Thread {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr("Thread { id: ")?;
         Debug.fmt(&self.inner.id, f)?;
         f.writeStr(", name: ")?;
         Debug.fmt(&self.name(), f)?;
-        f.writeStr(", .. }")
+        f.writeStr(", .. }")?
     }
 }
 
@@ -485,7 +485,7 @@ func spawnInner<T, F: FnOnce() -> T>(
     stackSize: uint,
     scope: Option<Arc<ScopeData>>,
     f: F
-) -> IoResult<JoinHandle<T>> {
+) raises IoError -> JoinHandle<T> {
     let thread = Thread.create(name, ThreadId.next())
     let packet: Arc<Packet<T>> = Arc.new(Packet {
         result: UnsafeCell.new(Option.None),
@@ -517,9 +517,9 @@ func spawnInner<T, F: FnOnce() -> T>(
             Option.Some(data) => data.decrement()
             Option.None => {}
         }
-        return Result.Err(IoError.fromRawOsError(rc as int32))
+        raise IoError.fromRawOsError(rc as int32)
     }
-    Result.Ok(JoinHandle { native: tid, joined: false, thread, packet })
+    JoinHandle { native: tid, joined: false, thread, packet }
 }
 
 /// An owned permission to join on a thread (block on its termination).
@@ -536,16 +536,16 @@ unsafe implement<T: Send> Sync for JoinHandle<T> {}
 
 implement<T> JoinHandle<T> {
     /// Waits for the thread to finish and returns its output.
-    public func join(var self) -> Result<T, ThreadError> {
+    public func join(var self) raises ThreadError -> T {
         var retval: *mut () = nullMut<()>()
         let rc = unsafe { pthread_join(self.native, &mut retval as *mut *mut ()) }
         self.joined = true
         if rc != 0 {
-            return Result.Err(ThreadError { code: rc as int32 })
+            raise ThreadError { code: rc as int32 }
         }
         match unsafe { (*self.packet.result.get()).take() } {
-            Option.Some(v) => Result.Ok(v)
-            Option.None => Result.Err(ThreadError { code: -1 })
+            Option.Some(v) => v
+            Option.None => raise ThreadError { code: -1 }
         }
     }
 
@@ -598,18 +598,15 @@ implement Builder {
     }
 
     /// Spawns the thread, or returns the OS error if it can't.
-    public func spawn<T: Send + static, F: FnOnce() -> T + Send + static>(self, f: F) -> IoResult<JoinHandle<T>> {
+    public func spawn<T: Send + static, F: FnOnce() -> T + Send + static>(self, f: F) raises IoError -> JoinHandle<T> {
         let size = self.stackSize.unwrapOr(DEFAULT_STACK_SIZE)
-        spawnInner(self.name, size, Option.None, f)
+        spawnInner(self.name, size, Option.None, f)?
     }
 
     /// Spawns a thread inside `scope`, which may borrow from outside it.
-    public func spawnScoped<T: Send, F: FnOnce() -> T + Send>(self, scope: &Scope, f: F) -> IoResult<ScopedJoinHandle<T>> {
+    public func spawnScoped<T: Send, F: FnOnce() -> T + Send>(self, scope: &Scope, f: F) raises IoError -> ScopedJoinHandle<T> {
         let size = self.stackSize.unwrapOr(DEFAULT_STACK_SIZE)
-        match spawnInner(self.name, size, Option.Some(scope.data.clone()), f) {
-            Result.Ok(inner) => Result.Ok(ScopedJoinHandle { inner })
-            Result.Err(e) => Result.Err(e)
-        }
+        ScopedJoinHandle { inner: spawnInner(self.name, size, Option.Some(scope.data.clone()), f)? }
     }
 }
 
@@ -665,8 +662,8 @@ public struct ScopedJoinHandle<T> {
 
 implement<T> ScopedJoinHandle<T> {
     /// Waits for the thread to finish and returns its output.
-    public func join(self) -> Result<T, ThreadError> {
-        self.inner.join()
+    public func join(self) raises ThreadError -> T {
+        self.inner.join()?
     }
 
     /// The thread's handle.

@@ -8,7 +8,7 @@ import { Option } from "core/option"
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { Duration, NANOS_PER_SEC } from "core/time"
 import { Add } from "core/ops"
 import { AtomicBool, AtomicInt64, Ordering as AtomicOrder } from "core/sync/atomic"
@@ -254,12 +254,12 @@ implement Instant {
 }
 
 implement Debug for Instant {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr("Instant { secs: ")?;
         Debug.fmt(&self.secs, f)?;
         f.writeStr(", nanos: ")?;
         Debug.fmt(&self.nanos, f)?;
-        f.writeStr(" }")
+        f.writeStr(" }")?
     }
 }
 
@@ -343,12 +343,12 @@ implement Add<Duration> for Timestamp {
 }
 
 implement Debug for Timestamp {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr("Timestamp { secs: ")?;
         Debug.fmt(&self.secs, f)?;
         f.writeStr(", nanos: ")?;
         Debug.fmt(&self.nanos, f)?;
-        f.writeStr(" }")
+        f.writeStr(" }")?
     }
 }
 

@@ -7,7 +7,7 @@ import { Default } from "core/default"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
 import { Hash, Hasher } from "core/hash"
 import { Deref } from "core/ops"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { Str } from "core/str"
 import { String } from "alloc/string"
 import { cStringBytes } from "std/io"
@@ -350,13 +350,13 @@ implement Deref for Path {
 }
 
 implement Display for Path {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr(self.inner.asStr())
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr(self.inner.asStr())?
     }
 }
 
 implement Debug for Path {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        Debug.fmt(&self.inner, f)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        Debug.fmt(&self.inner, f)?
     }
 }

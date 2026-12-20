@@ -13,7 +13,7 @@ async func handle(req: Request) -> Response {
     }
 }
 
-async func main() -> Result<(), http.Error> {
+async func main() raises http.Error {
     println("listening on http://localhost:8080")
-    http.serve(":8080", handle).await
+    http.serve(":8080", handle).await?
 }

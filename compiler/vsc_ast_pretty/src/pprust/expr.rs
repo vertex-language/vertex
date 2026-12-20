@@ -223,7 +223,7 @@ impl Printer {
                 self.w("func(");
                 self.comma_sep(&c.fn_decl.inputs, |p, param| p.param(param));
                 self.w(")");
-                self.ret_ty(&c.fn_decl.output);
+                self.ret_ty(c.fn_decl.raises.as_deref(), &c.fn_decl.output);
                 self.w(" ");
                 self.block(&c.body, true);
             }
@@ -346,6 +346,25 @@ impl Printer {
             ExprKind::Try(e) => {
                 self.expr(e);
                 self.w("?");
+            }
+            ExprKind::Raise(e) => {
+                self.w("raise ");
+                self.expr(e);
+            }
+            ExprKind::TryExcept(t) => {
+                self.w("try ");
+                if let Some(ty) = &t.raises {
+                    self.w("raises ");
+                    self.ty(ty);
+                    self.w(" ");
+                }
+                self.block(&t.body, false);
+                self.w(" except ");
+                if let Some(p) = &t.err {
+                    self.pat(p);
+                    self.w(" ");
+                }
+                self.block(&t.handler, false);
             }
             ExprKind::MacCall(m) => self.expr(&m.parse),
             ExprKind::Err => self.w("/*error*/"),
@@ -520,6 +539,7 @@ fn is_simple(e: &Expr) -> bool {
         | ExprKind::While(..)
         | ExprKind::ForLoop { .. }
         | ExprKind::Block(..)
+        | ExprKind::TryExcept(..)
         | ExprKind::Async(..) => false,
         ExprKind::Closure(c) => c.body.stmts.len() <= 1,
         ExprKind::Call(f, args) => is_simple(f) && args.iter().all(|a| is_simple(a)),
@@ -527,7 +547,7 @@ fn is_simple(e: &Expr) -> bool {
         ExprKind::Binary(_, l, r) | ExprKind::Assign(l, r, _) | ExprKind::AssignOp(_, l, r) => {
             is_simple(l) && is_simple(r)
         }
-        ExprKind::Unary(_, e) | ExprKind::Paren(e) | ExprKind::Try(e) | ExprKind::Field(e, _) | ExprKind::Await(e, _) => {
+        ExprKind::Unary(_, e) | ExprKind::Paren(e) | ExprKind::Try(e) | ExprKind::Raise(e) | ExprKind::Field(e, _) | ExprKind::Await(e, _) => {
             is_simple(e)
         }
         _ => true,

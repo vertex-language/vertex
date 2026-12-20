@@ -6,7 +6,7 @@ import { Borrow } from "core/borrow"
 import { Clone } from "core/clone"
 import { PartialEq, Eq } from "core/cmp"
 import { Default } from "core/default"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { Hash, BuildHasher } from "core/hash"
 import { Iterator, IntoIterator, FromIterator, Extend } from "core/iter"
 import { Option } from "core/option"
@@ -133,12 +133,12 @@ implement<T: Hash + Eq, S: BuildHasher> PartialEq for HashSet<T, S> {
 implement<T: Hash + Eq, S: BuildHasher> Eq for HashSet<T, S> {}
 
 implement<T: Debug, S> Debug for HashSet<T, S> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         var set = f.debugSet()
         for x in self.iter() {
             set.entry(x)
         }
-        set.finish()
+        set.finish()?
     }
 }
 

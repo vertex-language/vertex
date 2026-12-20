@@ -3,7 +3,7 @@ package main
 import "window"
 import { Window, WindowOptions, Event, Key, NamedKey, LogicalSize } from "window"
 
-async func main() -> window.Result<()> {
+async func main() raises window.Error {
     let win = Window.open(
         WindowOptions.new()
             .withTitle("Vertex")
@@ -18,5 +18,4 @@ async func main() -> window.Result<()> {
             _ => {}
         }
     }
-    Ok(())
 }

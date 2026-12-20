@@ -2,7 +2,7 @@
 
 package num
 
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { Hash, Hasher } from "core/hash"
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
@@ -246,11 +246,11 @@ implement Hash for NonZeroUint8 {
 }
 
 implement Debug for NonZeroUint8 {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Debug.fmt(&self.inner, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Debug.fmt(&self.inner, f)? }
 }
 
 implement Display for NonZeroUint8 {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Display.fmt(&self.inner, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Display.fmt(&self.inner, f)? }
 }
 
 implement Hash for NonZeroUint16 {
@@ -258,11 +258,11 @@ implement Hash for NonZeroUint16 {
 }
 
 implement Debug for NonZeroUint16 {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Debug.fmt(&self.inner, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Debug.fmt(&self.inner, f)? }
 }
 
 implement Display for NonZeroUint16 {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Display.fmt(&self.inner, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Display.fmt(&self.inner, f)? }
 }
 
 implement Hash for NonZeroUint32 {
@@ -270,11 +270,11 @@ implement Hash for NonZeroUint32 {
 }
 
 implement Debug for NonZeroUint32 {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Debug.fmt(&self.inner, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Debug.fmt(&self.inner, f)? }
 }
 
 implement Display for NonZeroUint32 {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Display.fmt(&self.inner, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Display.fmt(&self.inner, f)? }
 }
 
 implement Hash for NonZeroUint64 {
@@ -282,11 +282,11 @@ implement Hash for NonZeroUint64 {
 }
 
 implement Debug for NonZeroUint64 {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Debug.fmt(&self.inner, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Debug.fmt(&self.inner, f)? }
 }
 
 implement Display for NonZeroUint64 {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Display.fmt(&self.inner, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Display.fmt(&self.inner, f)? }
 }
 
 implement Hash for NonZeroUint {
@@ -294,11 +294,11 @@ implement Hash for NonZeroUint {
 }
 
 implement Debug for NonZeroUint {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Debug.fmt(&self.inner, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Debug.fmt(&self.inner, f)? }
 }
 
 implement Display for NonZeroUint {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Display.fmt(&self.inner, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Display.fmt(&self.inner, f)? }
 }
 
 implement Hash for NonZeroInt32 {
@@ -306,11 +306,11 @@ implement Hash for NonZeroInt32 {
 }
 
 implement Debug for NonZeroInt32 {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Debug.fmt(&self.inner, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Debug.fmt(&self.inner, f)? }
 }
 
 implement Display for NonZeroInt32 {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Display.fmt(&self.inner, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Display.fmt(&self.inner, f)? }
 }
 
 implement Hash for NonZeroInt64 {
@@ -318,11 +318,11 @@ implement Hash for NonZeroInt64 {
 }
 
 implement Debug for NonZeroInt64 {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Debug.fmt(&self.inner, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Debug.fmt(&self.inner, f)? }
 }
 
 implement Display for NonZeroInt64 {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Display.fmt(&self.inner, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Display.fmt(&self.inner, f)? }
 }
 
 implement Hash for NonZeroInt {
@@ -330,9 +330,9 @@ implement Hash for NonZeroInt {
 }
 
 implement Debug for NonZeroInt {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Debug.fmt(&self.inner, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Debug.fmt(&self.inner, f)? }
 }
 
 implement Display for NonZeroInt {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Display.fmt(&self.inner, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Display.fmt(&self.inner, f)? }
 }

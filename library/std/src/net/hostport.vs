@@ -9,11 +9,11 @@ import { Clone } from "core/clone"
 import { PartialEq, Eq } from "core/cmp"
 import { Hash, Hasher } from "core/hash"
 import { FnMut } from "core/ops"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { FromStr, fromUtf8Unchecked } from "core/str"
 import { Vec } from "alloc/vec"
 import { String } from "alloc/string"
-import { Error, ErrorKind, Result } from "std/io"
+import { Error, ErrorKind } from "std/io"
 
 /// The host half of a `HostPort`: an IP address or a name to look up.
 /// An empty name means every interface to `bind` and this machine to
@@ -25,10 +25,10 @@ public enum Host {
 }
 
 implement Display for Host {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match self {
-            Host.Ip(ip) => Display.fmt(ip, f)
-            Host.Name(name) => f.writeStr(name.asStr())
+            Host.Ip(ip) => Display.fmt(ip, f)?
+            Host.Name(name) => f.writeStr(name.asStr())?
         }
     }
 }
@@ -49,7 +49,7 @@ implement HostPort {
 }
 
 implement Display for HostPort {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match &self.host {
             Host.Ip(IpAddress.V6(ip)) => {
                 f.writeStr("[")?;
@@ -59,15 +59,15 @@ implement Display for HostPort {
             host => Display.fmt(host, f)?
         }
         f.writeStr(":")?;
-        Display.fmt(&self.port, f)
+        Display.fmt(&self.port, f)?
     }
 }
 
 implement Debug for HostPort {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr("\"")?;
         Display.fmt(self, f)?;
-        f.writeStr("\"")
+        f.writeStr("\"")?
     }
 }
 
@@ -87,7 +87,7 @@ func validName(name: &[uint8]) -> bool {
 
 implement FromStr for HostPort {
     type Err = AddressParseError
-    func fromStr(s: &string) -> CoreResult<HostPort, AddressParseError> {
+    func fromStr(s: &string) raises AddressParseError -> HostPort {
         let bytes = s.asBytes()
         // `[v6]:port`
         if bytes.len() > 0 && bytes[0] == 91 {
@@ -95,14 +95,14 @@ implement FromStr for HostPort {
             p.readByte(91)
             let ip = match p.readIpv6() {
                 Option.Some(ip) => ip
-                Option.None => return CoreResult.Err(hostPortError())
+                Option.None => raise hostPortError()
             }
             if !p.readByte(93) {
-                return CoreResult.Err(hostPortError())
+                raise hostPortError()
             }
             return match p.readPort() {
-                Option.Some(port) if p.atEnd() => CoreResult.Ok(HostPort { host: Host.Ip(IpAddress.V6(ip)), port })
-                _ => CoreResult.Err(hostPortError())
+                Option.Some(port) if p.atEnd() => HostPort { host: Host.Ip(IpAddress.V6(ip)), port }
+                _ => raise hostPortError()
             }
         }
         // `host:port`, split at the only colon.
@@ -111,31 +111,31 @@ implement FromStr for HostPort {
         while i < bytes.len() {
             if bytes[i] == 58 {
                 if colon != bytes.len() {
-                    return CoreResult.Err(hostPortError())
+                    raise hostPortError()
                 }
                 colon = i
             }
             i += 1
         }
         if colon == bytes.len() {
-            return CoreResult.Err(hostPortError())
+            raise hostPortError()
         }
         let hostText = unsafe { fromUtf8Unchecked(&bytes[..colon]) }
         var p = Parser.new(unsafe { fromUtf8Unchecked(&bytes[colon..]) })
         let port = match p.readPort() {
             Option.Some(port) if p.atEnd() => port
-            _ => return CoreResult.Err(hostPortError())
+            _ => raise hostPortError()
         }
         let host = match hostText.parse<Ipv4Address>() {
             CoreResult.Ok(ip) => Host.Ip(IpAddress.V4(ip))
             CoreResult.Err(_) => {
                 if !validName(hostText.asBytes()) {
-                    return CoreResult.Err(hostPortError())
+                    raise hostPortError()
                 }
                 Host.Name(String.from(hostText))
             }
         }
-        CoreResult.Ok(HostPort { host, port })
+        HostPort { host, port }
     }
 }
 
@@ -153,160 +153,160 @@ public enum Endpoints {
 /// are ready and which name is left, so an async `connect` can look the
 /// name up on the blocking pool. `resolveBlocking` does both.
 public trait ToSocketAddresses {
-    func endpoints(&self) -> Result<Endpoints>
+    func endpoints(&self) raises Error -> Endpoints
 }
 
-func ready(addr: SocketAddress) -> Result<Endpoints> {
+func ready(addr: SocketAddress) raises Error -> Endpoints {
     var v = Vec.new()
     v.push(addr)
-    CoreResult.Ok(Endpoints.Ready(v))
+    Endpoints.Ready(v)
 }
 
 implement ToSocketAddresses for SocketAddress {
-    func endpoints(&self) -> Result<Endpoints> { ready(*self) }
+    func endpoints(&self) raises Error -> Endpoints { ready(*self)? }
 }
 
 implement ToSocketAddresses for SocketAddressV4 {
-    func endpoints(&self) -> Result<Endpoints> { ready(SocketAddress.V4(*self)) }
+    func endpoints(&self) raises Error -> Endpoints { ready(SocketAddress.V4(*self))? }
 }
 
 implement ToSocketAddresses for SocketAddressV6 {
-    func endpoints(&self) -> Result<Endpoints> { ready(SocketAddress.V6(*self)) }
+    func endpoints(&self) raises Error -> Endpoints { ready(SocketAddress.V6(*self))? }
 }
 
 implement ToSocketAddresses for (IpAddress, uint16) {
-    func endpoints(&self) -> Result<Endpoints> { ready(SocketAddress.new(self.0, self.1)) }
+    func endpoints(&self) raises Error -> Endpoints { ready(SocketAddress.new(self.0, self.1))? }
 }
 
 implement ToSocketAddresses for (Ipv4Address, uint16) {
-    func endpoints(&self) -> Result<Endpoints> { ready(SocketAddress.new(IpAddress.V4(self.0), self.1)) }
+    func endpoints(&self) raises Error -> Endpoints { ready(SocketAddress.new(IpAddress.V4(self.0), self.1))? }
 }
 
 implement ToSocketAddresses for (Ipv6Address, uint16) {
-    func endpoints(&self) -> Result<Endpoints> { ready(SocketAddress.new(IpAddress.V6(self.0), self.1)) }
+    func endpoints(&self) raises Error -> Endpoints { ready(SocketAddress.new(IpAddress.V6(self.0), self.1))? }
 }
 
 implement<a> ToSocketAddresses for &a [SocketAddress] {
-    func endpoints(&self) -> Result<Endpoints> {
+    func endpoints(&self) raises Error -> Endpoints {
         var v = Vec.new()
         v.extendFromSlice(*self)
-        CoreResult.Ok(Endpoints.Ready(v))
+        Endpoints.Ready(v)
     }
 }
 
 implement ToSocketAddresses for HostPort {
-    func endpoints(&self) -> Result<Endpoints> {
+    func endpoints(&self) raises Error -> Endpoints {
         match &self.host {
-            Host.Ip(ip) => ready(SocketAddress.new(*ip, self.port))
+            Host.Ip(ip) => ready(SocketAddress.new(*ip, self.port))?
             // `:port`: the IPv6 wildcard first, which is dual-stack on
             // macOS and Linux, then IPv4's for hosts without IPv6.
             Host.Name(name) if name.isEmpty() => {
                 var v = Vec.new()
                 v.push(SocketAddress.new(IpAddress.V6(Ipv6Address.UNSPECIFIED), self.port))
                 v.push(SocketAddress.new(IpAddress.V4(Ipv4Address.UNSPECIFIED), self.port))
-                CoreResult.Ok(Endpoints.Ready(v))
+                Endpoints.Ready(v)
             }
-            Host.Name(_) => CoreResult.Ok(Endpoints.Unresolved(self.clone()))
+            Host.Name(_) => Endpoints.Unresolved(self.clone())
         }
     }
 }
 
 implement<a> ToSocketAddresses for &a HostPort {
-    func endpoints(&self) -> Result<Endpoints> { HostPort.endpoints(*self) }
+    func endpoints(&self) raises Error -> Endpoints { HostPort.endpoints(*self)? }
 }
 
 /// `"host:port"`, `"[v6%scope]:port"` or `":port"`. Text that isn't one is an
 /// `InvalidInput` error, as Rust's.
 implement<a> ToSocketAddresses for &a string {
-    func endpoints(&self) -> Result<Endpoints> {
+    func endpoints(&self) raises Error -> Endpoints {
         // A socket address keeps an IPv6 scope that a HostPort would drop.
         match self.parse<SocketAddress>() {
-            CoreResult.Ok(a) => return ready(a)
+            CoreResult.Ok(a) => return ready(a)?
             CoreResult.Err(_) => {}
         }
         match self.parse<HostPort>() {
-            CoreResult.Ok(hp) => hp.endpoints()
-            CoreResult.Err(_) => CoreResult.Err(Error.fromStatic(ErrorKind.InvalidInput, "invalid socket address"))
+            CoreResult.Ok(hp) => hp.endpoints()?
+            CoreResult.Err(_) => raise Error.fromStatic(ErrorKind.InvalidInput, "invalid socket address")
         }
     }
 }
 
 implement ToSocketAddresses for String {
-    func endpoints(&self) -> Result<Endpoints> {
+    func endpoints(&self) raises Error -> Endpoints {
         let s: &string = self.asStr()
-        s.endpoints()
+        s.endpoints()?
     }
 }
 
 implement<a> ToSocketAddresses for (&a string, uint16) {
-    func endpoints(&self) -> Result<Endpoints> {
+    func endpoints(&self) raises Error -> Endpoints {
         match self.0.parse<IpAddress>() {
-            CoreResult.Ok(ip) => ready(SocketAddress.new(ip, self.1))
-            CoreResult.Err(_) => HostPort { host: Host.Name(String.from(self.0)), port: self.1 }.endpoints()
+            CoreResult.Ok(ip) => ready(SocketAddress.new(ip, self.1))?
+            CoreResult.Err(_) => HostPort { host: Host.Name(String.from(self.0)), port: self.1 }.endpoints()?
         }
     }
 }
 
 /// The addresses `to` stands for, looking a name up if it holds one.
-public func resolveBlocking<A: ToSocketAddresses>(to: A) -> Result<Vec<SocketAddress>> {
+public func resolveBlocking<A: ToSocketAddresses>(to: A) raises Error -> Vec<SocketAddress> {
     match to.endpoints()? {
-        Endpoints.Ready(v) => CoreResult.Ok(v)
+        Endpoints.Ready(v) => v
         Endpoints.Unresolved(hp) => {
             let name = match &hp.host {
                 Host.Name(name) => name.clone()
                 Host.Ip(ip) => {
                     var one = Vec.new()
                     one.push(SocketAddress.new(*ip, hp.port))
-                    return CoreResult.Ok(one)
+                    return one
                 }
             }
             var out = Vec.new()
             for ip in lookupBlocking(name.asStr())?.iter() {
                 out.push(SocketAddress.new(*ip, hp.port))
             }
-            CoreResult.Ok(out)
+            out
         }
     }
 }
 
 /// The addresses `to` stands for, looking a name up on the blocking pool
 /// if it holds one.
-public async func resolve<A: ToSocketAddresses>(to: A) -> Result<Vec<SocketAddress>> {
+public async func resolve<A: ToSocketAddresses>(to: A) raises Error -> Vec<SocketAddress> {
     match to.endpoints()? {
-        Endpoints.Ready(v) => CoreResult.Ok(v)
+        Endpoints.Ready(v) => v
         Endpoints.Unresolved(hp) => {
             let name = match &hp.host {
                 Host.Name(name) => name.clone()
                 Host.Ip(ip) => {
                     var one = Vec.new()
                     one.push(SocketAddress.new(*ip, hp.port))
-                    return CoreResult.Ok(one)
+                    return one
                 }
             }
             var out = Vec.new()
             for ip in lookup(name.asStr()).await?.iter() {
                 out.push(SocketAddress.new(*ip, hp.port))
             }
-            CoreResult.Ok(out)
+            out
         }
     }
 }
 
 /// Runs `f` on each address in turn until one succeeds, returning the
 /// last error if none does (Rust's `each_addr`).
-internal func eachAddress<A: ToSocketAddresses, T, F: for<a> FnMut(&a SocketAddress) -> Result<T>>(to: A, f: F) -> Result<T> {
+internal func eachAddress<A: ToSocketAddresses, T, F: for<a> FnMut(&a SocketAddress) raises Error -> T>(to: A, f: F) raises Error -> T {
     let addrs = resolveBlocking(to)?
-    tryEach(&addrs, f)
+    tryEach(&addrs, f)?
 }
 
 /// `eachAddress` over addresses already resolved.
-internal func tryEach<T, F: for<a> FnMut(&a SocketAddress) -> Result<T>>(addrs: &Vec<SocketAddress>, var f: F) -> Result<T> {
+internal func tryEach<T, F: for<a> FnMut(&a SocketAddress) raises Error -> T>(addrs: &Vec<SocketAddress>, var f: F) raises Error -> T {
     var last = Error.fromStatic(ErrorKind.InvalidInput, "could not resolve to any addresses")
     for a in addrs.iter() {
         match f(a) {
-            CoreResult.Ok(v) => return CoreResult.Ok(v)
+            CoreResult.Ok(v) => return v
             CoreResult.Err(e) => last = e
         }
     }
-    CoreResult.Err(last)
+    raise last
 }

@@ -2,11 +2,11 @@
 /// devices, queues, events, buffers, and async kernel launches.
 package gpu
 
-import { Plain, Result, Error, LaunchTarget } from "core/gpu"
+import { Plain, Error, LaunchTarget } from "core/gpu"
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { PartialEq, Eq } from "core/cmp"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { sizeOf } from "core/mem"
 import { null } from "core/ptr"
 import { String } from "alloc/string"
@@ -47,20 +47,20 @@ implement PartialEq<Backend> for Backend {
 implement Eq for Backend {}
 
 implement Debug for Backend {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match self {
-            Backend.Metal => f.writeStr("Metal")
-            Backend.Cuda => f.writeStr("Cuda")
-            Backend.Hip => f.writeStr("Hip")
-            Backend.Vulkan => f.writeStr("Vulkan")
-            Backend.Cpu => f.writeStr("Cpu")
+            Backend.Metal => f.writeStr("Metal")?
+            Backend.Cuda => f.writeStr("Cuda")?
+            Backend.Hip => f.writeStr("Hip")?
+            Backend.Vulkan => f.writeStr("Vulkan")?
+            Backend.Cpu => f.writeStr("Cpu")?
         }
     }
 }
 
 implement Display for Backend {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        Debug.fmt(self, f)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        Debug.fmt(self, f)?
     }
 }
 
@@ -109,13 +109,13 @@ implement PartialEq<Feature> for Feature {
 implement Eq for Feature {}
 
 implement Debug for Feature {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match self {
-            Feature.Float64 => f.writeStr("Float64")
-            Feature.Float16 => f.writeStr("Float16")
-            Feature.Bfloat16 => f.writeStr("Bfloat16")
-            Feature.Subgroups => f.writeStr("Subgroups")
-            Feature.UnifiedMemory => f.writeStr("UnifiedMemory")
+            Feature.Float64 => f.writeStr("Float64")?
+            Feature.Float16 => f.writeStr("Float16")?
+            Feature.Bfloat16 => f.writeStr("Bfloat16")?
+            Feature.Subgroups => f.writeStr("Subgroups")?
+            Feature.UnifiedMemory => f.writeStr("UnifiedMemory")?
         }
     }
 }
@@ -137,8 +137,8 @@ implement Clone for Limits {
 }
 
 implement Debug for Limits {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        write(f, "Limits {{ maxGroupSize: {}, maxGroupMemory: {}, subgroupSize: {} }}", self.maxGroupSize, self.maxGroupMemory, self.subgroupSize)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        write(f, "Limits {{ maxGroupSize: {}, maxGroupMemory: {}, subgroupSize: {} }}", self.maxGroupSize, self.maxGroupMemory, self.subgroupSize)?
     }
 }
 
@@ -172,8 +172,8 @@ implement Clone for Device {
 }
 
 implement Debug for Device {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        write(f, "Device({:?}, {:?})", self.name.asStr(), self.backend)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        write(f, "Device({:?}, {:?})", self.name.asStr(), self.backend)?
     }
 }
 
@@ -211,9 +211,9 @@ implement LaunchTarget for Device {
 }
 
 implement Device {
-    /// Opens the system's default GPU, or returns `Err(Error.NoDevice)`.
-    public func default() -> Result<Device> {
-        Ok(deviceFromDesc(rtDefaultDevice()?))
+    /// Opens the system's default GPU, or raises `Error.NoDevice`.
+    public func default() raises Error -> Device {
+        deviceFromDesc(rtDefaultDevice()?)
     }
 
     /// Human-readable GPU name (e.g. `"Apple M1"`, `"Tesla T4"`).
@@ -248,24 +248,24 @@ implement Device {
     }
 
     /// Allocates a `Buffer<T>` on this device initialized with a copy of `data`.
-    public func upload<T: Plain>(&self, data: &[T]) -> Result<Buffer<T>> {
+    public func upload<T: Plain>(&self, data: &[T]) raises Error -> Buffer<T> {
         let byteLen = data.len() * sizeOf<T>()
         let (handle, id) = rtAllocBuffer(self.index, byteLen, data.asPtr() as *const uint8)?
-        Ok(Buffer.fromRaw(Clone.clone(self), handle, id, data.len()))
+        Buffer.fromRaw(Clone.clone(self), handle, id, data.len())
     }
 
     /// Allocates a zero-filled `Buffer<T>` of `len` elements on this device.
-    public func zeros<T: Plain>(&self, len: uint) -> Result<Buffer<T>> {
+    public func zeros<T: Plain>(&self, len: uint) raises Error -> Buffer<T> {
         let byteLen = len * sizeOf<T>()
         let (handle, id) = rtAllocBuffer(self.index, byteLen, null<uint8>())?
-        Ok(Buffer.fromRaw(Clone.clone(self), handle, id, len))
+        Buffer.fromRaw(Clone.clone(self), handle, id, len)
     }
 
     /// Creates a new ordered command queue (CUDA stream / Metal command queue)
     /// on this device.
-    public func queue(&self) -> Result<Queue> {
+    public func queue(&self) raises Error -> Queue {
         let handle = rtCreateQueue(self.index)?
-        Ok(Queue.fromRaw(Clone.clone(self), handle, true))
+        Queue.fromRaw(Clone.clone(self), handle, true)
     }
 
     /// Returns a handle to this device's default command queue.

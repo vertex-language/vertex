@@ -9,7 +9,7 @@
 package gpu
 
 import { Result as CoreResult } from "core/result"
-import { Display, Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Display, Debug, Formatter, Error as FmtError } from "core/fmt"
 import { Copy, Unpin } from "core/marker"
 import { Clone } from "core/clone"
 import { Future } from "core/future"
@@ -45,49 +45,49 @@ public enum Error {
 public type Result<T> = CoreResult<T, Error>
 
 implement Display for Error {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match self {
-            Error.NoDevice => f.writeStr("no GPU available")
-            Error.OutOfMemory => f.writeStr("the GPU is out of memory")
+            Error.NoDevice => f.writeStr("no GPU available")?
+            Error.OutOfMemory => f.writeStr("the GPU is out of memory")?
             Error.Unsupported(why) => {
                 f.writeStr("this GPU can't run the kernel: ")?
-                f.writeStr(why)
+                f.writeStr(why)?
             }
             Error.Driver(step) => {
                 f.writeStr("the GPU driver failed: ")?
-                f.writeStr(step)
+                f.writeStr(step)?
             }
             Error.Panic { kernel, location, thread, message } => {
                 if location.isEmpty() {
-                    write(f, "kernel `{}` panicked (thread {:?}): {}", kernel, thread, message)
+                    write(f, "kernel `{}` panicked (thread {:?}): {}", kernel, thread, message)?
                 } else {
-                    write(f, "kernel `{}` panicked at {} (thread {:?}): {}", kernel, location, thread, message)
+                    write(f, "kernel `{}` panicked at {} (thread {:?}): {}", kernel, location, thread, message)?
                 }
             }
-            Error.Failed => f.writeStr("the kernel stopped early (a hardware or driver fault)")
+            Error.Failed => f.writeStr("the kernel stopped early (a hardware or driver fault)")?
         }
     }
 }
 
 implement Debug for Error {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match self {
-            Error.NoDevice => f.writeStr("NoDevice")
-            Error.OutOfMemory => f.writeStr("OutOfMemory")
+            Error.NoDevice => f.writeStr("NoDevice")?
+            Error.OutOfMemory => f.writeStr("OutOfMemory")?
             Error.Unsupported(why) => {
                 f.writeStr("Unsupported(")?
                 Debug.fmt(why, f)?
-                f.writeStr(")")
+                f.writeStr(")")?
             }
             Error.Driver(step) => {
                 f.writeStr("Driver(")?
                 Debug.fmt(step, f)?
-                f.writeStr(")")
+                f.writeStr(")")?
             }
             Error.Panic { kernel, location, thread, message } => {
-                write(f, "Panic {{ kernel: {:?}, location: {:?}, thread: {:?}, message: {:?} }}", kernel, location, thread, message)
+                write(f, "Panic {{ kernel: {:?}, location: {:?}, thread: {:?}, message: {:?} }}", kernel, location, thread, message)?
             }
-            Error.Failed => f.writeStr("Failed")
+            Error.Failed => f.writeStr("Failed")?
         }
     }
 }
@@ -381,7 +381,7 @@ public struct BoundKernel<K: Kernel> {
 
 implement<K: Kernel> BoundKernel<K> {
     /// Runs the kernel on this device or queue and waits for it to finish.
-    public func launchBlocking<G: IntoGrid, A: LaunchArgs<K.Args>>(self, grid: G, args: A) -> Result<()> {
+    public func launchBlocking<G: IntoGrid, A: LaunchArgs<K.Args>>(self, grid: G, args: A) raises Error {
         let info = K.kernelInfo(&self.kernel)
         let g = grid.intoGrid()
         var packed: [PackedArg; 10] = [
@@ -391,7 +391,7 @@ implement<K: Kernel> BoundKernel<K> {
         ]
         let count = A.argCount()
         args.packAll(&mut packed)
-        unsafe { launchHook(&info, self.queueHandle, &g, packed.asPtr(), count) }
+        unsafe { launchHook(&info, self.queueHandle, &g, packed.asPtr(), count)? }
     }
 
     /// Enqueues the kernel on this device or queue and returns a future that
@@ -514,7 +514,7 @@ public trait Kernel {
     /// Runs the kernel on `grid` on the default device and waits for it to
     /// finish. Slices are copied to the GPU before the launch, and `&mut`
     /// ones copied back after it; `gpu.Buffer<T>` arguments stay on the GPU.
-    func launchBlocking<G: IntoGrid, A: LaunchArgs<Self.Args>>(self, grid: G, args: A) -> Result<()> {
+    func launchBlocking<G: IntoGrid, A: LaunchArgs<Self.Args>>(self, grid: G, args: A) raises Error {
         let info = self.kernelInfo()
         let g = grid.intoGrid()
         var packed: [PackedArg; 10] = [
@@ -524,7 +524,7 @@ public trait Kernel {
         ]
         let count = A.argCount()
         args.packAll(&mut packed)
-        unsafe { launchHook(&info, 0, &g, packed.asPtr(), count) }
+        unsafe { launchHook(&info, 0, &g, packed.asPtr(), count)? }
     }
 
     /// Enqueues the kernel on the default device and returns a future that
@@ -616,16 +616,16 @@ func kernelCpuGroupBytes<K>() -> uint { 0 }
 unsafe extern "Vertex" {
     /// std's runtime: launches `kernel` synchronously on `queue` (0 = default).
     @linkName("__vertex_gpu_launch")
-    func launchHook(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> Result<()>
+    func launchHook(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) raises Error
 
     /// std's runtime: submits `kernel` asynchronously on `queue`, returning a
     /// pending handle in `outHandle` (0 if already finished, e.g. empty grid).
     @linkName("__vertex_gpu_submit")
-    func submitHook(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint, outHandle: *mut uint64) -> Result<()>
+    func submitHook(kernel: &KernelInfo, queue: uint64, grid: &Grid, args: *const PackedArg, argCount: uint, outHandle: *mut uint64) raises Error
 
     /// std's runtime: polls a submitted launch, registering `waker` if pending.
     @linkName("__vertex_gpu_poll")
-    func pollHook(handle: uint64, waker: *const Waker, outDone: *mut bool) -> Result<()>
+    func pollHook(handle: uint64, waker: *const Waker, outDone: *mut bool) raises Error
 
     /// std's runtime: waits for and cleans up a dropped submitted launch.
     @linkName("__vertex_gpu_drop")

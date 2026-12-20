@@ -7,7 +7,7 @@ import { fromRawParts } from "core/slice"
 import { fromUtf8Unchecked } from "core/str"
 
 /// Writes `n` in decimal, with `-` when `isNonnegative` is false.
-public func fmtU64(n: uint64, isNonnegative: bool, f: &mut Formatter) -> Result {
+public func fmtU64(n: uint64, isNonnegative: bool, f: &mut Formatter) raises Error {
     var buf: [uint8; 20] = [0; 20]
     var curr: uint = 20
     var v = n
@@ -19,11 +19,11 @@ public func fmtU64(n: uint64, isNonnegative: bool, f: &mut Formatter) -> Result 
             break
         }
     }
-    f.padIntegral(isNonnegative, "", digits(&buf, curr))
+    f.padIntegral(isNonnegative, "", digits(&buf, curr))?
 }
 
 /// Writes a 128-bit `n` in decimal.
-public func fmtU128(n: uint128, isNonnegative: bool, f: &mut Formatter) -> Result {
+public func fmtU128(n: uint128, isNonnegative: bool, f: &mut Formatter) raises Error {
     var buf: [uint8; 39] = [0; 39]
     var curr: uint = 39
     var v = n
@@ -36,11 +36,11 @@ public func fmtU128(n: uint128, isNonnegative: bool, f: &mut Formatter) -> Resul
         }
     }
     let s = unsafe { fromUtf8Unchecked(fromRawParts(buf.asPtr().add(curr), 39 - curr)) }
-    f.padIntegral(isNonnegative, "", s)
+    f.padIntegral(isNonnegative, "", s)?
 }
 
 /// Writes `n` in base 2, 8 or 16, with `prefix` for `{:#…}`.
-public func fmtRadix(n: uint64, base: uint64, upper: bool, prefix: &string, f: &mut Formatter) -> Result {
+public func fmtRadix(n: uint64, base: uint64, upper: bool, prefix: &string, f: &mut Formatter) raises Error {
     var buf: [uint8; 64] = [0; 64]
     var curr: uint = 64
     var v = n
@@ -54,11 +54,11 @@ public func fmtRadix(n: uint64, base: uint64, upper: bool, prefix: &string, f: &
         }
     }
     let s = unsafe { fromUtf8Unchecked(fromRawParts(buf.asPtr().add(curr), 64 - curr)) }
-    f.padIntegral(true, prefix, s)
+    f.padIntegral(true, prefix, s)?
 }
 
 /// Writes a 128-bit `n` in base 2, 8 or 16.
-public func fmtRadix128(n: uint128, base: uint128, upper: bool, prefix: &string, f: &mut Formatter) -> Result {
+public func fmtRadix128(n: uint128, base: uint128, upper: bool, prefix: &string, f: &mut Formatter) raises Error {
     var buf: [uint8; 128] = [0; 128]
     var curr: uint = 128
     var v = n
@@ -72,7 +72,7 @@ public func fmtRadix128(n: uint128, base: uint128, upper: bool, prefix: &string,
         }
     }
     let s = unsafe { fromUtf8Unchecked(fromRawParts(buf.asPtr().add(curr), 128 - curr)) }
-    f.padIntegral(true, prefix, s)
+    f.padIntegral(true, prefix, s)?
 }
 
 func digits(buf: &[uint8; 20], curr: uint) -> &string {

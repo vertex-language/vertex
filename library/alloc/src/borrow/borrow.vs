@@ -6,7 +6,7 @@ import { Borrow } from "core/borrow"
 import { Clone } from "core/clone"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
 import { Default } from "core/default"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { Hash, Hasher } from "core/hash"
 import { Deref } from "core/ops"
 import { Option } from "core/option"
@@ -161,14 +161,14 @@ implement<a, B: ?Sized + ToOwned + Hash> Hash for Cow<a, B> {
 }
 
 implement<a, B: ?Sized + ToOwned + Debug> Debug for Cow<a, B> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        Debug.fmt(&**self, f)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        Debug.fmt(&**self, f)?
     }
 }
 
 implement<a, B: ?Sized + ToOwned + Display> Display for Cow<a, B> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        Display.fmt(&**self, f)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        Display.fmt(&**self, f)?
     }
 }
 

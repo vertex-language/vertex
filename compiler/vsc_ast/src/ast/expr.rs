@@ -95,6 +95,10 @@ pub enum ExprKind {
     Paren(P<Expr>),
     /// `x?`
     Try(P<Expr>),
+    /// `raise err`
+    Raise(P<Expr>),
+    /// `try { … } except err { … }`
+    TryExcept(P<TryExcept>),
     /// `name(…)`, `name[…]` or `name {…}`, until expansion settles whether
     /// `name` is a macro.
     MacCall(P<MacCall>),
@@ -150,9 +154,22 @@ impl Expr {
                 | ExprKind::ForLoop { .. }
                 | ExprKind::Loop(..)
                 | ExprKind::Match(..)
+                | ExprKind::TryExcept(..)
                 | ExprKind::ConstBlock(..)
         )
     }
+}
+
+/// `try raises E { body } except err { handler }`.
+#[derive(Clone, Debug)]
+pub struct TryExcept {
+    /// The type every error in `body` converts to. Without it, they all have
+    /// the same type already.
+    pub raises: Option<P<Ty>>,
+    pub body: P<Block>,
+    /// The name the error is bound to in `handler`: always a plain binding.
+    pub err: Option<P<Pat>>,
+    pub handler: P<Block>,
 }
 
 #[derive(Clone, Debug)]

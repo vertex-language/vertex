@@ -9,7 +9,7 @@ import { Deref, DerefMut, Drop } from "core/ops"
 import { Clone } from "core/clone"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
 import { Default } from "core/default"
-import { Display, Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Display, Debug, Formatter, Error as FmtError } from "core/fmt"
 import { Hash, Hasher } from "core/hash"
 import { Option } from "core/option"
 import { sizeOf, alignOf, forget } from "core/mem"
@@ -131,14 +131,14 @@ implement<T: Ord> Ord for Box<T> {
 }
 
 implement<T: Display> Display for Box<T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        Display.fmt(&**self, f)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        Display.fmt(&**self, f)?
     }
 }
 
 implement<T: Debug> Debug for Box<T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        Debug.fmt(&**self, f)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        Debug.fmt(&**self, f)?
     }
 }
 

@@ -188,6 +188,9 @@ impl<'r, 'a> LateResolutionVisitor<'r, 'a> {
                 this.resolve_pattern(&p.pat, true);
             }
             this.pat_bindings.pop();
+            if let Some(t) = &decl.raises {
+                this.visit_ty(t);
+            }
             if let FnRetTy::Ty(t) = &decl.output {
                 this.visit_ty(t);
             }

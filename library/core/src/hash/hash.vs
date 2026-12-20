@@ -5,7 +5,7 @@ import { Copy, PhantomData } from "core/marker"
 import { Clone } from "core/clone"
 import { Default } from "core/default"
 import { sliceLen } from "core/intrinsics"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 
 /// A trait for hashing an arbitrary stream of bytes.
 public trait Hasher {
@@ -104,8 +104,8 @@ implement<H> Clone for BuildHasherDefault<H> {
 }
 
 implement<H> Debug for BuildHasherDefault<H> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("BuildHasherDefault")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("BuildHasherDefault")?
     }
 }
 
@@ -229,9 +229,9 @@ implement Default for SipHasher13 {
 }
 
 implement Debug for SipHasher13 {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         // The keys are secret.
-        f.writeStr("SipHasher13 { .. }")
+        f.writeStr("SipHasher13 { .. }")?
     }
 }
 

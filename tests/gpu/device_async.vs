@@ -46,7 +46,7 @@ kernel func failAt(at: uint, xs: &mut [uint32]) {
     }
 }
 
-async func main() -> gpu.Result<()> {
+async func main() raises gpu.Error {
     // Device discovery & properties (§5.2).
     let all = gpu.devices()
     let device = gpu.Device.default()?
@@ -133,5 +133,4 @@ async func main() -> gpu.Result<()> {
     }
     addOne.on(&device).launch(8, (&mut seq,)).await?
     println("afterPanic={}", seq.download().await?[0])
-    Ok(())
 }

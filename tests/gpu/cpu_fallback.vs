@@ -92,7 +92,7 @@ kernel func multiGroupSum(xs: &[uint32], out: &mut [uint32]) {
     }
 }
 
-async func main() -> gpu.Result<()> {
+async func main() raises gpu.Error {
     var ops: Vec<uint32> = vec[0; 14]
     subgroupOps.launchBlocking(gpu.Grid.groups(1, 64), (&mut ops,))?
     println("ops={:?}", ops)
@@ -126,5 +126,4 @@ async func main() -> gpu.Result<()> {
         }
     }
     println("ok")
-    Ok(())
 }

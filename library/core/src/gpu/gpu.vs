@@ -24,7 +24,7 @@ package gpu
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { PartialEq, Eq } from "core/cmp"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 
 /// A 3D position or size: `x` varies fastest.
 public struct Dim3 {
@@ -50,8 +50,8 @@ implement PartialEq<Dim3> for Dim3 {
 implement Eq for Dim3 {}
 
 implement Debug for Dim3 {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        write(f, "({}, {}, {})", self.x, self.y, self.z)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        write(f, "({}, {}, {})", self.x, self.y, self.z)?
     }
 }
 

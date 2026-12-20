@@ -6,7 +6,7 @@ import { Result as CoreResult } from "core/result"
 import { null } from "core/ptr"
 import { Vec } from "alloc/vec"
 import { String } from "alloc/string"
-import { Error, Result, cStringBytes, cStrToString } from "std/io"
+import { Error, cStringBytes, cStrToString } from "std/io"
 import { readBytesBlocking, canonicalizeBlocking, readLinkBlocking } from "std/fs"
 import { Path } from "std/path"
 @cfg(target_os = "windows")
@@ -145,7 +145,7 @@ public func vars() -> Vec<(string, string)> {
 
 /// Returns the current working directory as a `Path`.
 @cfg(not(target_os = "windows"))
-public func currentDir() -> Result<Path> {
+public func currentDir() raises Error -> Path {
     var cap: uint = 1024
     loop {
         var buf: Vec<uint8> = Vec.withCapacity(cap)
@@ -157,7 +157,7 @@ public func currentDir() -> Result<Path> {
         let res = unsafe { getcwd(buf.asMutPtr(), cap) }
         if !res.isNull() {
             let s = unsafe { cStrToString(buf.asPtr()) }
-            return CoreResult.Ok(Path.fromString(s))
+            return Path.fromString(s)
         }
         let err = Error.lastOsError()
         // ERANGE = 34 on macOS & Linux
@@ -165,22 +165,20 @@ public func currentDir() -> Result<Path> {
             Option.Some(34) => {
                 cap *= 2
                 if cap > 65536 {
-                    return CoreResult.Err(err)
+                    raise err
                 }
             }
-            _ => return CoreResult.Err(err)
+            _ => raise err
         }
     }
 }
 
 /// Changes the current working directory to `path`.
 @cfg(not(target_os = "windows"))
-public func setCurrentDir(path: &string) -> Result<()> {
+public func setCurrentDir(path: &string) raises Error {
     let cpath = cStringBytes(path)
     if unsafe { chdir(cpath.asPtr()) } < 0 {
-        CoreResult.Err(Error.lastOsError())
-    } else {
-        CoreResult.Ok(())
+        raise Error.lastOsError()
     }
 }
 
@@ -210,7 +208,7 @@ public func homeDir() -> Option<Path> {
 
 /// Returns the full filesystem path of the current running executable.
 @cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
-public func currentExe() -> Result<Path> {
+public func currentExe() raises Error -> Path {
     var size: uint32 = 1024
     var buf: Vec<uint8> = Vec.withCapacity(size as uint)
     var i: uint = 0
@@ -229,20 +227,20 @@ public func currentExe() -> Result<Path> {
         }
         rc = unsafe { _NSGetExecutablePath(buf.asMutPtr(), &mut size as *mut uint32) }
         if rc != 0 {
-            return CoreResult.Err(Error.lastOsError())
+            raise Error.lastOsError()
         }
     }
     let raw = unsafe { cStrToString(buf.asPtr()) }
     match canonicalizeBlocking(raw.asStr()) {
-        CoreResult.Ok(p) => CoreResult.Ok(p)
-        CoreResult.Err(_) => CoreResult.Ok(Path.fromString(raw))
+        CoreResult.Ok(p) => p
+        CoreResult.Err(_) => Path.fromString(raw)
     }
 }
 
 /// Returns the full filesystem path of the current running executable.
 @cfg(any(target_os = "linux", target_os = "android"))
-public func currentExe() -> Result<Path> {
-    readLinkBlocking("/proc/self/exe")
+public func currentExe() raises Error -> Path {
+    readLinkBlocking("/proc/self/exe")?
 }
 
 /// Returns the target operating system name (`"macos"`, `"linux"`, …).
@@ -420,23 +418,21 @@ public func vars() -> Vec<(string, string)> {
 
 /// Returns the current working directory as a `Path`.
 @cfg(target_os = "windows")
-public func currentDir() -> Result<Path> {
+public func currentDir() raises Error -> Path {
     match sys.fillWide(func(buf: *mut uint16, size: uint32) -> uint32 {
         unsafe { sys.GetCurrentDirectoryW(size, buf) }
     }) {
-        Option.Some(v) => CoreResult.Ok(Path.fromString(sys.fromWide(v.asSlice())))
-        Option.None => CoreResult.Err(Error.lastOsError())
+        Option.Some(v) => Path.fromString(sys.fromWide(v.asSlice()))
+        Option.None => raise Error.lastOsError()
     }
 }
 
 /// Changes the current working directory to `path`.
 @cfg(target_os = "windows")
-public func setCurrentDir(path: &string) -> Result<()> {
+public func setCurrentDir(path: &string) raises Error {
     let wide = sys.toWide(path)
     if unsafe { sys.SetCurrentDirectoryW(wide.asPtr()) } == 0 {
-        CoreResult.Err(Error.lastOsError())
-    } else {
-        CoreResult.Ok(())
+        raise Error.lastOsError()
     }
 }
 
@@ -470,13 +466,13 @@ public func homeDir() -> Option<Path> {
 
 /// Returns the full filesystem path of the current running executable.
 @cfg(target_os = "windows")
-public func currentExe() -> Result<Path> {
+public func currentExe() raises Error -> Path {
     match sys.fillWide(func(buf: *mut uint16, size: uint32) -> uint32 {
         // Truncates (and returns `size`) when the buffer is too small.
         unsafe { sys.GetModuleFileNameW(0, buf, size) }
     }) {
-        Option.Some(v) => CoreResult.Ok(Path.fromString(sys.fromWide(v.asSlice())))
-        Option.None => CoreResult.Err(Error.lastOsError())
+        Option.Some(v) => Path.fromString(sys.fromWide(v.asSlice()))
+        Option.None => raise Error.lastOsError()
     }
 }
 

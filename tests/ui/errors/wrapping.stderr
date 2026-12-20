@@ -1,0 +1,86 @@
+error[E0308]: mismatched types
+ --> $DIR/wrapping.vs:7:40
+  |
+7 | func forwards() raises string -> int { g() } //~ ERROR mismatched types
+  |                                        ^^^ expected `int`, found `core.result.Result<int, string>`
+  |
+  = note: with `raises`, a function's value is its success value
+  = help: add `?` to take the value and pass the error up
+
+error[E0308]: mismatched types
+ --> $DIR/wrapping.vs:9:53
+  |
+9 | func returnsForward() raises string -> int { return g() } //~ ERROR mismatched types
+  |                                                     ^^^ expected `int`, found `core.result.Result<int, string>`
+  |
+  = note: with `raises`, a function's value is its success value
+  = help: add `?` to take the value and pass the error up
+
+error[E0308]: mismatched types
+  --> $DIR/wrapping.vs:12:12
+   |
+12 |     return Err("no".toString()) //~ ERROR mismatched types
+   |            ^^^^^^^^^^^^^^^^^^^^ expected `int`, found `core.result.Result<_, string>`
+   |
+   = note: with `raises`, a function's value is its success value
+   = help: use `raise err` instead of `Err(err)`
+
+error[E0308]: mismatched types
+  --> $DIR/wrapping.vs:16:5
+   |
+16 |     Err("no".toString()) //~ ERROR mismatched types
+   |     ^^^^^^^^^^^^^^^^^^^^ expected `int`, found `core.result.Result<_, string>`
+   |
+   = note: with `raises`, a function's value is its success value
+   = help: use `raise err` instead of `Err(err)`
+
+error[E0308]: mismatched types
+  --> $DIR/wrapping.vs:20:5
+   |
+20 |     Ok(1) //~ ERROR mismatched types
+   |     ^^^^^ expected `int`, found `core.result.Result<{integer}, _>`
+   |
+   = note: with `raises`, a function's value is its success value
+   = help: `raises` already wraps the value: leave out the `Ok(…)`
+
+error[E0308]: mismatched types
+  --> $DIR/wrapping.vs:24:12
+   |
+24 |     return Ok(()) //~ ERROR mismatched types
+   |            ^^^^^^ expected `()`, found `core.result.Result<(), _>`
+   |
+   = note: with `raises`, a function's value is its success value
+   = help: `raises` already wraps the value: leave out the `Ok(…)`
+
+error[E0308]: mismatched types
+  --> $DIR/wrapping.vs:27:41
+   |
+27 | func wrongType() raises string -> int { "one" } //~ ERROR mismatched types
+   |                                         ^^^^^ expected `int`, found `&string`
+
+error[E0308]: mismatched types
+  --> $DIR/wrapping.vs:29:37
+   |
+29 | func noValue() raises string -> int { } //~ ERROR mismatched types
+   |                                     ^^^ expected `int`, found `()`
+
+error[E0308]: mismatched types
+  --> $DIR/wrapping.vs:31:42
+   |
+31 | func bareReturn() raises string -> int { return } //~ ERROR mismatched types
+   |                                          ^^^^^^ expected `int`, found `()`
+
+error[E0308]: mismatched types
+  --> $DIR/wrapping.vs:34:34
+   |
+34 | func v1() -> Result<int, string> { 1 } //~ ERROR mismatched types
+   |                                  ^^^^^ expected `core.result.Result<int, string>`, found `{integer}`
+
+error[E0308]: mismatched types
+  --> $DIR/wrapping.vs:37:19
+   |
+37 |     takes(func(n) { n }) //~ ERROR mismatched types
+   |                   ^^^^^ expected `core.result.Result<int, string>`, found `int`
+
+error: aborting due to 11 previous errors
+

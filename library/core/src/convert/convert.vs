@@ -1,12 +1,11 @@
 /// Traits for conversions between types (`core/convert`).
 package convert
 
-import { Result } from "core/result"
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { Ordering, PartialEq, Eq, PartialOrd, Ord } from "core/cmp"
 import { Option } from "core/option"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { Hash, Hasher } from "core/hash"
 
 /// The error type for errors that can never happen.
@@ -41,13 +40,13 @@ implement Ord for Infallible {
 }
 
 implement Debug for Infallible {
-    func fmt(&self, _f: &mut Formatter) -> FmtResult {
+    func fmt(&self, _f: &mut Formatter) raises FmtError {
         match *self {}
     }
 }
 
 implement Display for Infallible {
-    func fmt(&self, _f: &mut Formatter) -> FmtResult {
+    func fmt(&self, _f: &mut Formatter) raises FmtError {
         match *self {}
     }
 }
@@ -60,6 +59,7 @@ implement Hash for Infallible {
 
 /// Used to do value-to-value conversions while consuming the input value.
 public trait From<T> {
+    @lang("from")
     func from(value: T) -> Self
 }
 
@@ -79,19 +79,19 @@ implement<T, U: From<T>> Into<U> for T {
 /// Simple and safe type conversions that may fail in a controlled way.
 public trait TryFrom<T> {
     type Error
-    func tryFrom(value: T) -> Result<Self, Self.Error>
+    func tryFrom(value: T) raises Self.Error -> Self
 }
 
 /// An attempted conversion that consumes `self`, which may or may not be expensive.
 public trait TryInto<T> {
     type Error
-    func tryInto(self) -> Result<T, Self.Error>
+    func tryInto(self) raises Self.Error -> T
 }
 
 implement<T, U: TryFrom<T>> TryInto<U> for T {
     type Error = <U as TryFrom<T>>.Error
-    func tryInto(self) -> Result<U, <U as TryFrom<T>>.Error> {
-        U.tryFrom(self)
+    func tryInto(self) raises <U as TryFrom<T>>.Error -> U {
+        U.tryFrom(self)?
     }
 }
 

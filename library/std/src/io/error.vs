@@ -9,7 +9,7 @@ import { Clone } from "core/clone"
 import { PartialEq, Eq } from "core/cmp"
 import { Hash, Hasher } from "core/hash"
 import { From } from "core/convert"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { Error as CoreError } from "core/error"
 import { fromRawParts } from "core/slice"
 import { fromUtf8 } from "core/str"
@@ -315,14 +315,14 @@ implement ErrorKind {
 }
 
 implement Debug for ErrorKind {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr(self.name())
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr(self.name())?
     }
 }
 
 implement Display for ErrorKind {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr(self.asStr())
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr(self.asStr())?
     }
 }
 
@@ -596,35 +596,35 @@ implement Clone for Error {
 }
 
 implement Display for Error {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match &self.repr {
             Repr.Os(code) => {
                 let detail = osErrorString(*code)
                 f.writeStr(detail.asStr())?;
                 f.writeStr(" (os error ")?;
                 Display.fmt(code, f)?;
-                f.writeChar(')')
+                f.writeChar(')')?
             }
-            Repr.Simple(kind) => f.writeStr(kind.asStr())
-            Repr.SimpleMessage(_, message) => f.writeStr(*message)
-            Repr.Custom(_, message) => f.writeStr(message.asStr())
-            Repr.Wrapped(_, inner) => Display.fmt(&**inner, f)
+            Repr.Simple(kind) => f.writeStr(kind.asStr())?
+            Repr.SimpleMessage(_, message) => f.writeStr(*message)?
+            Repr.Custom(_, message) => f.writeStr(message.asStr())?
+            Repr.Wrapped(_, inner) => Display.fmt(&**inner, f)?
         }
     }
 }
 
 implement Debug for Error {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match &self.repr {
             Repr.Os(code) => {
                 let kind = decodeErrorKind(*code)
                 let message = osErrorString(*code)
-                f.debugStruct("Os").field("code", code).field("kind", &kind).field("message", &message).finish()
+                f.debugStruct("Os").field("code", code).field("kind", &kind).field("message", &message).finish()?
             }
-            Repr.Simple(kind) => f.debugTuple("Kind").field(kind).finish()
-            Repr.SimpleMessage(kind, message) => f.debugStruct("Error").field("kind", kind).field("message", message).finish()
-            Repr.Custom(kind, message) => f.debugStruct("Custom").field("kind", kind).field("error", message).finish()
-            Repr.Wrapped(kind, inner) => f.debugStruct("Custom").field("kind", kind).field("error", inner).finish()
+            Repr.Simple(kind) => f.debugTuple("Kind").field(kind).finish()?
+            Repr.SimpleMessage(kind, message) => f.debugStruct("Error").field("kind", kind).field("message", message).finish()?
+            Repr.Custom(kind, message) => f.debugStruct("Custom").field("kind", kind).field("error", message).finish()?
+            Repr.Wrapped(kind, inner) => f.debugStruct("Custom").field("kind", kind).field("error", inner).finish()?
         }
     }
 }

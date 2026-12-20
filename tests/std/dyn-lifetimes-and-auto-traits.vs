@@ -4,7 +4,7 @@
 package main
 
 import { Error } from "error"
-import { Display, Formatter, Result as FmtResult } from "fmt"
+import { Display, Formatter, Error as FmtError } from "fmt"
 
 @derive(Debug)
 struct Bad {
@@ -12,8 +12,8 @@ struct Bad {
 }
 
 implement Display for Bad {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("bad")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("bad")?
     }
 }
 

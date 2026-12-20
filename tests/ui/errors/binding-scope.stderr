@@ -1,0 +1,14 @@
+error[E0425]: cannot find value `caught` in this scope
+  --> $DIR/binding-scope.vs:12:15
+   |
+12 |     println("{caught}") //~ ERROR cannot find value `caught` in this scope
+   |               ^^^^^^ not found in this scope
+
+error[E0425]: cannot find value `local` in this scope
+  --> $DIR/binding-scope.vs:13:59
+   |
+13 |     try { let local = parse()? } except e { println("{e} {local}") } //~ ERROR cannot find value `local` in this scope
+   |                                                           ^^^^^ not found in this scope
+
+error: aborting due to 2 previous errors
+

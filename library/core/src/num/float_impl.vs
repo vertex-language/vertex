@@ -13,7 +13,7 @@ import {
 } from "core/intrinsics"
 import { Clone } from "core/clone"
 import { Eq, Ord, Ordering, PartialEq } from "core/cmp"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { Copy } from "core/marker"
 
 /// What kind of number a float is (Rust's `FpCategory`).
@@ -55,14 +55,14 @@ implement PartialEq for FpCategory {
 implement Eq for FpCategory {}
 
 implement Debug for FpCategory {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr(match *self {
             FpCategory.Nan => "Nan"
             FpCategory.Infinite => "Infinite"
             FpCategory.Zero => "Zero"
             FpCategory.Subnormal => "Subnormal"
             FpCategory.Normal => "Normal"
-        })
+        })?
     }
 }
 

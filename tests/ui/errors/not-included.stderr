@@ -1,0 +1,143 @@
+error: `raises` needs the type of the error
+ --> $DIR/not-included.vs:7:19
+  |
+7 | func bareRaises() raises { } //~ ERROR `raises` needs the type of the error
+  |                   ^^^^^^- expected a type after `raises`
+  |
+  = help: write `raises E`, where `E` is the error's type
+
+error: `raises` needs the type of the error
+ --> $DIR/not-included.vs:9:24
+  |
+9 | func bareRaisesArrow() raises -> int { 1 } //~ ERROR `raises` needs the type of the error
+  |                        ^^^^^^- expected a type after `raises`
+  |
+  = help: write `raises E`, where `E` is the error's type
+
+error: `raises` goes before the `->`
+  --> $DIR/not-included.vs:11:23
+   |
+11 | func swapped() -> int raises E { 1 } //~ ERROR `raises` goes before the `->`
+   |                       ^^^^^^
+   |
+   = help: write `raises E -> T`
+
+error: a function type used as an error type needs parentheses
+  --> $DIR/not-included.vs:13:29
+   |
+13 | func functionError() raises func(int) -> int { 1 } //~ ERROR a function type used as an error type needs parentheses
+   |                             ^^^^^^^^^^^^^^^^
+   |
+   = note: without them, a `->` could belong to either function
+help: add `(` here, and `)` after the error type
+   |
+13 | func functionError() raises (func(int) -> int { 1 } //~ ERROR a function type used as an error type needs parentheses
+   |                             +
+
+error: `raise` needs an error
+  --> $DIR/not-included.vs:17:9
+   |
+17 |         raise //~ ERROR `raise` needs an error
+   |         ^^^^^
+   |
+   = help: to raise a caught error again, name it: `except err { raise err }`
+
+error: `raise` has no `from`
+  --> $DIR/not-included.vs:22:13
+   |
+22 |     raise a from b //~ ERROR `raise` has no `from`
+   |             ^^^^
+   |
+   = help: to keep the cause of an error, raise an error variant that holds it
+
+error: `except` can't filter errors by type
+  --> $DIR/not-included.vs:26:25
+   |
+26 |     try { f()? } except E as err { } //~ ERROR `except` can't filter errors by type
+   |                         ^ expected a name for the error, like `err`
+   |
+   = help: an `except` catches every error; to tell them apart, write `except err { match err { … } }`
+
+error: `except` can't filter errors by type
+  --> $DIR/not-included.vs:30:25
+   |
+30 |     try { f()? } except ConfigError { } //~ ERROR `except` can't filter errors by type
+   |                         ^^^^^^^^^^^ expected a name for the error, like `err`
+   |
+   = help: an `except` catches every error; to tell them apart, write `except err { match err { … } }`
+
+error: expected a name or `{`, found keyword `_`
+  --> $DIR/not-included.vs:34:25
+   |
+34 |     try { f()? } except _ { } //~ ERROR expected a name or `{`, found keyword `_`
+   |                         ^ expected a name or `{`
+   |
+   = help: to ignore the error, write `except { … }`
+
+error: a `try` has exactly one `except`
+  --> $DIR/not-included.vs:38:31
+   |
+38 |     try { f()? } except a { } except b { } //~ ERROR a `try` has exactly one `except`
+   |                               ^^^^^^
+   |
+   = help: it catches every error; to tell them apart, write `except err { match err { … } }`
+
+error: a `try` has no `else`
+  --> $DIR/not-included.vs:42:29
+   |
+42 |     try { f()? } except { } else { } //~ ERROR a `try` has no `else`
+   |                             ^^^^
+   |
+   = help: put the code after the `try`, or at the end of its block
+
+error: a `try` has no `finally`
+  --> $DIR/not-included.vs:46:29
+   |
+46 |     try { f()? } except { } finally { } //~ ERROR a `try` has no `finally`
+   |                             ^^^^^^^
+   |
+   = help: put the code after the `try`, or clean up in a type's `Drop`
+
+error: a `try` needs an `except`
+  --> $DIR/not-included.vs:50:5
+   |
+50 |     try { f()? } //~ ERROR a `try` needs an `except`
+   |     ^^^         - expected `except` here
+   |
+   = help: for the `Result` itself, use the call without `?`, or put the code in a function that `raises`
+
+error: Vertex has no `try` before an expression
+  --> $DIR/not-included.vs:54:13
+   |
+54 |     let a = try f() //~ ERROR Vertex has no `try` before an expression
+   |             ^^^
+   |
+   = help: to pass an error up, write `f()?`; to handle it, `try { f()? } except err { … }`
+
+error: Vertex has no `try?`
+  --> $DIR/not-included.vs:55:13
+   |
+55 |     let b = try? f() //~ ERROR Vertex has no `try?`
+   |             ^^^
+   |
+   = help: to get an `Option`, write `f().ok()`
+
+error: Vertex has no `try!`
+  --> $DIR/not-included.vs:56:13
+   |
+56 |     let c = try! f() //~ ERROR Vertex has no `try!`
+   |             ^^^
+   |
+   = help: to panic on an error, write `f().unwrap()`
+
+error: a `kernel func` can't have `raises`
+  --> $DIR/not-included.vs:59:38
+   |
+59 | kernel func saxpy(a: float32) raises E { } //~ ERROR a `kernel func` can't have `raises`
+   |                                      ^
+   |
+   = note: a launch has nowhere to put an error from each thread
+   = help: handle errors in the kernel with `try { … } except { … }`
+
+error: aborting due to 17 previous errors
+

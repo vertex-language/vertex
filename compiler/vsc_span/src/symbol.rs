@@ -64,6 +64,7 @@ symbols! {
         Dyn: "dyn",
         Else: "else",
         Enum: "enum",
+        Except: "except",
         Extern: "extern",
         False: "false",
         For: "for",
@@ -80,6 +81,8 @@ symbols! {
         Mut: "mut",
         Package: "package",
         Public: "public",
+        Raise: "raise",
+        Raises: "raises",
         Ref: "ref",
         Return: "return",
         SelfLower: "self",
@@ -88,6 +91,7 @@ symbols! {
         Struct: "struct",
         Trait: "trait",
         True: "true",
+        Try: "try",
         Type: "type",
         Unsafe: "unsafe",
         Use: "use",
@@ -110,7 +114,6 @@ symbols! {
         Priv: "priv",
         Pub: "pub",
         Super: "super",
-        Try: "try",
         Typeof: "typeof",
         Unsized: "unsized",
         Virtual: "virtual",
@@ -457,6 +460,9 @@ mod tests {
     fn keyword_classes() {
         assert!(kw::Func.is_strict_keyword());
         assert!(kw::While.is_strict_keyword());
+        for k in [kw::Raises, kw::Raise, kw::Try, kw::Except] {
+            assert!(k.is_strict_keyword());
+        }
         assert!(!kw::Fn.is_strict_keyword());
         assert!(kw::Fn.is_reserved_keyword());
         assert!(kw::Union.is_weak_keyword());

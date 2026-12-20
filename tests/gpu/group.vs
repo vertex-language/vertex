@@ -45,7 +45,7 @@ kernel func reverse(xs: &mut [uint32], flags: &mut [uint32]) {
     }
 }
 
-func main() -> gpu.Result<()> {
+func main() raises gpu.Error {
     var xs: Vec<float32> = Vec.new()
     var n: uint = 0
     while n < 1000 {
@@ -67,5 +67,4 @@ func main() -> gpu.Result<()> {
     // Twice: the first launch's group memory doesn't leak into the second.
     reverse.launchBlocking(ys.len(), (&mut ys, &mut flags))?
     println("{} {} {} {} {:?}", ys[0], ys[63], ys[64], ys[127], flags)
-    Ok(())
 }

@@ -265,10 +265,11 @@ fn collect_tests(pkg: &mut Package, path: &mut Vec<String>, out: &mut Vec<TestFn
                     } else {
                         format!("{}.{fn_name}", path.join("."))
                     };
-                    let returns_value = match &f.sig.decl.output {
-                        FnRetTy::Default(_) => false,
-                        FnRetTy::Ty(ty) => !matches!(&ty.kind, TyKind::Tup(elems) if elems.is_empty()),
-                    };
+                    let returns_value = f.sig.decl.raises.is_some()
+                        || match &f.sig.decl.output {
+                            FnRetTy::Default(_) => false,
+                            FnRetTy::Ty(ty) => !matches!(&ty.kind, TyKind::Tup(elems) if elems.is_empty()),
+                        };
                     item.vis.kind = VisibilityKind::Public;
                     out.push(TestFn {
                         display_name,

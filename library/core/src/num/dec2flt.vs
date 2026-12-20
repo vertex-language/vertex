@@ -13,11 +13,10 @@ package num
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { PartialEq, Eq } from "core/cmp"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { Error } from "core/error"
 import { FromStr } from "core/str"
 import { Option } from "core/option"
-import { Result } from "core/result"
 
 /// Why parsing a float failed.
 enum FloatErrorKind {
@@ -53,20 +52,20 @@ implement PartialEq for ParseFloatError {
 implement Eq for ParseFloatError {}
 
 implement Debug for ParseFloatError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr(match self.kind {
             FloatErrorKind.Empty => "ParseFloatError { kind: Empty }"
             FloatErrorKind.Invalid => "ParseFloatError { kind: Invalid }"
-        })
+        })?
     }
 }
 
 implement Display for ParseFloatError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr(match self.kind {
             FloatErrorKind.Empty => "cannot parse float from empty string"
             FloatErrorKind.Invalid => "invalid float literal"
-        })
+        })?
     }
 }
 
@@ -340,12 +339,12 @@ func restIs(s: &[uint8], i: uint, word: &string) -> bool {
 }
 
 /// Reads `src` into `dec`, returning what it is and whether it's negative.
-func parseDecimal(src: &string, dec: &mut Decimal) -> Result<(Parsed, bool), ParseFloatError> {
+func parseDecimal(src: &string, dec: &mut Decimal) raises ParseFloatError -> (Parsed, bool) {
     let s = src.asBytes()
     if s.len() == 0 {
-        return Result.Err(ParseFloatError { kind: FloatErrorKind.Empty })
+        raise ParseFloatError { kind: FloatErrorKind.Empty }
     }
-    let invalid = Result.Err(ParseFloatError { kind: FloatErrorKind.Invalid })
+    let invalid = ParseFloatError { kind: FloatErrorKind.Invalid }
     var i: uint = 0
     var negative = false
     if s[0] == 43 || s[0] == 45 {
@@ -353,10 +352,10 @@ func parseDecimal(src: &string, dec: &mut Decimal) -> Result<(Parsed, bool), Par
         i = 1
     }
     if restIs(s, i, "inf") || restIs(s, i, "infinity") {
-        return Result.Ok((Parsed.Inf, negative))
+        return (Parsed.Inf, negative)
     }
     if restIs(s, i, "nan") {
-        return Result.Ok((Parsed.Nan, negative))
+        return (Parsed.Nan, negative)
     }
     var sawDot = false
     var sawDigits = false
@@ -366,7 +365,7 @@ func parseDecimal(src: &string, dec: &mut Decimal) -> Result<(Parsed, bool), Par
         let c = s[i]
         if c == 46 {
             if sawDot {
-                return invalid
+                raise invalid
             }
             sawDot = true
             dec.dp = count
@@ -392,7 +391,7 @@ func parseDecimal(src: &string, dec: &mut Decimal) -> Result<(Parsed, bool), Par
         i += 1
     }
     if !sawDigits {
-        return invalid
+        raise invalid
     }
     if !sawDot {
         dec.dp = count
@@ -407,7 +406,7 @@ func parseDecimal(src: &string, dec: &mut Decimal) -> Result<(Parsed, bool), Par
             i += 1
         }
         if i >= s.len() || s[i] < 48 || s[i] > 57 {
-            return invalid
+            raise invalid
         }
         var e: int32 = 0
         while i < s.len() && s[i] >= 48 && s[i] <= 57 {
@@ -419,10 +418,10 @@ func parseDecimal(src: &string, dec: &mut Decimal) -> Result<(Parsed, bool), Par
         dec.dp += e * esign
     }
     if i != s.len() {
-        return invalid
+        raise invalid
     }
     dec.trim()
-    Result.Ok((Parsed.Number, negative))
+    (Parsed.Number, negative)
 }
 
 /// `10^n` for `n` up to 22, the powers of ten `float64` holds exactly.
@@ -450,13 +449,13 @@ func smallMantissa(dec: &Decimal, max: int32) -> Option<uint64> {
     Option.Some(m)
 }
 
-func parseF64(src: &string) -> Result<float64, ParseFloatError> {
+func parseF64(src: &string) raises ParseFloatError -> float64 {
     var dec = Decimal { d: [0; 800], nd: 0, dp: 0, trunc: false }
     let (kind, negative) = parseDecimal(src, &mut dec)?
     let sign = if negative { -1.0 } else { 1.0 }
     match kind {
-        Parsed.Inf => return Result.Ok(sign * float64.INFINITY)
-        Parsed.Nan => return Result.Ok(float64.NAN)
+        Parsed.Inf => return sign * float64.INFINITY
+        Parsed.Nan => return float64.NAN
         Parsed.Number => {}
     }
     // Clinger's fast path: up to 15 digits are exact in a `float64`, and so
@@ -466,21 +465,21 @@ func parseF64(src: &string) -> Result<float64, ParseFloatError> {
         if e >= -22 && e <= 22 {
             let x = m as float64
             let v = if e >= 0 { x * exactPow10(e) } else { x / exactPow10(-e) }
-            return Result.Ok(sign * v)
+            return sign * v
         }
     }
     let bits = dec.floatBits(52, 11, -1023)
     let signBit: uint64 = if negative { (1 as uint64) << 63 } else { 0 }
-    Result.Ok(float64.fromBits(bits | signBit))
+    float64.fromBits(bits | signBit)
 }
 
-func parseF32(src: &string) -> Result<float32, ParseFloatError> {
+func parseF32(src: &string) raises ParseFloatError -> float32 {
     var dec = Decimal { d: [0; 800], nd: 0, dp: 0, trunc: false }
     let (kind, negative) = parseDecimal(src, &mut dec)?
     let sign: float32 = if negative { -1.0 } else { 1.0 }
     match kind {
-        Parsed.Inf => return Result.Ok(sign * float32.INFINITY)
-        Parsed.Nan => return Result.Ok(float32.NAN)
+        Parsed.Inf => return sign * float32.INFINITY
+        Parsed.Nan => return float32.NAN
         Parsed.Number => {}
     }
     // Up to 7 digits are exact in a `float32`, and so is `10^e` for
@@ -491,12 +490,12 @@ func parseF32(src: &string) -> Result<float32, ParseFloatError> {
             let x = m as float32
             let p = exactPow10(if e >= 0 { e } else { -e }) as float32
             let v = if e >= 0 { x * p } else { x / p }
-            return Result.Ok(sign * v)
+            return sign * v
         }
     }
     let bits = dec.floatBits(23, 8, -127) as uint32
     let signBit: uint32 = if negative { (1 as uint32) << 31 } else { 0 }
-    Result.Ok(float32.fromBits(bits | signBit))
+    float32.fromBits(bits | signBit)
 }
 
 implement FromStr for float64 {
@@ -505,8 +504,8 @@ implement FromStr for float64 {
     /// Parses a decimal float: an optional sign, then `inf`, `infinity` or
     /// `nan` (any case), or digits with an optional point and exponent
     /// (`12`, `1.5`, `.5`, `2.`, `6.02e23`, `1E-7`).
-    func fromStr(src: &string) -> Result<float64, ParseFloatError> {
-        parseF64(src)
+    func fromStr(src: &string) raises ParseFloatError -> float64 {
+        parseF64(src)?
     }
 }
 
@@ -515,7 +514,7 @@ implement FromStr for float32 {
 
     /// Parses a decimal float, as `float64`'s `fromStr` does, rounding
     /// straight to `float32`.
-    func fromStr(src: &string) -> Result<float32, ParseFloatError> {
-        parseF32(src)
+    func fromStr(src: &string) raises ParseFloatError -> float32 {
+        parseF32(src)?
     }
 }

@@ -13,7 +13,7 @@
 
 package gpu
 
-import { Dim3, Grid, KernelInfo, PackedArg, Result, Error } from "core/gpu"
+import { Dim3, Grid, KernelInfo, PackedArg, Error } from "core/gpu"
 import { transmute, drop } from "core/mem"
 import { copyNonoverlapping, null, nullMut } from "core/ptr"
 import { Clone } from "core/clone"
@@ -1016,12 +1016,12 @@ func cpuDeviceDesc() -> DeviceDesc {
     }
 }
 
-func cpuLaunch(kernel: &KernelInfo, _queueHandle: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> Result<()> {
+func cpuLaunch(kernel: &KernelInfo, _queueHandle: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) raises Error {
     if gridIsEmpty(grid) {
-        return Ok(())
+        return
     }
     if kernel.cpuEntry == null<c_void>() {
-        return Err(Error.Unsupported("this kernel has no CPU fallback entry point"))
+        raise Error.Unsupported("this kernel has no CPU fallback entry point")
     }
     let ps = unsafe { resolveParams(kernel, args, argCount) }
 
@@ -1075,7 +1075,7 @@ func cpuLaunch(kernel: &KernelInfo, _queueHandle: uint64, grid: &Grid, args: *co
     if grid.explicitGroups {
         let perGroup = grid.groupSize.x * grid.groupSize.y * grid.groupSize.z
         if perGroup > 1024 {
-            return Err(Error.Unsupported("the grid's group size is larger than the CPU fallback supports"))
+            raise Error.Unsupported("the grid's group size is larger than the CPU fallback supports")
         }
         groups = grid.groups
         groupSize = grid.groupSize
@@ -1114,22 +1114,21 @@ func cpuLaunch(kernel: &KernelInfo, _queueHandle: uint64, grid: &Grid, args: *co
     executeGrid(Clone.clone(&job))
 
     if job.errClaimed.load(Ordering.Relaxed) != 0 {
-        return Err(decodePanic(kernel, &job.errRecord))
+        raise decodePanic(kernel, &job.errRecord)
     }
     for (dst, stageIdx, size) in copyBack.iter() {
         unsafe { copyNonoverlapping(staging[*stageIdx].asPtr(), *dst as *mut uint8, *size) }
     }
-    Ok(())
 }
 
-func cpuAllocBuffer(byteLen: uint, initData: *const uint8) -> Result<(uint64, uint64)> {
+func cpuAllocBuffer(byteLen: uint, initData: *const uint8) raises Error -> (uint64, uint64) {
     let n = if byteLen == 0 { 1 } else { byteLen }
     var data: Vec<uint8> = vec[0; n]
     if initData != null<uint8>() && byteLen > 0 {
         unsafe { copyNonoverlapping(initData, data.asMutPtr(), byteLen) }
     }
     let boxed = Box.new(CpuBufferObj { data: data })
-    Ok((Box.intoRaw(boxed) as uint64, freshId()))
+    (Box.intoRaw(boxed) as uint64, freshId())
 }
 
 func cpuFreeBuffer(handle: uint64) {
@@ -1137,32 +1136,29 @@ func cpuFreeBuffer(handle: uint64) {
     unsafe { let _ = Box.fromRaw(handle as *mut CpuBufferObj) }
 }
 
-func cpuUploadBuffer(handle: uint64, src: *const uint8, byteLen: uint) -> Result<()> {
-    if byteLen == 0 { return Ok(()) }
+func cpuUploadBuffer(handle: uint64, src: *const uint8, byteLen: uint) raises Error {
+    if byteLen == 0 { return }
     unsafe {
         let obj = &mut *(handle as *mut CpuBufferObj)
         copyNonoverlapping(src, obj.data.asMutPtr(), byteLen)
     }
-    Ok(())
 }
 
-func cpuDownloadBuffer(handle: uint64, dst: *mut uint8, byteLen: uint) -> Result<()> {
-    if byteLen == 0 { return Ok(()) }
+func cpuDownloadBuffer(handle: uint64, dst: *mut uint8, byteLen: uint) raises Error {
+    if byteLen == 0 { return }
     unsafe {
         let obj = &*(handle as *const CpuBufferObj)
         copyNonoverlapping(obj.data.asPtr(), dst, byteLen)
     }
-    Ok(())
 }
 
-func cpuCopyBuffer(dstHandle: uint64, srcHandle: uint64, byteLen: uint) -> Result<()> {
-    if byteLen == 0 { return Ok(()) }
+func cpuCopyBuffer(dstHandle: uint64, srcHandle: uint64, byteLen: uint) raises Error {
+    if byteLen == 0 { return }
     unsafe {
         let src = &*(srcHandle as *const CpuBufferObj)
         let dst = &mut *(dstHandle as *mut CpuBufferObj)
         copyNonoverlapping(src.data.asPtr(), dst.data.asMutPtr(), byteLen)
     }
-    Ok(())
 }
 
 func cpuBufferContents(handle: uint64) -> *mut uint8 {
@@ -1170,24 +1166,24 @@ func cpuBufferContents(handle: uint64) -> *mut uint8 {
     unsafe { (*(handle as *mut CpuBufferObj)).data.asMutPtr() }
 }
 
-func cpuCreateQueue() -> Result<uint64> {
-    Ok(CPU_TAG | freshId())
+func cpuCreateQueue() raises Error -> uint64 {
+    CPU_TAG | freshId()
 }
 
-func cpuRecordEvent() -> Result<uint64> {
+func cpuRecordEvent() raises Error -> uint64 {
     let ev = Box.new(CpuEventObj { at: Instant.now() })
-    Ok(CPU_TAG | (Box.intoRaw(ev) as uint64))
+    CPU_TAG | (Box.intoRaw(ev) as uint64)
 }
 
-func cpuEventElapsedNanos(startHandle: uint64, endHandle: uint64) -> Result<uint64> {
+func cpuEventElapsedNanos(startHandle: uint64, endHandle: uint64) raises Error -> uint64 {
     let sPtr = (startHandle & !CPU_TAG) as *const CpuEventObj
     let ePtr = (endHandle & !CPU_TAG) as *const CpuEventObj
     if sPtr == null<CpuEventObj>() || ePtr == null<CpuEventObj>() {
-        return Ok(0)
+        return 0
     }
     unsafe {
         let dur = (*ePtr).at.durationSince((*sPtr).at)
-        Ok(dur.asNanos() as uint64)
+        dur.asNanos() as uint64
     }
 }
 

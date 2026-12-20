@@ -433,6 +433,10 @@ pub fn walk_ty<'v, V: Visitor<'v>>(v: &mut V, t: &'v Ty) {
                 v.visit_param_bound(b);
             }
         }
+        TyKind::Result(ok, err) => {
+            v.visit_ty(ok);
+            v.visit_ty(err);
+        }
         TyKind::Never | TyKind::Infer | TyKind::Err => {}
     }
 }
@@ -613,6 +617,15 @@ pub fn walk_expr<'v, V: Visitor<'v>>(v: &mut V, e: &'v Expr) {
         ExprKind::Match(x, arms, _) => {
             v.visit_expr(x);
             for a in arms {
+                v.visit_arm(a);
+            }
+        }
+        ExprKind::TryExcept(t) => {
+            if let Some(ty) = &t.raises {
+                v.visit_ty(ty);
+            }
+            v.visit_expr(&t.body);
+            for a in &t.arms {
                 v.visit_arm(a);
             }
         }

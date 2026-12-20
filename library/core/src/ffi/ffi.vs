@@ -5,10 +5,9 @@ import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
 import { Hash, Hasher } from "core/hash"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { Error } from "core/error"
 import { Option } from "core/option"
-import { Result } from "core/result"
 import { fromRawParts } from "core/slice"
 import { Utf8Error, fromUtf8 } from "core/str"
 
@@ -42,18 +41,18 @@ implement PartialEq for FromBytesWithNulError {
 }
 implement Eq for FromBytesWithNulError {}
 implement Debug for FromBytesWithNulError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match self {
-            FromBytesWithNulError.InteriorNul(pos) => write(f, "FromBytesWithNulError(InteriorNul({}))", pos)
-            FromBytesWithNulError.NotNulTerminated => f.writeStr("FromBytesWithNulError(NotNulTerminated)")
+            FromBytesWithNulError.InteriorNul(pos) => write(f, "FromBytesWithNulError(InteriorNul({}))", pos)?
+            FromBytesWithNulError.NotNulTerminated => f.writeStr("FromBytesWithNulError(NotNulTerminated)")?
         }
     }
 }
 implement Display for FromBytesWithNulError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match self {
-            FromBytesWithNulError.InteriorNul(pos) => write(f, "data provided contains an interior nul byte at pos {}", pos)
-            FromBytesWithNulError.NotNulTerminated => f.writeStr("data provided is not nul terminated")
+            FromBytesWithNulError.InteriorNul(pos) => write(f, "data provided contains an interior nul byte at pos {}", pos)?
+            FromBytesWithNulError.NotNulTerminated => f.writeStr("data provided is not nul terminated")?
         }
     }
 }
@@ -71,10 +70,10 @@ implement PartialEq for FromBytesUntilNulError {
 }
 implement Eq for FromBytesUntilNulError {}
 implement Debug for FromBytesUntilNulError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr("FromBytesUntilNulError") }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("FromBytesUntilNulError")? }
 }
 implement Display for FromBytesUntilNulError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr("data provided does not contain a nul") }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("data provided does not contain a nul")? }
 }
 implement Error for FromBytesUntilNulError {}
 
@@ -91,34 +90,34 @@ implement CStr {
     }
 
     /// Creates a C string wrapper from a byte slice with a single trailing nul byte.
-    public func fromBytesWithNul<a>(bytes: &a [uint8]) -> Result<&a CStr, FromBytesWithNulError> {
+    public func fromBytesWithNul<a>(bytes: &a [uint8]) raises FromBytesWithNulError -> &a CStr {
         let len = bytes.len()
         if len == 0 {
-            return Result.Err(FromBytesWithNulError.NotNulTerminated)
+            raise FromBytesWithNulError.NotNulTerminated
         }
         var i: uint = 0
         while i + 1 < len {
             if bytes[i] == 0 {
-                return Result.Err(FromBytesWithNulError.InteriorNul(i))
+                raise FromBytesWithNulError.InteriorNul(i)
             }
             i += 1
         }
         if bytes[len - 1] != 0 {
-            return Result.Err(FromBytesWithNulError.NotNulTerminated)
+            raise FromBytesWithNulError.NotNulTerminated
         }
-        Result.Ok(unsafe { CStr.fromPtr(bytes.asPtr()) })
+        unsafe { CStr.fromPtr(bytes.asPtr()) }
     }
 
     /// Creates a C string wrapper from a byte slice containing at least one nul byte.
-    public func fromBytesUntilNul<a>(bytes: &a [uint8]) -> Result<&a CStr, FromBytesUntilNulError> {
+    public func fromBytesUntilNul<a>(bytes: &a [uint8]) raises FromBytesUntilNulError -> &a CStr {
         var i: uint = 0
         while i < bytes.len() {
             if bytes[i] == 0 {
-                return Result.Ok(unsafe { CStr.fromPtr(bytes.asPtr()) })
+                return unsafe { CStr.fromPtr(bytes.asPtr()) }
             }
             i += 1
         }
-        Result.Err(FromBytesUntilNulError)
+        raise FromBytesUntilNulError
     }
 
     /// Returns the inner pointer to this C string.
@@ -152,8 +151,8 @@ implement CStr {
     }
 
     /// Yields a `&string` slice if the `CStr` contains valid UTF-8.
-    public func toStr(&self) -> Result<&string, Utf8Error> {
-        fromUtf8(self.toBytes())
+    public func toStr(&self) raises Utf8Error -> &string {
+        fromUtf8(self.toBytes())?
     }
 }
 
@@ -184,11 +183,11 @@ implement Hash for CStr {
 }
 
 implement Debug for CStr {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeChar('"')?
         for b in self.toBytes().escapeAscii() {
             f.writeChar(b as char)?
         }
-        f.writeChar('"')
+        f.writeChar('"')?
     }
 }

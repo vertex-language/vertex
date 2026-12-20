@@ -7,10 +7,9 @@ import { Copy } from "core/marker"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
 import { Hash, Hasher } from "core/hash"
 import { AsRef, AsMut, TryFrom } from "core/convert"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { Error } from "core/error"
 import { Option } from "core/option"
-import { Result } from "core/result"
 import { FnMut, Drop } from "core/ops"
 import { Iterator, IntoIterator, DoubleEndedIterator, ExactSizeIterator, FusedIterator } from "core/iter"
 import { MaybeUninit, ManuallyDrop, needsDrop } from "core/mem"
@@ -238,10 +237,10 @@ implement Clone for TryFromSliceError {
 }
 implement Copy for TryFromSliceError {}
 implement Debug for TryFromSliceError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr("TryFromSliceError(())") }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("TryFromSliceError(())")? }
 }
 implement Display for TryFromSliceError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr("could not convert slice to array") }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("could not convert slice to array")? }
 }
 implement Error for TryFromSliceError {}
 
@@ -249,9 +248,9 @@ implement Error for TryFromSliceError {}
 /// `N` elements into an array.
 implement<a, T: Copy, const N: uint> TryFrom<&a [T]> for [T; N] {
     type Error = TryFromSliceError
-    func tryFrom(slice: &a [T]) -> Result<[T; N], TryFromSliceError> {
+    func tryFrom(slice: &a [T]) raises TryFromSliceError -> [T; N] {
         if sliceLen(slice) != N {
-            return Result.Err(TryFromSliceError)
+            raise TryFromSliceError
         }
         var out: MaybeUninit<[T; N]> = MaybeUninit.uninit()
         let p = out.asMutPtr() as *mut T
@@ -260,6 +259,6 @@ implement<a, T: Copy, const N: uint> TryFrom<&a [T]> for [T; N] {
             unsafe { p.add(i).write(slice[i]) }
             i += 1
         }
-        Result.Ok(unsafe { out.assumeInit() })
+        unsafe { out.assumeInit() }
     }
 }

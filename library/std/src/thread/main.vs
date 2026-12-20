@@ -9,7 +9,7 @@ import { Result } from "core/result"
 import { Copy, PhantomData } from "core/marker"
 import { Clone } from "core/clone"
 import { PartialEq, Eq } from "core/cmp"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { AtomicUint, Ordering } from "core/sync/atomic"
 
 @cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))
@@ -101,8 +101,8 @@ implement PartialEq for MainThread {
 implement Eq for MainThread {}
 
 implement Debug for MainThread {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("MainThread")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("MainThread")?
     }
 }
 

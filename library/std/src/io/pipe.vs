@@ -109,12 +109,12 @@ func closeRead(pipe: &Mutex<Pipe>) {
     wakeAll(&mut p.writers)
 }
 
-async func readPipe(pipe: &Mutex<Pipe>, buf: &mut [uint8]) -> Result<uint> {
-    pollFn(func(cx: &mut Context) -> Poll<Result<uint>> { pollRead(pipe, cx, buf) }).await
+async func readPipe(pipe: &Mutex<Pipe>, buf: &mut [uint8]) raises Error -> uint {
+    pollFn(func(cx: &mut Context) -> Poll<Result<uint>> { pollRead(pipe, cx, buf) }).await?
 }
 
-async func writePipe(pipe: &Mutex<Pipe>, buf: &[uint8]) -> Result<uint> {
-    pollFn(func(cx: &mut Context) -> Poll<Result<uint>> { pollWrite(pipe, cx, buf) }).await
+async func writePipe(pipe: &Mutex<Pipe>, buf: &[uint8]) raises Error -> uint {
+    pollFn(func(cx: &mut Context) -> Poll<Result<uint>> { pollWrite(pipe, cx, buf) }).await?
 }
 
 /// A one-way in-memory stream: what's written to the `PipeWriter` is read
@@ -151,17 +151,16 @@ implement Drop for PipeWriter {
 }
 
 implement Reader for PipeReader {
-    async func read(&mut self, buf: &mut [uint8]) -> Result<uint> { readPipe(&*self.pipe, buf).await }
+    async func read(&mut self, buf: &mut [uint8]) raises Error -> uint { readPipe(&*self.pipe, buf).await? }
 }
 
 implement Writer for PipeWriter {
-    async func write(&mut self, buf: &[uint8]) -> Result<uint> { writePipe(&*self.pipe, buf).await }
-    async func flush(&mut self) -> Result<()> { CoreResult.Ok(()) }
+    async func write(&mut self, buf: &[uint8]) raises Error -> uint { writePipe(&*self.pipe, buf).await? }
+    async func flush(&mut self) raises Error {}
 
     /// Ends the stream: the reader gets 0 once it has read what's buffered.
-    async func close(&mut self) -> Result<()> {
+    async func close(&mut self) raises Error {
         closeWrite(&*self.pipe)
-        CoreResult.Ok(())
     }
 }
 
@@ -194,15 +193,14 @@ implement DuplexStream {
 }
 
 implement Reader for DuplexStream {
-    async func read(&mut self, buf: &mut [uint8]) -> Result<uint> { readPipe(&*self.reader.pipe, buf).await }
+    async func read(&mut self, buf: &mut [uint8]) raises Error -> uint { readPipe(&*self.reader.pipe, buf).await? }
 }
 
 implement Writer for DuplexStream {
-    async func write(&mut self, buf: &[uint8]) -> Result<uint> { writePipe(&*self.writer.pipe, buf).await }
-    async func flush(&mut self) -> Result<()> { CoreResult.Ok(()) }
-    async func close(&mut self) -> Result<()> {
+    async func write(&mut self, buf: &[uint8]) raises Error -> uint { writePipe(&*self.writer.pipe, buf).await? }
+    async func flush(&mut self) raises Error {}
+    async func close(&mut self) raises Error {
         closeWrite(&*self.writer.pipe)
-        CoreResult.Ok(())
     }
 }
 
@@ -210,15 +208,14 @@ implement Writer for DuplexStream {
 // (as `copyBidirectional` does).
 
 implement<a> Reader for &a DuplexStream {
-    async func read(&mut self, buf: &mut [uint8]) -> Result<uint> { readPipe(&*self.reader.pipe, buf).await }
+    async func read(&mut self, buf: &mut [uint8]) raises Error -> uint { readPipe(&*self.reader.pipe, buf).await? }
 }
 
 implement<a> Writer for &a DuplexStream {
-    async func write(&mut self, buf: &[uint8]) -> Result<uint> { writePipe(&*self.writer.pipe, buf).await }
-    async func flush(&mut self) -> Result<()> { CoreResult.Ok(()) }
-    async func close(&mut self) -> Result<()> {
+    async func write(&mut self, buf: &[uint8]) raises Error -> uint { writePipe(&*self.writer.pipe, buf).await? }
+    async func flush(&mut self) raises Error {}
+    async func close(&mut self) raises Error {
         closeWrite(&*self.writer.pipe)
-        CoreResult.Ok(())
     }
 }
 
@@ -233,18 +230,18 @@ implement<a> Writer for &a DuplexStream {
 /// ```
 /// let (up, down) = io.copyBidirectional(&client, &upstream).await?
 /// ```
-public async func copyBidirectional<a, A, B>(a: &a A, b: &a B) -> Result<(uint64, uint64)>
+public async func copyBidirectional<a, A, B>(a: &a A, b: &a B) raises Error -> (uint64, uint64)
     where &a A: Reader + Writer, &a B: Reader + Writer
 {
     var aRead = a
     var aWrite = a
     var bRead = b
     var bWrite = b
-    tryJoin2(oneWay(&mut aRead, &mut bWrite), oneWay(&mut bRead, &mut aWrite)).await
+    tryJoin2(oneWay(&mut aRead, &mut bWrite), oneWay(&mut bRead, &mut aWrite)).await?
 }
 
-async func oneWay<R: Reader, W: Writer>(r: &mut R, w: &mut W) -> Result<uint64> {
+async func oneWay<R: Reader, W: Writer>(r: &mut R, w: &mut W) raises Error -> uint64 {
     let n = copy(r, w).await?
     w.close().await?
-    CoreResult.Ok(n)
+    n
 }

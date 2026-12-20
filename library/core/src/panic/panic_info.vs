@@ -2,7 +2,7 @@
 
 package panic
 
-import { Display, Formatter, FormatArguments, Result } from "core/fmt"
+import { Display, Formatter, FormatArguments, Error } from "core/fmt"
 
 /// A panic's message and where it happened, passed to the
 /// `@panicHandler` function.
@@ -30,10 +30,10 @@ implement PanicInfo {
 /// `panicked at file:line:column:` and the message on the next line, as
 /// Rust's `PanicInfo` displays.
 implement Display for PanicInfo {
-    func fmt(&self, f: &mut Formatter) -> Result {
+    func fmt(&self, f: &mut Formatter) raises Error {
         f.writeStr("panicked at ")?
         Display.fmt(self.location, f)?
         f.writeStr(":\n")?
-        f.writeFmt(self.message)
+        f.writeFmt(self.message)?
     }
 }

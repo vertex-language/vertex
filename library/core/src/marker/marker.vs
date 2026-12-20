@@ -4,7 +4,7 @@ package marker
 import { Clone } from "core/clone"
 import { Eq, Ord, Ordering, PartialEq, PartialOrd } from "core/cmp"
 import { Default } from "core/default"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { Hash, Hasher } from "core/hash"
 import { Option } from "core/option"
 
@@ -61,7 +61,7 @@ implement<T> Hash for PhantomData<T> {
 }
 
 implement<T> Debug for PhantomData<T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr("PhantomData") }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("PhantomData")? }
 }
 
 /// A marker type which does not implement `Unpin`.

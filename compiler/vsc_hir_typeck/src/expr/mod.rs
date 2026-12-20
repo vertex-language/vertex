@@ -128,19 +128,25 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                     _ => None,
                 };
                 let (_, may_break) = self.with_breakable(e.hir_id, target, || self.check_block(body, Expectation::HasType(tcx.types.unit)));
+                // A `break` gets past whatever diverges in the body.
+                if may_break {
+                    self.diverges.set(false);
+                }
                 match (source, may_break) {
                     (hir::LoopSource::Loop, true) => target.unwrap(),
                     (hir::LoopSource::Loop, false) => tcx.types.never,
                     _ => tcx.types.unit,
                 }
             }
-            hir::ExprKind::Match(scrutinee, arms, _) => self.check_match(scrutinee, arms, expected),
+            hir::ExprKind::Match(scrutinee, arms, source) => self.check_match(scrutinee, arms, *source, expected),
+            hir::ExprKind::TryExcept(t) => self.check_try_except(t, expected),
             hir::ExprKind::Closure(c) => self.check_closure(e, c, expected),
             hir::ExprKind::Block(b, label) => {
                 if label.is_some() {
                     let target = expected.only_has_type().unwrap_or_else(|| self.infcx.next_ty_var());
                     let (ty, may_break) = self.with_breakable(e.hir_id, Some(target), || self.check_block(b, expected));
                     if may_break {
+                        self.diverges.set(false);
                         if self.try_coerce(None, ty, target).is_err() {
                             self.report_mismatch(b.span, target, ty);
                         }

@@ -8,6 +8,28 @@ use vsc_hir::*;
 use super::{PREC_LOWEST, PREC_POSTFIX, PREC_PREFIX, Printer, expr_prec, prec};
 
 impl<'a> Printer<'a> {
+    fn match_expr(&mut self, scrutinee: &Expr, arms: &[Arm]) {
+        self.w("match ");
+        self.expr(scrutinee);
+        self.w(" {");
+        self.indent += 1;
+        for arm in arms {
+            self.nl();
+            self.attrs(arm.hir_id);
+            self.pat(&arm.pat);
+            if let Some(g) = &arm.guard {
+                self.w(" if ");
+                self.expr(g);
+            }
+            self.w(" => ");
+            self.expr(&arm.body);
+            self.w(",");
+        }
+        self.indent -= 1;
+        self.nl();
+        self.w("}");
+    }
+
     // -----------------------------------------------------------------------
     // Expressions
     // -----------------------------------------------------------------------
@@ -123,27 +145,8 @@ impl<'a> Printer<'a> {
                 self.w("loop ");
                 self.block(body);
             }
-            ExprKind::Match(scrutinee, arms, _) => {
-                self.w("match ");
-                self.expr(scrutinee);
-                self.w(" {");
-                self.indent += 1;
-                for arm in arms {
-                    self.nl();
-                    self.attrs(arm.hir_id);
-                    self.pat(&arm.pat);
-                    if let Some(g) = &arm.guard {
-                        self.w(" if ");
-                        self.expr(g);
-                    }
-                    self.w(" => ");
-                    self.expr(&arm.body);
-                    self.w(",");
-                }
-                self.indent -= 1;
-                self.nl();
-                self.w("}");
-            }
+            ExprKind::Match(scrutinee, arms, _) => self.match_expr(scrutinee, arms),
+            ExprKind::TryExcept(t) => self.match_expr(&t.body, &t.arms),
             ExprKind::Closure(c) => {
                 let body = self.krate.body(c.body);
                 match c.kind {

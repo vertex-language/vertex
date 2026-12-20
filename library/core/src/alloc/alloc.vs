@@ -4,8 +4,7 @@ package alloc
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { PartialEq, Eq } from "core/cmp"
-import { Result } from "core/result"
-import { Display, Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Display, Debug, Formatter, Error as FmtError } from "core/fmt"
 import { sizeOf, alignOf, sizeOfVal, alignOfVal } from "core/mem"
 import { copyNonoverlapping, writeBytes } from "core/ptr"
 
@@ -23,14 +22,14 @@ implement PartialEq for LayoutError {
 implement Eq for LayoutError {}
 
 implement Debug for LayoutError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("LayoutError")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("LayoutError")?
     }
 }
 
 implement Display for LayoutError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("invalid parameters to Layout.fromSizeAlign")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("invalid parameters to Layout.fromSizeAlign")?
     }
 }
 
@@ -52,12 +51,12 @@ implement PartialEq for Layout {
 implement Eq for Layout {}
 
 implement Debug for Layout {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr("Layout { size: ")?
         Display.fmt(&self.size, f)?
         f.writeStr(", align: ")?
         Display.fmt(&self.align, f)?
-        f.writeStr(" }")
+        f.writeStr(" }")?
     }
 }
 
@@ -66,21 +65,21 @@ func isPowerOfTwo(x: uint) -> bool {
 }
 
 implement Layout {
-    /// Constructs a `Layout` from a given `size` and `align`, or returns
-    /// `Err(LayoutError)` if any of the following conditions are not met:
+    /// Constructs a `Layout` from a given `size` and `align`, or raises
+    /// `LayoutError` if any of the following conditions are not met:
     /// - `align` must not be zero,
     /// - `align` must be a power of two,
     /// - `size`, when rounded up to the nearest multiple of `align`, must not
     ///   overflow `int` (i.e. `isize::MAX`).
-    public func fromSizeAlign(size: uint, align: uint) -> Result<Layout, LayoutError> {
+    public func fromSizeAlign(size: uint, align: uint) raises LayoutError -> Layout {
         if !isPowerOfTwo(align) {
-            return Result.Err(LayoutError)
+            raise LayoutError
         }
         let maxSize = ((!(0 as uint)) >> 1) - (align - 1)
         if size > maxSize {
-            return Result.Err(LayoutError)
+            raise LayoutError
         }
-        Result.Ok(Layout { size, align })
+        Layout { size, align }
     }
 
     /// Creates a layout, bypassing all checks.
@@ -100,17 +99,17 @@ implement Layout {
     }
 
     /// Constructs a `Layout` describing the record for `[T; n]`.
-    public func array<T>(n: uint) -> Result<Layout, LayoutError> {
+    public func array<T>(n: uint) raises LayoutError -> Layout {
         let elemSize = sizeOf<T>()
         let align = alignOf<T>()
         if elemSize == 0 {
-            return Result.Ok(Layout { size: 0, align })
+            return Layout { size: 0, align }
         }
         let maxElems = (((!(0 as uint)) >> 1) - (align - 1)) / elemSize
         if n > maxElems {
-            return Result.Err(LayoutError)
+            raise LayoutError
         }
-        Result.Ok(Layout { size: elemSize * n, align })
+        Layout { size: elemSize * n, align }
     }
 
     /// The minimum size in bytes for a memory block of this layout.

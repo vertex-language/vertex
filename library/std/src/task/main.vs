@@ -15,7 +15,7 @@ import { Result } from "core/result"
 import { Send, Sync } from "core/marker"
 import { Clone } from "core/clone"
 import { Future } from "core/future"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { Arc } from "alloc/sync"
 import { Mutex as SyncMutex, OnceLock } from "std/sync"
 import { Instant } from "std/time"
@@ -38,14 +38,14 @@ public trait MainLoop: Sync {
 public struct AlreadySet
 
 implement Debug for AlreadySet {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("AlreadySet")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("AlreadySet")?
     }
 }
 
 implement Display for AlreadySet {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("a main loop is already installed")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("a main loop is already installed")?
     }
 }
 
@@ -128,14 +128,13 @@ func leaveMainReactor() {
 
 /// Installs the host loop that owns the main thread. `window` calls this
 /// once, the first time it is used. Fails if a loop is already installed.
-public func setMainLoop(host: &static dyn MainLoop) -> Result<(), AlreadySet> {
+public func setMainLoop(host: &static dyn MainLoop) raises AlreadySet {
     match MAIN_LOOP.set(host) {
         Result.Ok(_) => {
             // The main thread may be asleep on its parker; move it to the host.
             mainState().parker.unpark()
-            Result.Ok(())
         }
-        Result.Err(_) => Result.Err(AlreadySet)
+        Result.Err(_) => raise AlreadySet
     }
 }
 

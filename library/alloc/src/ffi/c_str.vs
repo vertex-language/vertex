@@ -7,7 +7,7 @@ import { Clone } from "core/clone"
 import { Default } from "core/default"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
 import { Hash, Hasher } from "core/hash"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { Error } from "core/error"
 import { Deref } from "core/ops"
 import { Option } from "core/option"
@@ -48,14 +48,14 @@ implement PartialEq for NulError {
 implement Eq for NulError {}
 
 implement Debug for NulError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        write(f, "NulError({}, {:?})", self.pos, self.data)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        write(f, "NulError({}, {:?})", self.pos, self.data)?
     }
 }
 
 implement Display for NulError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        write(f, "nul byte found in provided data at position: {}", self.pos)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        write(f, "nul byte found in provided data at position: {}", self.pos)?
     }
 }
 
@@ -80,14 +80,14 @@ implement IntoStringError {
 }
 
 implement Debug for IntoStringError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        write(f, "IntoStringError({:?})", self.error)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        write(f, "IntoStringError({:?})", self.error)?
     }
 }
 
 implement Display for IntoStringError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("C string contained non-utf8 bytes")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("C string contained non-utf8 bytes")?
     }
 }
 
@@ -101,24 +101,24 @@ public struct CString {
 
 implement CString {
     /// Creates a new C-compatible string from a byte slice, checking for interior nul bytes.
-    public func new(bytes: &[uint8]) -> Result<CString, NulError> {
+    public func new(bytes: &[uint8]) raises NulError -> CString {
         var v: Vec<uint8> = Vec.withCapacity(bytes.len() + 1)
         var i: uint = 0
         while i < bytes.len() {
             if bytes[i] == 0 {
                 v.extendFromSlice(bytes)
-                return Result.Err(NulError { pos: i, data: v })
+                raise NulError { pos: i, data: v }
             }
             i += 1
         }
         v.extendFromSlice(bytes)
         v.push(0)
-        Result.Ok(CString { inner: v })
+        CString { inner: v }
     }
 
     /// Creates a new `CString` from a UTF-8 string slice, checking for interior nul bytes.
-    public func fromStr(s: &string) -> Result<CString, NulError> {
-        CString.new(s.asBytes())
+    public func fromStr(s: &string) raises NulError -> CString {
+        CString.new(s.asBytes())?
     }
 
     /// Extracts a `CStr` slice containing the entire string.
@@ -154,16 +154,16 @@ implement CString {
     }
 
     /// Converts the `CString` into a `String` if it contains valid UTF-8.
-    public func intoString(self) -> Result<String, IntoStringError> {
+    public func intoString(self) raises IntoStringError -> String {
         match self.asCStr().toStr() {
             Result.Ok(_) => {
                 let bytes = self.intoBytes()
                 match String.fromUtf8(bytes) {
-                    Result.Ok(s) => Result.Ok(s)
+                    Result.Ok(s) => s
                     Result.Err(_) => unreachable()
                 }
             }
-            Result.Err(e) => Result.Err(IntoStringError { inner: self, error: e })
+            Result.Err(e) => raise IntoStringError { inner: self, error: e }
         }
     }
 }
@@ -217,7 +217,7 @@ implement Hash for CString {
 }
 
 implement Debug for CString {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        Debug.fmt(self.asCStr(), f)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        Debug.fmt(self.asCStr(), f)?
     }
 }

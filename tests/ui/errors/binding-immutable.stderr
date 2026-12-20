@@ -1,0 +1,10 @@
+error[E0384]: cannot assign twice to immutable variable `err`
+ --> $DIR/binding-immutable.vs:9:9
+  |
+9 |         err = "other".toString() //~ ERROR cannot assign twice to immutable variable `err`
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: consider making this binding mutable with `var`
+
+error: aborting due to 1 previous error
+

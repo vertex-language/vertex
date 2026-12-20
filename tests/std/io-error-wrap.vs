@@ -5,7 +5,7 @@ package main
 
 import { Error, ErrorKind } from "io"
 import { Error as StdError } from "error"
-import { Display, Formatter, Result as FmtResult } from "fmt"
+import { Display, Formatter, Error as FmtError } from "fmt"
 
 @derive(Debug)
 struct Alert {
@@ -13,8 +13,8 @@ struct Alert {
 }
 
 implement Display for Alert {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("handshake failure")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("handshake failure")?
     }
 }
 

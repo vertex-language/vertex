@@ -25,12 +25,11 @@
 package macros
 
 import { Option } from "core/option"
-import { Result as CoreResult } from "core/result"
 import { Clone } from "core/clone"
 import { Default } from "core/default"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
 import { Hash, Hasher } from "core/hash"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { From } from "core/convert"
 import { Iterator, IntoIterator, FromIterator, Extend } from "core/iter"
 import { FromStr, Str } from "core/str"
@@ -84,9 +83,9 @@ implement Span {
 }
 
 implement Debug for Span {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr("#")?
-        Display.fmt(&self.id, f)
+        Display.fmt(&self.id, f)?
     }
 }
 
@@ -207,8 +206,8 @@ implement FromStr for TokenStream {
     type Err = LexError
 
     /// Lexes Vertex source, as the compiler does. Spans are `callSite()`.
-    func fromStr(src: &string) -> CoreResult<TokenStream, LexError> {
-        lex(src)
+    func fromStr(src: &string) raises LexError -> TokenStream {
+        lex(src)?
     }
 }
 
@@ -216,17 +215,17 @@ implement Display for TokenStream {
     /// The tokens as source text: a space between tokens, none after a
     /// `Joint` punctuation mark, and a line break before a token that
     /// starts a line. It lexes back to the same tokens.
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         var out = String.new()
         printTrees(self.trees.asSlice(), &mut out)
-        f.writeStr(out.asStr())
+        f.writeStr(out.asStr())?
     }
 }
 
 implement Debug for TokenStream {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr("TokenStream ")?
-        f.debugList().entries(self.trees.iter()).finish()
+        f.debugList().entries(self.trees.iter()).finish()?
     }
 }
 
@@ -341,24 +340,24 @@ implement From<Literal> for TokenTree {
 }
 
 implement Display for TokenTree {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         var out = String.new()
         var one: Vec<TokenTree> = Vec.new()
         var t = self.clone()
         t.setStartsLine(false)
         one.push(t)
         printTrees(one.asSlice(), &mut out)
-        f.writeStr(out.asStr())
+        f.writeStr(out.asStr())?
     }
 }
 
 implement Debug for TokenTree {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match self {
-            TokenTree.Group(g) => Debug.fmt(g, f)
-            TokenTree.Ident(i) => Debug.fmt(i, f)
-            TokenTree.Punct(p) => Debug.fmt(p, f)
-            TokenTree.Literal(l) => Debug.fmt(l, f)
+            TokenTree.Group(g) => Debug.fmt(g, f)?
+            TokenTree.Ident(i) => Debug.fmt(i, f)?
+            TokenTree.Punct(p) => Debug.fmt(p, f)?
+            TokenTree.Literal(l) => Debug.fmt(l, f)?
         }
     }
 }
@@ -438,14 +437,14 @@ implement Group {
 }
 
 implement Display for Group {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        Display.fmt(&TokenTree.Group(self.clone()), f)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        Display.fmt(&TokenTree.Group(self.clone()), f)?
     }
 }
 
 implement Debug for Group {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.debugStruct("Group").field("delimiter", &self.delimiter).field("stream", &self.stream).field("span", &self.span).finish()
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.debugStruct("Group").field("delimiter", &self.delimiter).field("stream", &self.stream).field("span", &self.span).finish()?
     }
 }
 
@@ -495,19 +494,19 @@ implement Ident {
 }
 
 implement Display for Ident {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         if self.raw {
             f.writeStr("r#")?
         }
-        f.writeStr(self.name.asStr())
+        f.writeStr(self.name.asStr())?
     }
 }
 
 implement Debug for Ident {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr("Ident(")?
         Display.fmt(self, f)?
-        f.writeStr(")")
+        f.writeStr(")")?
     }
 }
 
@@ -598,12 +597,12 @@ implement PartialEq<char> for Punct {
 }
 
 implement Display for Punct {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeChar(self.ch) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeChar(self.ch)? }
 }
 
 implement Debug for Punct {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.debugStruct("Punct").field("char", &self.ch).field("spacing", &self.spacing).finish()
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.debugStruct("Punct").field("char", &self.ch).field("spacing", &self.spacing).finish()?
     }
 }
 
@@ -747,7 +746,7 @@ implement FromStr for Literal {
     type Err = LexError
 
     /// One literal, optionally negative: `-1`, `"x"`.
-    func fromStr(src: &string) -> CoreResult<Literal, LexError> {
+    func fromStr(src: &string) raises LexError -> Literal {
         let stream = lex(src)?
         let trees = stream.trees
         if trees.len() == 1 {
@@ -755,7 +754,7 @@ implement FromStr for Literal {
                 TokenTree.Literal(l) => {
                     var l = l.clone()
                     l.startsLine = false
-                    return CoreResult.Ok(l)
+                    return l
                 }
                 _ => {}
             }
@@ -765,24 +764,24 @@ implement FromStr for Literal {
                 (TokenTree.Punct(p), TokenTree.Literal(l)) if p.ch == '-' => {
                     var text = String.from("-")
                     text.pushStr(l.text.asStr())
-                    return CoreResult.Ok(Literal.plain(text))
+                    return Literal.plain(text)
                 }
                 _ => {}
             }
         }
-        CoreResult.Err(LexError { message: String.from("expected one literal") })
+        raise LexError { message: String.from("expected one literal") }
     }
 }
 
 implement Display for Literal {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr(self.text.asStr()) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr(self.text.asStr())? }
 }
 
 implement Debug for Literal {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr("Literal(")?
         f.writeStr(self.text.asStr())?
-        f.writeStr(")")
+        f.writeStr(")")?
     }
 }
 
@@ -876,7 +875,7 @@ implement LexError {
 }
 
 implement Display for LexError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr(self.message.asStr()) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr(self.message.asStr())? }
 }
 
 implement CoreError for LexError {}

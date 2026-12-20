@@ -55,6 +55,8 @@ pub fn lower_to_hir(psess: &ParseSess, krate: &ast::Crate, resolver: &ResolverOu
         bodies: FxHashMap::default(),
         attrs: FxHashMap::default(),
         loop_scope: None,
+        body_raises: false,
+        catch_scope: None,
         self_res: None,
         pat_var: false,
         assoc_children: None,
@@ -84,6 +86,12 @@ pub(crate) struct LoweringContext<'a> {
     /// The innermost loop, the target of an unlabeled `break` or `continue`.
     /// Function literals, `async` blocks and constants start a new scope.
     pub(crate) loop_scope: Option<HirId>,
+    /// Whether the function or function literal being lowered has `raises`,
+    /// so `return v` returns `Ok(v)`.
+    pub(crate) body_raises: bool,
+    /// The innermost `try` whose body this is: where `?` and `raise` go.
+    /// Without one, they leave the function.
+    pub(crate) catch_scope: Option<CatchScope>,
     /// What `Self` means here, for `self` parameters written without a type.
     pub(crate) self_res: Option<HirRes>,
     /// Lowering the pattern of a `var` declaration: every binding is mutable
@@ -92,6 +100,17 @@ pub(crate) struct LoweringContext<'a> {
     /// (parent, name) → definition, for associated items named through a
     /// qualified path. Built on first use.
     assoc_children: Option<FxHashMap<(LocalDefId, Symbol), LocalDefId>>,
+}
+
+/// A `try` whose body is being lowered.
+#[derive(Clone, Copy)]
+pub(crate) struct CatchScope {
+    /// The labeled block that `?` and `raise` break out of.
+    pub(crate) target: HirId,
+    /// `try raises E`: each error is converted to `E` with `From`.
+    pub(crate) converts: bool,
+    /// Whether a `?` or `raise` has gone there.
+    pub(crate) can_raise: bool,
 }
 
 impl<'a> LoweringContext<'a> {
@@ -117,6 +136,8 @@ impl<'a> LoweringContext<'a> {
         let saved_bodies = mem::take(&mut self.bodies);
         let saved_attrs = mem::take(&mut self.attrs);
         let saved_loop = self.loop_scope.take();
+        let saved_raises = mem::replace(&mut self.body_raises, false);
+        let saved_catch = self.catch_scope.take();
 
         self.node_id_to_local_id.insert(owner_node, ItemLocalId::ZERO);
         let node = f(self);
@@ -130,6 +151,8 @@ impl<'a> LoweringContext<'a> {
         self.bodies = saved_bodies;
         self.attrs = saved_attrs;
         self.loop_scope = saved_loop;
+        self.body_raises = saved_raises;
+        self.catch_scope = saved_catch;
     }
 
     /// A fresh id, for a node the AST doesn't have (desugarings).
@@ -167,16 +190,20 @@ impl<'a> LoweringContext<'a> {
 
     pub(crate) fn record_body(&mut self, params: Vec<hir::Param>, value: hir::Expr) -> hir::BodyId {
         let id = hir::BodyId { hir_id: value.hir_id };
-        self.bodies.insert(value.hir_id.local_id, hir::Body { params, value });
+        self.bodies.insert(value.hir_id.local_id, hir::Body { params, value, raises: self.body_raises });
         id
     }
 
-    /// Runs `f` outside every loop: for function literals, `async` blocks
-    /// and constants, which `break` can't leave.
+    /// Runs `f` outside every loop and `try`: for function literals, `async`
+    /// blocks and constants, which `break`, `?` and `return` can't leave.
     pub(crate) fn with_new_scopes<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let saved = self.loop_scope.take();
+        let saved_raises = mem::replace(&mut self.body_raises, false);
+        let saved_catch = self.catch_scope.take();
         let r = f(self);
         self.loop_scope = saved;
+        self.body_raises = saved_raises;
+        self.catch_scope = saved_catch;
         r
     }
 
@@ -361,9 +388,27 @@ impl<'a> LoweringContext<'a> {
     // Function signatures
     // -----------------------------------------------------------------------
 
-    /// The declaration of a function, method, function literal or function
-    /// type.
+    /// `raises err -> ok`.
+    fn ty_result(&mut self, ok: hir::Ty, err: &ast::Ty) -> hir::Ty {
+        let err = self.lower_ty(err);
+        let span = err.span.to(ok.span);
+        hir::Ty { hir_id: self.next_id(), kind: hir::TyKind::Result(Box::new(ok), Box::new(err)), span }
+    }
+
+    /// The declaration of a function, method or function type, where a
+    /// missing `-> T` means `()`.
     pub(crate) fn lower_fn_decl(&mut self, decl: &ast::FnDecl) -> hir::FnDecl {
+        self.lower_fn_decl_with(decl, hir::TyKind::Tup(Vec::new()))
+    }
+
+    /// The declaration of a function literal, where a missing `-> T` is
+    /// inferred.
+    pub(crate) fn lower_closure_decl(&mut self, decl: &ast::FnDecl) -> hir::FnDecl {
+        self.lower_fn_decl_with(decl, hir::TyKind::Infer)
+    }
+
+    /// `default_ok` is the success type of `raises E` without a `-> T`.
+    fn lower_fn_decl_with(&mut self, decl: &ast::FnDecl, default_ok: hir::TyKind) -> hir::FnDecl {
         let c_variadic = decl.c_variadic();
         let mut inputs = Vec::with_capacity(decl.inputs.len());
         for p in &decl.inputs {
@@ -375,6 +420,16 @@ impl<'a> LoweringContext<'a> {
         let output = match &decl.output {
             ast::FnRetTy::Default(span) => hir::FnRetTy::DefaultReturn(*span),
             ast::FnRetTy::Ty(t) => hir::FnRetTy::Return(self.lower_ty(t)),
+        };
+        let output = match &decl.raises {
+            Some(err) => {
+                let ok = match output {
+                    hir::FnRetTy::Return(t) => t,
+                    hir::FnRetTy::DefaultReturn(span) => hir::Ty { hir_id: self.next_id(), kind: default_ok, span },
+                };
+                hir::FnRetTy::Return(self.ty_result(ok, err))
+            }
+            None => output,
         };
         let implicit_self = match decl.inputs.first() {
             Some(p) if p.flat_receiver => hir::ImplicitSelfKind::Explicit,
@@ -449,7 +504,7 @@ impl<'a> LoweringContext<'a> {
             let value = match (body, async_coro_def) {
                 (Some(b), Some(coro_def)) => {
                     let inner_body = this.with_new_scopes(|inner| {
-                        let inner_val = inner.lower_block_expr(b);
+                        let inner_val = inner.lower_fn_block(decl, b);
                         inner.record_body(Vec::new(), inner_val)
                     });
                     let fn_decl = hir::FnDecl {
@@ -472,11 +527,25 @@ impl<'a> LoweringContext<'a> {
                         span: b.span,
                     }
                 }
-                (Some(b), None) => this.lower_block_expr(b),
+                (Some(b), None) => this.lower_fn_block(decl, b),
                 (None, _) => this.expr_err(span),
             };
             this.record_body(params, value)
         })
+    }
+
+    /// The block of a function's body. With `raises`, its value is the
+    /// success value: `{ … }` is `Ok({ … })`.
+    fn lower_fn_block(&mut self, decl: &ast::FnDecl, b: &ast::Block) -> hir::Expr {
+        self.body_raises = decl.raises.is_some();
+        let value = self.lower_block_expr(b);
+        self.wrap_success(value)
+    }
+
+    /// What a body's success value evaluates to: `Ok(value)` if it has
+    /// `raises`, else the value itself.
+    pub(crate) fn wrap_success(&mut self, value: hir::Expr) -> hir::Expr {
+        if self.body_raises { self.expr_call_lang_item_fn(value.span, hir::LangItem::ResultOk, vec![value]) } else { value }
     }
 
     pub(crate) fn lower_param(&mut self, p: &ast::Param) -> hir::Param {
@@ -682,6 +751,10 @@ impl<'a> LoweringContext<'a> {
                 let output = match &p.output {
                     ast::FnRetTy::Ty(t) => self.lower_ty(t),
                     ast::FnRetTy::Default(span) => hir::Ty { hir_id: self.next_id(), kind: hir::TyKind::Tup(Vec::new()), span: *span },
+                };
+                let output = match &p.raises {
+                    Some(err) => self.ty_result(output, err),
+                    None => output,
                 };
                 let output_span = output.span;
                 let constraint = hir::AssocItemConstraint {

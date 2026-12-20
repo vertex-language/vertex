@@ -11,9 +11,8 @@ import { Clone } from "core/clone"
 import { Eq, PartialEq } from "core/cmp"
 import { From, Infallible, TryFrom } from "core/convert"
 import { Error } from "core/error"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { Copy } from "core/marker"
-import { Result } from "core/result"
 
 /// The error from a checked conversion between integer types
 /// (`int32.tryFrom(300 as int64)`).
@@ -32,14 +31,14 @@ implement PartialEq for TryFromIntError {
 implement Eq for TryFromIntError {}
 
 implement Debug for TryFromIntError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("TryFromIntError(())")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("TryFromIntError(())")?
     }
 }
 
 implement Display for TryFromIntError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("out of range integral type conversion attempted")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("out of range integral type conversion attempted")?
     }
 }
 
@@ -53,8 +52,8 @@ implement From<int8> for int16 {
 
 implement TryFrom<int8> for int16 {
     type Error = Infallible
-    func tryFrom(value: int8) -> Result<int16, Infallible> {
-        Result.Ok(value as int16)
+    func tryFrom(value: int8) raises Infallible -> int16 {
+        value as int16
     }
 }
 
@@ -66,8 +65,8 @@ implement From<int8> for int32 {
 
 implement TryFrom<int8> for int32 {
     type Error = Infallible
-    func tryFrom(value: int8) -> Result<int32, Infallible> {
-        Result.Ok(value as int32)
+    func tryFrom(value: int8) raises Infallible -> int32 {
+        value as int32
     }
 }
 
@@ -79,8 +78,8 @@ implement From<int8> for int64 {
 
 implement TryFrom<int8> for int64 {
     type Error = Infallible
-    func tryFrom(value: int8) -> Result<int64, Infallible> {
-        Result.Ok(value as int64)
+    func tryFrom(value: int8) raises Infallible -> int64 {
+        value as int64
     }
 }
 
@@ -92,8 +91,8 @@ implement From<int8> for int128 {
 
 implement TryFrom<int8> for int128 {
     type Error = Infallible
-    func tryFrom(value: int8) -> Result<int128, Infallible> {
-        Result.Ok(value as int128)
+    func tryFrom(value: int8) raises Infallible -> int128 {
+        value as int128
     }
 }
 
@@ -105,48 +104,48 @@ implement From<int8> for int {
 
 implement TryFrom<int8> for int {
     type Error = Infallible
-    func tryFrom(value: int8) -> Result<int, Infallible> {
-        Result.Ok(value as int)
+    func tryFrom(value: int8) raises Infallible -> int {
+        value as int
     }
 }
 
 implement TryFrom<int8> for uint8 {
     type Error = TryFromIntError
-    func tryFrom(value: int8) -> Result<uint8, TryFromIntError> {
+    func tryFrom(value: int8) raises TryFromIntError -> uint8 {
         let r = value as uint8
-        if (r as int8) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int8) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int8> for uint16 {
     type Error = TryFromIntError
-    func tryFrom(value: int8) -> Result<uint16, TryFromIntError> {
+    func tryFrom(value: int8) raises TryFromIntError -> uint16 {
         let r = value as uint16
-        if (r as int8) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int8) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int8> for uint32 {
     type Error = TryFromIntError
-    func tryFrom(value: int8) -> Result<uint32, TryFromIntError> {
+    func tryFrom(value: int8) raises TryFromIntError -> uint32 {
         let r = value as uint32
-        if (r as int8) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int8) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int8> for uint64 {
     type Error = TryFromIntError
-    func tryFrom(value: int8) -> Result<uint64, TryFromIntError> {
+    func tryFrom(value: int8) raises TryFromIntError -> uint64 {
         let r = value as uint64
-        if (r as int8) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int8) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int8> for uint128 {
     type Error = TryFromIntError
-    func tryFrom(value: int8) -> Result<uint128, TryFromIntError> {
+    func tryFrom(value: int8) raises TryFromIntError -> uint128 {
         let r = value as uint128
-        if (r as int8) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int8) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
@@ -158,16 +157,16 @@ implement From<int8> for uint {
 
 implement TryFrom<int8> for uint {
     type Error = Infallible
-    func tryFrom(value: int8) -> Result<uint, Infallible> {
-        Result.Ok(value as uint)
+    func tryFrom(value: int8) raises Infallible -> uint {
+        value as uint
     }
 }
 
 implement TryFrom<int16> for int8 {
     type Error = TryFromIntError
-    func tryFrom(value: int16) -> Result<int8, TryFromIntError> {
+    func tryFrom(value: int16) raises TryFromIntError -> int8 {
         let r = value as int8
-        if (r as int16) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int16) == value { r } else { raise TryFromIntError }
     }
 }
 
@@ -179,8 +178,8 @@ implement From<int16> for int32 {
 
 implement TryFrom<int16> for int32 {
     type Error = Infallible
-    func tryFrom(value: int16) -> Result<int32, Infallible> {
-        Result.Ok(value as int32)
+    func tryFrom(value: int16) raises Infallible -> int32 {
+        value as int32
     }
 }
 
@@ -192,8 +191,8 @@ implement From<int16> for int64 {
 
 implement TryFrom<int16> for int64 {
     type Error = Infallible
-    func tryFrom(value: int16) -> Result<int64, Infallible> {
-        Result.Ok(value as int64)
+    func tryFrom(value: int16) raises Infallible -> int64 {
+        value as int64
     }
 }
 
@@ -205,8 +204,8 @@ implement From<int16> for int128 {
 
 implement TryFrom<int16> for int128 {
     type Error = Infallible
-    func tryFrom(value: int16) -> Result<int128, Infallible> {
-        Result.Ok(value as int128)
+    func tryFrom(value: int16) raises Infallible -> int128 {
+        value as int128
     }
 }
 
@@ -218,72 +217,72 @@ implement From<int16> for int {
 
 implement TryFrom<int16> for int {
     type Error = Infallible
-    func tryFrom(value: int16) -> Result<int, Infallible> {
-        Result.Ok(value as int)
+    func tryFrom(value: int16) raises Infallible -> int {
+        value as int
     }
 }
 
 implement TryFrom<int16> for uint8 {
     type Error = TryFromIntError
-    func tryFrom(value: int16) -> Result<uint8, TryFromIntError> {
+    func tryFrom(value: int16) raises TryFromIntError -> uint8 {
         let r = value as uint8
-        if (r as int16) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int16) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int16> for uint16 {
     type Error = TryFromIntError
-    func tryFrom(value: int16) -> Result<uint16, TryFromIntError> {
+    func tryFrom(value: int16) raises TryFromIntError -> uint16 {
         let r = value as uint16
-        if (r as int16) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int16) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int16> for uint32 {
     type Error = TryFromIntError
-    func tryFrom(value: int16) -> Result<uint32, TryFromIntError> {
+    func tryFrom(value: int16) raises TryFromIntError -> uint32 {
         let r = value as uint32
-        if (r as int16) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int16) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int16> for uint64 {
     type Error = TryFromIntError
-    func tryFrom(value: int16) -> Result<uint64, TryFromIntError> {
+    func tryFrom(value: int16) raises TryFromIntError -> uint64 {
         let r = value as uint64
-        if (r as int16) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int16) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int16> for uint128 {
     type Error = TryFromIntError
-    func tryFrom(value: int16) -> Result<uint128, TryFromIntError> {
+    func tryFrom(value: int16) raises TryFromIntError -> uint128 {
         let r = value as uint128
-        if (r as int16) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int16) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int16> for uint {
     type Error = TryFromIntError
-    func tryFrom(value: int16) -> Result<uint, TryFromIntError> {
+    func tryFrom(value: int16) raises TryFromIntError -> uint {
         let r = value as uint
-        if (r as int16) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int16) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int32> for int8 {
     type Error = TryFromIntError
-    func tryFrom(value: int32) -> Result<int8, TryFromIntError> {
+    func tryFrom(value: int32) raises TryFromIntError -> int8 {
         let r = value as int8
-        if (r as int32) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int32) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int32> for int16 {
     type Error = TryFromIntError
-    func tryFrom(value: int32) -> Result<int16, TryFromIntError> {
+    func tryFrom(value: int32) raises TryFromIntError -> int16 {
         let r = value as int16
-        if (r as int32) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int32) == value { r } else { raise TryFromIntError }
     }
 }
 
@@ -295,8 +294,8 @@ implement From<int32> for int64 {
 
 implement TryFrom<int32> for int64 {
     type Error = Infallible
-    func tryFrom(value: int32) -> Result<int64, Infallible> {
-        Result.Ok(value as int64)
+    func tryFrom(value: int32) raises Infallible -> int64 {
+        value as int64
     }
 }
 
@@ -308,88 +307,88 @@ implement From<int32> for int128 {
 
 implement TryFrom<int32> for int128 {
     type Error = Infallible
-    func tryFrom(value: int32) -> Result<int128, Infallible> {
-        Result.Ok(value as int128)
+    func tryFrom(value: int32) raises Infallible -> int128 {
+        value as int128
     }
 }
 
 implement TryFrom<int32> for int {
     type Error = TryFromIntError
-    func tryFrom(value: int32) -> Result<int, TryFromIntError> {
+    func tryFrom(value: int32) raises TryFromIntError -> int {
         let r = value as int
-        if (r as int32) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int32) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int32> for uint8 {
     type Error = TryFromIntError
-    func tryFrom(value: int32) -> Result<uint8, TryFromIntError> {
+    func tryFrom(value: int32) raises TryFromIntError -> uint8 {
         let r = value as uint8
-        if (r as int32) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int32) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int32> for uint16 {
     type Error = TryFromIntError
-    func tryFrom(value: int32) -> Result<uint16, TryFromIntError> {
+    func tryFrom(value: int32) raises TryFromIntError -> uint16 {
         let r = value as uint16
-        if (r as int32) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int32) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int32> for uint32 {
     type Error = TryFromIntError
-    func tryFrom(value: int32) -> Result<uint32, TryFromIntError> {
+    func tryFrom(value: int32) raises TryFromIntError -> uint32 {
         let r = value as uint32
-        if (r as int32) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int32) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int32> for uint64 {
     type Error = TryFromIntError
-    func tryFrom(value: int32) -> Result<uint64, TryFromIntError> {
+    func tryFrom(value: int32) raises TryFromIntError -> uint64 {
         let r = value as uint64
-        if (r as int32) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int32) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int32> for uint128 {
     type Error = TryFromIntError
-    func tryFrom(value: int32) -> Result<uint128, TryFromIntError> {
+    func tryFrom(value: int32) raises TryFromIntError -> uint128 {
         let r = value as uint128
-        if (r as int32) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int32) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int32> for uint {
     type Error = TryFromIntError
-    func tryFrom(value: int32) -> Result<uint, TryFromIntError> {
+    func tryFrom(value: int32) raises TryFromIntError -> uint {
         let r = value as uint
-        if (r as int32) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int32) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int64> for int8 {
     type Error = TryFromIntError
-    func tryFrom(value: int64) -> Result<int8, TryFromIntError> {
+    func tryFrom(value: int64) raises TryFromIntError -> int8 {
         let r = value as int8
-        if (r as int64) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int64) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int64> for int16 {
     type Error = TryFromIntError
-    func tryFrom(value: int64) -> Result<int16, TryFromIntError> {
+    func tryFrom(value: int64) raises TryFromIntError -> int16 {
         let r = value as int16
-        if (r as int64) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int64) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int64> for int32 {
     type Error = TryFromIntError
-    func tryFrom(value: int64) -> Result<int32, TryFromIntError> {
+    func tryFrom(value: int64) raises TryFromIntError -> int32 {
         let r = value as int32
-        if (r as int64) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int64) == value { r } else { raise TryFromIntError }
     }
 }
 
@@ -401,248 +400,248 @@ implement From<int64> for int128 {
 
 implement TryFrom<int64> for int128 {
     type Error = Infallible
-    func tryFrom(value: int64) -> Result<int128, Infallible> {
-        Result.Ok(value as int128)
+    func tryFrom(value: int64) raises Infallible -> int128 {
+        value as int128
     }
 }
 
 implement TryFrom<int64> for int {
     type Error = TryFromIntError
-    func tryFrom(value: int64) -> Result<int, TryFromIntError> {
+    func tryFrom(value: int64) raises TryFromIntError -> int {
         let r = value as int
-        if (r as int64) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int64) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int64> for uint8 {
     type Error = TryFromIntError
-    func tryFrom(value: int64) -> Result<uint8, TryFromIntError> {
+    func tryFrom(value: int64) raises TryFromIntError -> uint8 {
         let r = value as uint8
-        if (r as int64) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int64) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int64> for uint16 {
     type Error = TryFromIntError
-    func tryFrom(value: int64) -> Result<uint16, TryFromIntError> {
+    func tryFrom(value: int64) raises TryFromIntError -> uint16 {
         let r = value as uint16
-        if (r as int64) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int64) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int64> for uint32 {
     type Error = TryFromIntError
-    func tryFrom(value: int64) -> Result<uint32, TryFromIntError> {
+    func tryFrom(value: int64) raises TryFromIntError -> uint32 {
         let r = value as uint32
-        if (r as int64) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int64) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int64> for uint64 {
     type Error = TryFromIntError
-    func tryFrom(value: int64) -> Result<uint64, TryFromIntError> {
+    func tryFrom(value: int64) raises TryFromIntError -> uint64 {
         let r = value as uint64
-        if (r as int64) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int64) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int64> for uint128 {
     type Error = TryFromIntError
-    func tryFrom(value: int64) -> Result<uint128, TryFromIntError> {
+    func tryFrom(value: int64) raises TryFromIntError -> uint128 {
         let r = value as uint128
-        if (r as int64) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int64) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int64> for uint {
     type Error = TryFromIntError
-    func tryFrom(value: int64) -> Result<uint, TryFromIntError> {
+    func tryFrom(value: int64) raises TryFromIntError -> uint {
         let r = value as uint
-        if (r as int64) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int64) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int128> for int8 {
     type Error = TryFromIntError
-    func tryFrom(value: int128) -> Result<int8, TryFromIntError> {
+    func tryFrom(value: int128) raises TryFromIntError -> int8 {
         let r = value as int8
-        if (r as int128) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int128) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int128> for int16 {
     type Error = TryFromIntError
-    func tryFrom(value: int128) -> Result<int16, TryFromIntError> {
+    func tryFrom(value: int128) raises TryFromIntError -> int16 {
         let r = value as int16
-        if (r as int128) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int128) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int128> for int32 {
     type Error = TryFromIntError
-    func tryFrom(value: int128) -> Result<int32, TryFromIntError> {
+    func tryFrom(value: int128) raises TryFromIntError -> int32 {
         let r = value as int32
-        if (r as int128) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int128) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int128> for int64 {
     type Error = TryFromIntError
-    func tryFrom(value: int128) -> Result<int64, TryFromIntError> {
+    func tryFrom(value: int128) raises TryFromIntError -> int64 {
         let r = value as int64
-        if (r as int128) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int128) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int128> for int {
     type Error = TryFromIntError
-    func tryFrom(value: int128) -> Result<int, TryFromIntError> {
+    func tryFrom(value: int128) raises TryFromIntError -> int {
         let r = value as int
-        if (r as int128) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int128) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int128> for uint8 {
     type Error = TryFromIntError
-    func tryFrom(value: int128) -> Result<uint8, TryFromIntError> {
+    func tryFrom(value: int128) raises TryFromIntError -> uint8 {
         let r = value as uint8
-        if (r as int128) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int128) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int128> for uint16 {
     type Error = TryFromIntError
-    func tryFrom(value: int128) -> Result<uint16, TryFromIntError> {
+    func tryFrom(value: int128) raises TryFromIntError -> uint16 {
         let r = value as uint16
-        if (r as int128) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int128) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int128> for uint32 {
     type Error = TryFromIntError
-    func tryFrom(value: int128) -> Result<uint32, TryFromIntError> {
+    func tryFrom(value: int128) raises TryFromIntError -> uint32 {
         let r = value as uint32
-        if (r as int128) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int128) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int128> for uint64 {
     type Error = TryFromIntError
-    func tryFrom(value: int128) -> Result<uint64, TryFromIntError> {
+    func tryFrom(value: int128) raises TryFromIntError -> uint64 {
         let r = value as uint64
-        if (r as int128) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int128) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int128> for uint128 {
     type Error = TryFromIntError
-    func tryFrom(value: int128) -> Result<uint128, TryFromIntError> {
+    func tryFrom(value: int128) raises TryFromIntError -> uint128 {
         let r = value as uint128
-        if (r as int128) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int128) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int128> for uint {
     type Error = TryFromIntError
-    func tryFrom(value: int128) -> Result<uint, TryFromIntError> {
+    func tryFrom(value: int128) raises TryFromIntError -> uint {
         let r = value as uint
-        if (r as int128) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int128) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int> for int8 {
     type Error = TryFromIntError
-    func tryFrom(value: int) -> Result<int8, TryFromIntError> {
+    func tryFrom(value: int) raises TryFromIntError -> int8 {
         let r = value as int8
-        if (r as int) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int> for int16 {
     type Error = TryFromIntError
-    func tryFrom(value: int) -> Result<int16, TryFromIntError> {
+    func tryFrom(value: int) raises TryFromIntError -> int16 {
         let r = value as int16
-        if (r as int) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int> for int32 {
     type Error = TryFromIntError
-    func tryFrom(value: int) -> Result<int32, TryFromIntError> {
+    func tryFrom(value: int) raises TryFromIntError -> int32 {
         let r = value as int32
-        if (r as int) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int> for int64 {
     type Error = TryFromIntError
-    func tryFrom(value: int) -> Result<int64, TryFromIntError> {
+    func tryFrom(value: int) raises TryFromIntError -> int64 {
         let r = value as int64
-        if (r as int) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int> for int128 {
     type Error = TryFromIntError
-    func tryFrom(value: int) -> Result<int128, TryFromIntError> {
+    func tryFrom(value: int) raises TryFromIntError -> int128 {
         let r = value as int128
-        if (r as int) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int> for uint8 {
     type Error = TryFromIntError
-    func tryFrom(value: int) -> Result<uint8, TryFromIntError> {
+    func tryFrom(value: int) raises TryFromIntError -> uint8 {
         let r = value as uint8
-        if (r as int) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int> for uint16 {
     type Error = TryFromIntError
-    func tryFrom(value: int) -> Result<uint16, TryFromIntError> {
+    func tryFrom(value: int) raises TryFromIntError -> uint16 {
         let r = value as uint16
-        if (r as int) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int> for uint32 {
     type Error = TryFromIntError
-    func tryFrom(value: int) -> Result<uint32, TryFromIntError> {
+    func tryFrom(value: int) raises TryFromIntError -> uint32 {
         let r = value as uint32
-        if (r as int) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int> for uint64 {
     type Error = TryFromIntError
-    func tryFrom(value: int) -> Result<uint64, TryFromIntError> {
+    func tryFrom(value: int) raises TryFromIntError -> uint64 {
         let r = value as uint64
-        if (r as int) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int> for uint128 {
     type Error = TryFromIntError
-    func tryFrom(value: int) -> Result<uint128, TryFromIntError> {
+    func tryFrom(value: int) raises TryFromIntError -> uint128 {
         let r = value as uint128
-        if (r as int) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<int> for uint {
     type Error = TryFromIntError
-    func tryFrom(value: int) -> Result<uint, TryFromIntError> {
+    func tryFrom(value: int) raises TryFromIntError -> uint {
         let r = value as uint
-        if (r as int) == value && value >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as int) == value && value >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint8> for int8 {
     type Error = TryFromIntError
-    func tryFrom(value: uint8) -> Result<int8, TryFromIntError> {
+    func tryFrom(value: uint8) raises TryFromIntError -> int8 {
         let r = value as int8
-        if (r as uint8) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint8) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
@@ -654,8 +653,8 @@ implement From<uint8> for int16 {
 
 implement TryFrom<uint8> for int16 {
     type Error = Infallible
-    func tryFrom(value: uint8) -> Result<int16, Infallible> {
-        Result.Ok(value as int16)
+    func tryFrom(value: uint8) raises Infallible -> int16 {
+        value as int16
     }
 }
 
@@ -667,8 +666,8 @@ implement From<uint8> for int32 {
 
 implement TryFrom<uint8> for int32 {
     type Error = Infallible
-    func tryFrom(value: uint8) -> Result<int32, Infallible> {
-        Result.Ok(value as int32)
+    func tryFrom(value: uint8) raises Infallible -> int32 {
+        value as int32
     }
 }
 
@@ -680,8 +679,8 @@ implement From<uint8> for int64 {
 
 implement TryFrom<uint8> for int64 {
     type Error = Infallible
-    func tryFrom(value: uint8) -> Result<int64, Infallible> {
-        Result.Ok(value as int64)
+    func tryFrom(value: uint8) raises Infallible -> int64 {
+        value as int64
     }
 }
 
@@ -693,8 +692,8 @@ implement From<uint8> for int128 {
 
 implement TryFrom<uint8> for int128 {
     type Error = Infallible
-    func tryFrom(value: uint8) -> Result<int128, Infallible> {
-        Result.Ok(value as int128)
+    func tryFrom(value: uint8) raises Infallible -> int128 {
+        value as int128
     }
 }
 
@@ -706,8 +705,8 @@ implement From<uint8> for int {
 
 implement TryFrom<uint8> for int {
     type Error = Infallible
-    func tryFrom(value: uint8) -> Result<int, Infallible> {
-        Result.Ok(value as int)
+    func tryFrom(value: uint8) raises Infallible -> int {
+        value as int
     }
 }
 
@@ -719,8 +718,8 @@ implement From<uint8> for uint16 {
 
 implement TryFrom<uint8> for uint16 {
     type Error = Infallible
-    func tryFrom(value: uint8) -> Result<uint16, Infallible> {
-        Result.Ok(value as uint16)
+    func tryFrom(value: uint8) raises Infallible -> uint16 {
+        value as uint16
     }
 }
 
@@ -732,8 +731,8 @@ implement From<uint8> for uint32 {
 
 implement TryFrom<uint8> for uint32 {
     type Error = Infallible
-    func tryFrom(value: uint8) -> Result<uint32, Infallible> {
-        Result.Ok(value as uint32)
+    func tryFrom(value: uint8) raises Infallible -> uint32 {
+        value as uint32
     }
 }
 
@@ -745,8 +744,8 @@ implement From<uint8> for uint64 {
 
 implement TryFrom<uint8> for uint64 {
     type Error = Infallible
-    func tryFrom(value: uint8) -> Result<uint64, Infallible> {
-        Result.Ok(value as uint64)
+    func tryFrom(value: uint8) raises Infallible -> uint64 {
+        value as uint64
     }
 }
 
@@ -758,8 +757,8 @@ implement From<uint8> for uint128 {
 
 implement TryFrom<uint8> for uint128 {
     type Error = Infallible
-    func tryFrom(value: uint8) -> Result<uint128, Infallible> {
-        Result.Ok(value as uint128)
+    func tryFrom(value: uint8) raises Infallible -> uint128 {
+        value as uint128
     }
 }
 
@@ -771,24 +770,24 @@ implement From<uint8> for uint {
 
 implement TryFrom<uint8> for uint {
     type Error = Infallible
-    func tryFrom(value: uint8) -> Result<uint, Infallible> {
-        Result.Ok(value as uint)
+    func tryFrom(value: uint8) raises Infallible -> uint {
+        value as uint
     }
 }
 
 implement TryFrom<uint16> for int8 {
     type Error = TryFromIntError
-    func tryFrom(value: uint16) -> Result<int8, TryFromIntError> {
+    func tryFrom(value: uint16) raises TryFromIntError -> int8 {
         let r = value as int8
-        if (r as uint16) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint16) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint16> for int16 {
     type Error = TryFromIntError
-    func tryFrom(value: uint16) -> Result<int16, TryFromIntError> {
+    func tryFrom(value: uint16) raises TryFromIntError -> int16 {
         let r = value as int16
-        if (r as uint16) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint16) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
@@ -800,8 +799,8 @@ implement From<uint16> for int32 {
 
 implement TryFrom<uint16> for int32 {
     type Error = Infallible
-    func tryFrom(value: uint16) -> Result<int32, Infallible> {
-        Result.Ok(value as int32)
+    func tryFrom(value: uint16) raises Infallible -> int32 {
+        value as int32
     }
 }
 
@@ -813,8 +812,8 @@ implement From<uint16> for int64 {
 
 implement TryFrom<uint16> for int64 {
     type Error = Infallible
-    func tryFrom(value: uint16) -> Result<int64, Infallible> {
-        Result.Ok(value as int64)
+    func tryFrom(value: uint16) raises Infallible -> int64 {
+        value as int64
     }
 }
 
@@ -826,24 +825,24 @@ implement From<uint16> for int128 {
 
 implement TryFrom<uint16> for int128 {
     type Error = Infallible
-    func tryFrom(value: uint16) -> Result<int128, Infallible> {
-        Result.Ok(value as int128)
+    func tryFrom(value: uint16) raises Infallible -> int128 {
+        value as int128
     }
 }
 
 implement TryFrom<uint16> for int {
     type Error = TryFromIntError
-    func tryFrom(value: uint16) -> Result<int, TryFromIntError> {
+    func tryFrom(value: uint16) raises TryFromIntError -> int {
         let r = value as int
-        if (r as uint16) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint16) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint16> for uint8 {
     type Error = TryFromIntError
-    func tryFrom(value: uint16) -> Result<uint8, TryFromIntError> {
+    func tryFrom(value: uint16) raises TryFromIntError -> uint8 {
         let r = value as uint8
-        if (r as uint16) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint16) == value { r } else { raise TryFromIntError }
     }
 }
 
@@ -855,8 +854,8 @@ implement From<uint16> for uint32 {
 
 implement TryFrom<uint16> for uint32 {
     type Error = Infallible
-    func tryFrom(value: uint16) -> Result<uint32, Infallible> {
-        Result.Ok(value as uint32)
+    func tryFrom(value: uint16) raises Infallible -> uint32 {
+        value as uint32
     }
 }
 
@@ -868,8 +867,8 @@ implement From<uint16> for uint64 {
 
 implement TryFrom<uint16> for uint64 {
     type Error = Infallible
-    func tryFrom(value: uint16) -> Result<uint64, Infallible> {
-        Result.Ok(value as uint64)
+    func tryFrom(value: uint16) raises Infallible -> uint64 {
+        value as uint64
     }
 }
 
@@ -881,8 +880,8 @@ implement From<uint16> for uint128 {
 
 implement TryFrom<uint16> for uint128 {
     type Error = Infallible
-    func tryFrom(value: uint16) -> Result<uint128, Infallible> {
-        Result.Ok(value as uint128)
+    func tryFrom(value: uint16) raises Infallible -> uint128 {
+        value as uint128
     }
 }
 
@@ -894,32 +893,32 @@ implement From<uint16> for uint {
 
 implement TryFrom<uint16> for uint {
     type Error = Infallible
-    func tryFrom(value: uint16) -> Result<uint, Infallible> {
-        Result.Ok(value as uint)
+    func tryFrom(value: uint16) raises Infallible -> uint {
+        value as uint
     }
 }
 
 implement TryFrom<uint32> for int8 {
     type Error = TryFromIntError
-    func tryFrom(value: uint32) -> Result<int8, TryFromIntError> {
+    func tryFrom(value: uint32) raises TryFromIntError -> int8 {
         let r = value as int8
-        if (r as uint32) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint32) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint32> for int16 {
     type Error = TryFromIntError
-    func tryFrom(value: uint32) -> Result<int16, TryFromIntError> {
+    func tryFrom(value: uint32) raises TryFromIntError -> int16 {
         let r = value as int16
-        if (r as uint32) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint32) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint32> for int32 {
     type Error = TryFromIntError
-    func tryFrom(value: uint32) -> Result<int32, TryFromIntError> {
+    func tryFrom(value: uint32) raises TryFromIntError -> int32 {
         let r = value as int32
-        if (r as uint32) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint32) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
@@ -931,8 +930,8 @@ implement From<uint32> for int64 {
 
 implement TryFrom<uint32> for int64 {
     type Error = Infallible
-    func tryFrom(value: uint32) -> Result<int64, Infallible> {
-        Result.Ok(value as int64)
+    func tryFrom(value: uint32) raises Infallible -> int64 {
+        value as int64
     }
 }
 
@@ -944,32 +943,32 @@ implement From<uint32> for int128 {
 
 implement TryFrom<uint32> for int128 {
     type Error = Infallible
-    func tryFrom(value: uint32) -> Result<int128, Infallible> {
-        Result.Ok(value as int128)
+    func tryFrom(value: uint32) raises Infallible -> int128 {
+        value as int128
     }
 }
 
 implement TryFrom<uint32> for int {
     type Error = TryFromIntError
-    func tryFrom(value: uint32) -> Result<int, TryFromIntError> {
+    func tryFrom(value: uint32) raises TryFromIntError -> int {
         let r = value as int
-        if (r as uint32) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint32) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint32> for uint8 {
     type Error = TryFromIntError
-    func tryFrom(value: uint32) -> Result<uint8, TryFromIntError> {
+    func tryFrom(value: uint32) raises TryFromIntError -> uint8 {
         let r = value as uint8
-        if (r as uint32) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint32) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint32> for uint16 {
     type Error = TryFromIntError
-    func tryFrom(value: uint32) -> Result<uint16, TryFromIntError> {
+    func tryFrom(value: uint32) raises TryFromIntError -> uint16 {
         let r = value as uint16
-        if (r as uint32) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint32) == value { r } else { raise TryFromIntError }
     }
 }
 
@@ -981,8 +980,8 @@ implement From<uint32> for uint64 {
 
 implement TryFrom<uint32> for uint64 {
     type Error = Infallible
-    func tryFrom(value: uint32) -> Result<uint64, Infallible> {
-        Result.Ok(value as uint64)
+    func tryFrom(value: uint32) raises Infallible -> uint64 {
+        value as uint64
     }
 }
 
@@ -994,48 +993,48 @@ implement From<uint32> for uint128 {
 
 implement TryFrom<uint32> for uint128 {
     type Error = Infallible
-    func tryFrom(value: uint32) -> Result<uint128, Infallible> {
-        Result.Ok(value as uint128)
+    func tryFrom(value: uint32) raises Infallible -> uint128 {
+        value as uint128
     }
 }
 
 implement TryFrom<uint32> for uint {
     type Error = TryFromIntError
-    func tryFrom(value: uint32) -> Result<uint, TryFromIntError> {
+    func tryFrom(value: uint32) raises TryFromIntError -> uint {
         let r = value as uint
-        if (r as uint32) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint32) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint64> for int8 {
     type Error = TryFromIntError
-    func tryFrom(value: uint64) -> Result<int8, TryFromIntError> {
+    func tryFrom(value: uint64) raises TryFromIntError -> int8 {
         let r = value as int8
-        if (r as uint64) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint64) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint64> for int16 {
     type Error = TryFromIntError
-    func tryFrom(value: uint64) -> Result<int16, TryFromIntError> {
+    func tryFrom(value: uint64) raises TryFromIntError -> int16 {
         let r = value as int16
-        if (r as uint64) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint64) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint64> for int32 {
     type Error = TryFromIntError
-    func tryFrom(value: uint64) -> Result<int32, TryFromIntError> {
+    func tryFrom(value: uint64) raises TryFromIntError -> int32 {
         let r = value as int32
-        if (r as uint64) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint64) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint64> for int64 {
     type Error = TryFromIntError
-    func tryFrom(value: uint64) -> Result<int64, TryFromIntError> {
+    func tryFrom(value: uint64) raises TryFromIntError -> int64 {
         let r = value as int64
-        if (r as uint64) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint64) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
@@ -1047,40 +1046,40 @@ implement From<uint64> for int128 {
 
 implement TryFrom<uint64> for int128 {
     type Error = Infallible
-    func tryFrom(value: uint64) -> Result<int128, Infallible> {
-        Result.Ok(value as int128)
+    func tryFrom(value: uint64) raises Infallible -> int128 {
+        value as int128
     }
 }
 
 implement TryFrom<uint64> for int {
     type Error = TryFromIntError
-    func tryFrom(value: uint64) -> Result<int, TryFromIntError> {
+    func tryFrom(value: uint64) raises TryFromIntError -> int {
         let r = value as int
-        if (r as uint64) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint64) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint64> for uint8 {
     type Error = TryFromIntError
-    func tryFrom(value: uint64) -> Result<uint8, TryFromIntError> {
+    func tryFrom(value: uint64) raises TryFromIntError -> uint8 {
         let r = value as uint8
-        if (r as uint64) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint64) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint64> for uint16 {
     type Error = TryFromIntError
-    func tryFrom(value: uint64) -> Result<uint16, TryFromIntError> {
+    func tryFrom(value: uint64) raises TryFromIntError -> uint16 {
         let r = value as uint16
-        if (r as uint64) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint64) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint64> for uint32 {
     type Error = TryFromIntError
-    func tryFrom(value: uint64) -> Result<uint32, TryFromIntError> {
+    func tryFrom(value: uint64) raises TryFromIntError -> uint32 {
         let r = value as uint32
-        if (r as uint64) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint64) == value { r } else { raise TryFromIntError }
     }
 }
 
@@ -1092,192 +1091,192 @@ implement From<uint64> for uint128 {
 
 implement TryFrom<uint64> for uint128 {
     type Error = Infallible
-    func tryFrom(value: uint64) -> Result<uint128, Infallible> {
-        Result.Ok(value as uint128)
+    func tryFrom(value: uint64) raises Infallible -> uint128 {
+        value as uint128
     }
 }
 
 implement TryFrom<uint64> for uint {
     type Error = TryFromIntError
-    func tryFrom(value: uint64) -> Result<uint, TryFromIntError> {
+    func tryFrom(value: uint64) raises TryFromIntError -> uint {
         let r = value as uint
-        if (r as uint64) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint64) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint128> for int8 {
     type Error = TryFromIntError
-    func tryFrom(value: uint128) -> Result<int8, TryFromIntError> {
+    func tryFrom(value: uint128) raises TryFromIntError -> int8 {
         let r = value as int8
-        if (r as uint128) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint128) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint128> for int16 {
     type Error = TryFromIntError
-    func tryFrom(value: uint128) -> Result<int16, TryFromIntError> {
+    func tryFrom(value: uint128) raises TryFromIntError -> int16 {
         let r = value as int16
-        if (r as uint128) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint128) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint128> for int32 {
     type Error = TryFromIntError
-    func tryFrom(value: uint128) -> Result<int32, TryFromIntError> {
+    func tryFrom(value: uint128) raises TryFromIntError -> int32 {
         let r = value as int32
-        if (r as uint128) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint128) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint128> for int64 {
     type Error = TryFromIntError
-    func tryFrom(value: uint128) -> Result<int64, TryFromIntError> {
+    func tryFrom(value: uint128) raises TryFromIntError -> int64 {
         let r = value as int64
-        if (r as uint128) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint128) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint128> for int128 {
     type Error = TryFromIntError
-    func tryFrom(value: uint128) -> Result<int128, TryFromIntError> {
+    func tryFrom(value: uint128) raises TryFromIntError -> int128 {
         let r = value as int128
-        if (r as uint128) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint128) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint128> for int {
     type Error = TryFromIntError
-    func tryFrom(value: uint128) -> Result<int, TryFromIntError> {
+    func tryFrom(value: uint128) raises TryFromIntError -> int {
         let r = value as int
-        if (r as uint128) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint128) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint128> for uint8 {
     type Error = TryFromIntError
-    func tryFrom(value: uint128) -> Result<uint8, TryFromIntError> {
+    func tryFrom(value: uint128) raises TryFromIntError -> uint8 {
         let r = value as uint8
-        if (r as uint128) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint128) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint128> for uint16 {
     type Error = TryFromIntError
-    func tryFrom(value: uint128) -> Result<uint16, TryFromIntError> {
+    func tryFrom(value: uint128) raises TryFromIntError -> uint16 {
         let r = value as uint16
-        if (r as uint128) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint128) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint128> for uint32 {
     type Error = TryFromIntError
-    func tryFrom(value: uint128) -> Result<uint32, TryFromIntError> {
+    func tryFrom(value: uint128) raises TryFromIntError -> uint32 {
         let r = value as uint32
-        if (r as uint128) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint128) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint128> for uint64 {
     type Error = TryFromIntError
-    func tryFrom(value: uint128) -> Result<uint64, TryFromIntError> {
+    func tryFrom(value: uint128) raises TryFromIntError -> uint64 {
         let r = value as uint64
-        if (r as uint128) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint128) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint128> for uint {
     type Error = TryFromIntError
-    func tryFrom(value: uint128) -> Result<uint, TryFromIntError> {
+    func tryFrom(value: uint128) raises TryFromIntError -> uint {
         let r = value as uint
-        if (r as uint128) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint128) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint> for int8 {
     type Error = TryFromIntError
-    func tryFrom(value: uint) -> Result<int8, TryFromIntError> {
+    func tryFrom(value: uint) raises TryFromIntError -> int8 {
         let r = value as int8
-        if (r as uint) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint> for int16 {
     type Error = TryFromIntError
-    func tryFrom(value: uint) -> Result<int16, TryFromIntError> {
+    func tryFrom(value: uint) raises TryFromIntError -> int16 {
         let r = value as int16
-        if (r as uint) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint> for int32 {
     type Error = TryFromIntError
-    func tryFrom(value: uint) -> Result<int32, TryFromIntError> {
+    func tryFrom(value: uint) raises TryFromIntError -> int32 {
         let r = value as int32
-        if (r as uint) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint> for int64 {
     type Error = TryFromIntError
-    func tryFrom(value: uint) -> Result<int64, TryFromIntError> {
+    func tryFrom(value: uint) raises TryFromIntError -> int64 {
         let r = value as int64
-        if (r as uint) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint> for int128 {
     type Error = TryFromIntError
-    func tryFrom(value: uint) -> Result<int128, TryFromIntError> {
+    func tryFrom(value: uint) raises TryFromIntError -> int128 {
         let r = value as int128
-        if (r as uint) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint> for int {
     type Error = TryFromIntError
-    func tryFrom(value: uint) -> Result<int, TryFromIntError> {
+    func tryFrom(value: uint) raises TryFromIntError -> int {
         let r = value as int
-        if (r as uint) == value && r >= 0 { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint) == value && r >= 0 { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint> for uint8 {
     type Error = TryFromIntError
-    func tryFrom(value: uint) -> Result<uint8, TryFromIntError> {
+    func tryFrom(value: uint) raises TryFromIntError -> uint8 {
         let r = value as uint8
-        if (r as uint) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint> for uint16 {
     type Error = TryFromIntError
-    func tryFrom(value: uint) -> Result<uint16, TryFromIntError> {
+    func tryFrom(value: uint) raises TryFromIntError -> uint16 {
         let r = value as uint16
-        if (r as uint) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint> for uint32 {
     type Error = TryFromIntError
-    func tryFrom(value: uint) -> Result<uint32, TryFromIntError> {
+    func tryFrom(value: uint) raises TryFromIntError -> uint32 {
         let r = value as uint32
-        if (r as uint) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint> for uint64 {
     type Error = TryFromIntError
-    func tryFrom(value: uint) -> Result<uint64, TryFromIntError> {
+    func tryFrom(value: uint) raises TryFromIntError -> uint64 {
         let r = value as uint64
-        if (r as uint) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint) == value { r } else { raise TryFromIntError }
     }
 }
 
 implement TryFrom<uint> for uint128 {
     type Error = TryFromIntError
-    func tryFrom(value: uint) -> Result<uint128, TryFromIntError> {
+    func tryFrom(value: uint) raises TryFromIntError -> uint128 {
         let r = value as uint128
-        if (r as uint) == value { Result.Ok(r) } else { Result.Err(TryFromIntError) }
+        if (r as uint) == value { r } else { raise TryFromIntError }
     }
 }
 

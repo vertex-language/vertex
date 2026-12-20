@@ -8,7 +8,7 @@ import { Send, Sync } from "core/marker"
 import { Clone } from "core/clone"
 import { Drop } from "core/ops"
 import { Iterator } from "core/iter"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { Deque } from "alloc/collections"
 import { Arc } from "alloc/sync"
 import { Mutex, Condition } from "std/sync"
@@ -21,16 +21,16 @@ public struct SendError<T> {
 }
 
 implement<T: Debug> Debug for SendError<T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr("SendError(")?;
         Debug.fmt(&self.value, f)?;
-        f.writeChar(')')
+        f.writeChar(')')?
     }
 }
 
 implement<T> Display for SendError<T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("sending on a closed channel")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("sending on a closed channel")?
     }
 }
 
@@ -44,11 +44,11 @@ public enum TrySendError<T> {
 public struct RecvError
 
 implement Debug for RecvError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr("RecvError") }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("RecvError")? }
 }
 
 implement Display for RecvError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr("receiving on an empty and closed channel") }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("receiving on an empty and closed channel")? }
 }
 
 /// Error returned by `Receiver.tryRecv`.
@@ -58,10 +58,10 @@ public enum TryRecvError {
 }
 
 implement Debug for TryRecvError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match *self {
-            TryRecvError.Empty => f.writeStr("Empty")
-            TryRecvError.Disconnected => f.writeStr("Disconnected")
+            TryRecvError.Empty => f.writeStr("Empty")?
+            TryRecvError.Disconnected => f.writeStr("Disconnected")?
         }
     }
 }
@@ -135,11 +135,11 @@ public func bounded<T>(capacity: uint) -> (Sender<T>, Receiver<T>) {
 
 implement<T> Sender<T> {
     /// Sends a value on this channel, blocking if a bounded channel is full.
-    public func sendBlocking(&self, value: T) -> Result<(), SendError<T>> {
+    public func sendBlocking(&self, value: T) raises SendError<T> {
         var guard = self.shared.state.lock()
         loop {
             if guard.receivers == 0 {
-                return Result.Err(SendError { value })
+                raise SendError { value }
             }
             match guard.cap {
                 Option.Some(limit) => {
@@ -153,20 +153,20 @@ implement<T> Sender<T> {
             guard.queue.pushBack(value)
             self.shared.notEmpty.notifyOne()
             wakeAll(&mut guard.recvWakers)
-            return Result.Ok(())
+            return
         }
     }
 
     /// Attempts to send a value without blocking.
-    public func trySend(&self, value: T) -> Result<(), TrySendError<T>> {
+    public func trySend(&self, value: T) raises TrySendError<T> {
         var guard = self.shared.state.lock()
         if guard.receivers == 0 {
-            return Result.Err(TrySendError.Disconnected(value))
+            raise TrySendError.Disconnected(value)
         }
         match guard.cap {
             Option.Some(limit) => {
                 if guard.queue.len() >= limit {
-                    return Result.Err(TrySendError.Full(value))
+                    raise TrySendError.Full(value)
                 }
             }
             Option.None => {}
@@ -174,7 +174,6 @@ implement<T> Sender<T> {
         guard.queue.pushBack(value)
         self.shared.notEmpty.notifyOne()
         wakeAll(&mut guard.recvWakers)
-        Result.Ok(())
     }
 }
 
@@ -203,18 +202,18 @@ implement<T> Drop for Sender<T> {
 
 implement<T> Receiver<T> {
     /// Receives a value from this channel, blocking until one is available or all senders disconnect.
-    public func recvBlocking(&self) -> Result<T, RecvError> {
+    public func recvBlocking(&self) raises RecvError -> T {
         var guard = self.shared.state.lock()
         loop {
             match guard.queue.popFront() {
                 Option.Some(v) => {
                     self.shared.notFull.notifyOne()
                     wakeAll(&mut guard.sendWakers)
-                    return Result.Ok(v)
+                    return v
                 }
                 Option.None => {
                     if guard.senders == 0 {
-                        return Result.Err(RecvError)
+                        raise RecvError
                     }
                     guard = self.shared.notEmpty.wait(guard)
                 }
@@ -223,19 +222,19 @@ implement<T> Receiver<T> {
     }
 
     /// Attempts to receive a value without blocking.
-    public func tryRecv(&self) -> Result<T, TryRecvError> {
+    public func tryRecv(&self) raises TryRecvError -> T {
         var guard = self.shared.state.lock()
         match guard.queue.popFront() {
             Option.Some(v) => {
                 self.shared.notFull.notifyOne()
                 wakeAll(&mut guard.sendWakers)
-                Result.Ok(v)
+                v
             }
             Option.None => {
                 if guard.senders == 0 {
-                    Result.Err(TryRecvError.Disconnected)
+                    raise TryRecvError.Disconnected
                 } else {
-                    Result.Err(TryRecvError.Empty)
+                    raise TryRecvError.Empty
                 }
             }
         }

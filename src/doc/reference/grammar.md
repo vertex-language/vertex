@@ -63,7 +63,9 @@ Under every block, **Changes from Rust** lists what was added, changed or remove
     - [Range expressions](#range-expressions)
     - [If expressions](#if-expressions)
     - [Match expressions](#match-expressions)
+    - [Try expressions](#try-expressions)
     - [Return expressions](#return-expressions)
+    - [Raise expressions](#raise-expressions)
     - [Await expressions](#await-expressions)
     - [Underscore expressions](#underscore-expressions)
 - [Patterns](#patterns)
@@ -104,6 +106,7 @@ Under every block, **Changes from Rust** lists what was added, changed or remove
 | 12 | Built-ins without `!` | `BuiltinExpression`, `VecExpression`, `AsmExpression`, `GlobalAsm`, `BUILTIN_NAMES`; all macro productions removed |
 | 13 | Lifetimes and labels without `'` | `Lifetime`, `LoopLabel`, `BreakExpression`, `ContinueExpression`; `LIFETIME_TOKEN` and `LIFETIME_OR_LABEL` removed |
 | 14 | Function literals, `func(T)` values | `FunctionLiteral`, `FunctionValueType`, `AsyncBlockExpression`; `ClosureExpression` removed |
+| v2 errors | `raises`, `raise`, `try … except` | `RaisesClause`, `ErrorType`, `RaiseExpression`, `TryExceptExpression`; `Function`, `FunctionLiteral`, `BareFunctionType`, `FunctionValueType`, `GenericArgs`, keywords |
 
 ## Notation
 
@@ -133,7 +136,7 @@ Exception 10 replaces Rust's `;` with line breaks. The productions use `Terminat
 2. **Unless the next line continues.** Even where a terminator is allowed, a line feed is whitespace if the next line starts with:
    - `.`, so method chains can break before each call
    - a binary operator followed by whitespace, or `as` (`+ x`, `&& y`). A prefix operator written against its operand (`-x`, `!done`, `*p`, `&v`) starts a new statement, as in Swift
-   - `where` or `else`
+   - `where`, `else`, `raises` or `except`
    - `{`, when the line before ended a declaration header (`func`, `struct`, `class`, `enum`, `union`, `trait`, `implement`, `extern`) that may take a body
 3. **Comments don't count.** A line that ends in a comment is treated as ending at its last token, and blank lines are like a single line feed.
 4. **`;` still works** as a separator between statements, fields, variants or arms on one line. The formatter never writes it at the end of a line.
@@ -218,6 +221,7 @@ Rust: [keywords.md](https://doc.rust-lang.org/reference/keywords.html)
     | `dyn`
     | `else`
     | `enum`
+    | `except`
     | `extern`
     | `false`
     | `for`
@@ -234,6 +238,8 @@ Rust: [keywords.md](https://doc.rust-lang.org/reference/keywords.html)
     | `mut`
     | `package`
     | `public`
+    | `raise`
+    | `raises`
     | `ref`
     | `return`
     | `self`
@@ -242,6 +248,7 @@ Rust: [keywords.md](https://doc.rust-lang.org/reference/keywords.html)
     | `struct`
     | `trait`
     | `true`
+    | `try`
     | `type`
     | `unsafe`
     | `use`
@@ -253,6 +260,7 @@ Rust: [keywords.md](https://doc.rust-lang.org/reference/keywords.html)
 **Changes from Rust:**
 
 - Changed `STRICT_KEYWORDS` (exceptions 1, 3, 4, 5, 6, 8, 14): Adds `class`, `func`, `implement`, `import`, `internal`, `package`, `public`, `var`. Rust's `fn`, `mod`, `move`, `pub`, `crate` and `super` move to the reserved list. `impl` stays for `impl Trait` types (open question 8 in the proposal).
+- Changed `STRICT_KEYWORDS` (v2 errors): Adds `raise`, `raises` and `except`, and moves `try` here from the reserved list. `raises` is strict, not weak like `kernel`, because line breaks separate struct fields: after `onClick: func(uint32)`, a line starting with `raises` could otherwise be a clause or a field.
 
 *Reserved keywords*
 
@@ -275,7 +283,6 @@ Rust: [keywords.md](https://doc.rust-lang.org/reference/keywords.html)
     | `priv`
     | `pub`
     | `super`
-    | `try`
     | `typeof`
     | `unsized`
     | `virtual`
@@ -911,7 +918,7 @@ Rust: [items/functions.md](https://doc.rust-lang.org/reference/items/functions.h
 Function ->
     FunctionQualifiers `func` Receiver? IDENTIFIER GenericParams?
         `(` FunctionParameters? `)`
-        FunctionReturnType? WhereClause?
+        RaisesClause? FunctionReturnType? WhereClause?
         BlockExpression?
 
 Receiver -> `(` OuterAttribute* `var`? IDENTIFIER `:` Type `)`
@@ -939,14 +946,19 @@ FunctionParam -> OuterAttribute* ( FunctionParamPattern | `...` )
 FunctionParamPattern -> PatternNoTopAlt `:` ( Type | `...` )
 
 FunctionReturnType -> `->` Type
+
+RaisesClause -> `raises` ErrorType
+
+ErrorType -> TypeNoBounds _except one that ends in a function type_
 ```
 
 - `[^extern-safe]`: The `safe` function qualifier is only allowed semantically within `extern` blocks.
-- `[^kernel]`: `kernel func f` is `@kernel func f`, a GPU kernel. It is allowed only on a top-level function without a `Receiver`.
+- `[^kernel]`: `kernel func f` is `@kernel func f`, a GPU kernel. It is allowed only on a top-level function without a `Receiver` or a `RaisesClause`, and not one that returns a `Result`.
 
 **Changes from Rust:**
 
 - Changed `Function` (exceptions 4, 8, 10): `fn` → `func`. Adds the flat `Receiver`. A missing body ends the declaration instead of `;`.
+- Added `RaisesClause` and `ErrorType` (v2 errors): Mojo's typed errors. `func f() raises E -> T` is `func f() -> Result<T, E>`, and the body's value is wrapped in `Ok`; without `-> T`, `T` is `()`. The clause belongs to the parameter list right before it. A function type as the error type needs parentheses, `raises (func(int)) -> T`, because the `->` could belong to either.
 - Added `Receiver` (exception 8): Go's method receiver, with Rust's `&`, `&mut` or by-value types: `func (t: &Task) isOpen()`. `var` makes it a mutable binding, as on any parameter: `func (var t: Task) bumped()`.
 - Changed `FunctionQualifiers`: Vertex has one edition (Rust 2024), so the edition notes go. Adds `kernel`.
 - Changed `ShorthandSelf` (exceptions 5, 13): `mut self` → `var self`; `&'a self` → `&a self`.
@@ -1388,6 +1400,7 @@ ExpressionWithoutBlockNoAttrs ->
     | BreakExpression
     | RangeExpression
     | ReturnExpression
+    | RaiseExpression
     | UnderscoreExpression
     | BuiltinExpression
 
@@ -1401,6 +1414,7 @@ ExpressionWithBlockNoAttrs ->
     | LoopExpression
     | IfExpression
     | MatchExpression
+    | TryExceptExpression
 
 BuiltinExpression ->
       VecExpression
@@ -1412,6 +1426,7 @@ VecExpression -> `vec` `[` ArrayElements? `]`
 **Changes from Rust:**
 
 - Changed `ExpressionWithoutBlockNoAttrs` (exceptions 12, 14): `ClosureExpression` → `FunctionLiteral`. `MacroInvocation` → `BuiltinExpression`.
+- Changed `ExpressionWithoutBlockNoAttrs` and `ExpressionWithBlockNoAttrs` (v2 errors): Add `RaiseExpression` and `TryExceptExpression`.
 - Added `BuiltinExpression` (exception 12): Built-ins with their own argument syntax. The others (`println`, `format`, `assert`, `panic`, …) are ordinary calls. `write` is a built-in only when its second argument is a string literal (`write(f, "{x}")`), so functions named `write` (`ptr.write`) keep the name.
 - Added `VecExpression` (exception 12): Rust's `vec![…]` without the `!`, keeping its brackets.
 
@@ -1437,7 +1452,7 @@ VecExpression -> `vec` `[` ArrayElements? `]`
 | `\|\|` | left to right       |
 | `..` `..=` | Require parentheses |
 | `=` `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` | right to left |
-| `return` `break` function literals  | |
+| `return` `break` `raise` function literals  | |
 
 #### Literal expressions
 
@@ -1779,7 +1794,7 @@ Rust: [expressions/closure-expr.md](https://doc.rust-lang.org/reference/expressi
 ```
 FunctionLiteral ->
     `async`?
-    `func` `(` ClosureParameters? `)` ( `->` TypeNoBounds )?
+    `func` `(` ClosureParameters? `)` RaisesClause? ( `->` TypeNoBounds )?
     BlockExpression
 
 ClosureParameters -> ClosureParam (`,` ClosureParam)* `,`?
@@ -1790,7 +1805,7 @@ ClosureParam -> OuterAttribute* PatternNoTopAlt ( `:` Type )?
 **Changes from Rust:**
 
 - Removed `ClosureExpression` (exception 14): Replaced by `FunctionLiteral`.
-- Added `FunctionLiteral` (exception 14): Go's function literal with Rust's closure meaning: `func(t) { t.isOpen() }`. No `move`; a literal that escapes takes ownership of its captures.
+- Added `FunctionLiteral` (exception 14): Go's function literal with Rust's closure meaning: `func(t) { t.isOpen() }`. No `move`; a literal that escapes takes ownership of its captures. With `raises E` and no `->`, the success type is inferred.
 
 #### Loop expressions
 
@@ -1996,6 +2011,21 @@ MatchGuardScrutinee -> Expression _except [ExcludedMatchConditions]_
 - Changed `MatchArms` (exception 10): Arms are separated by line breaks, or `;` on one line, not commas.
 - Added `MatchArmWithBody` (exception 10): One arm and its body.
 
+#### Try expressions
+
+*`try … except` expressions*
+
+<sub>category: expressions · no Rust rule</sub>
+
+```
+TryExceptExpression ->
+    `try` RaisesClause? BlockExpression `except` IDENTIFIER? BlockExpression
+```
+
+**Changes from Rust:**
+
+- Added `TryExceptExpression` (v2 errors): Python's `try … except` with blocks, as an expression like `if … else`. A `?` or `raise` in the first block goes to the second, which can name the error. There is exactly one `except` and it catches every error; a `PascalCase` name in it is an error, since it would look like a filter. With a `RaisesClause`, errors convert to its type with `From`; without one they must all have the same type.
+
 #### Return expressions
 
 Rust: [expressions/return-expr.md](https://doc.rust-lang.org/reference/expressions/return-expr.html)
@@ -2007,6 +2037,20 @@ Rust: [expressions/return-expr.md](https://doc.rust-lang.org/reference/expressio
 ```
 ReturnExpression -> `return` Expression?
 ```
+
+#### Raise expressions
+
+*`raise` expressions*
+
+<sub>category: expressions · no Rust rule</sub>
+
+```
+RaiseExpression -> `raise` Expression
+```
+
+**Changes from Rust:**
+
+- Added `RaiseExpression` (v2 errors): `raise e` is `Err(e)?`, of type `never`.
 
 #### Await expressions
 
@@ -2346,14 +2390,16 @@ Rust: [types/function-pointer.md](https://doc.rust-lang.org/reference/types/func
 ```
 BareFunctionType ->
     ForLifetimes? FunctionTypeQualifiers `func`
-       `(` FunctionParametersMaybeNamedVariadic? `)` BareFunctionReturnType?
+       `(` FunctionParametersMaybeNamedVariadic? `)`
+       RaisesClause? BareFunctionReturnType?
 
 FunctionTypeQualifiers ->
       `unsafe` (`extern` Abi?)?
     | `extern` Abi?
 
 FunctionValueType ->
-    ForLifetimes? `func` `(` MaybeNamedFunctionParameters? `)` BareFunctionReturnType?
+    ForLifetimes? `func` `(` MaybeNamedFunctionParameters? `)`
+        RaisesClause? BareFunctionReturnType?
 
 BareFunctionReturnType -> `->` TypeNoBounds
 
@@ -2375,6 +2421,7 @@ MaybeNamedFunctionParametersVariadic ->
 - Changed `BareFunctionType` (exceptions 4, 13, 14): A raw function pointer, such as a C callback: `unsafe extern "C" func(*const c_void) -> c_int`. At least one qualifier is required; without one, `func(…)` is a `FunctionValueType`.
 - Changed `FunctionTypeQualifiers` (exception 14): At least one qualifier, to tell a raw pointer from a function value.
 - Added `FunctionValueType` (exception 14): Go's function type, meaning Rust's `Rc<dyn Fn(T) -> U>`: `func(uint)`, `func(&Task) -> bool`. Literals and named functions convert to it.
+- Changed `BareFunctionType` and `FunctionValueType` (v2 errors): Take a `RaisesClause`: `func(int) raises E -> T`.
 
 #### Trait object types
 
@@ -2502,7 +2549,7 @@ PathIdentSegment ->
 
 GenericArgs ->
       `<` GenericArgList? `>`
-    | `(` TypeList? `)` (`->` TypeNoBounds)?
+    | `(` TypeList? `)` RaisesClause? (`->` TypeNoBounds)?
 
 GenericArgList ->
     ( GenericArg `,` )* GenericArg `,`?
@@ -2531,6 +2578,7 @@ GenericArgsBounds ->
 - Changed `PathInExpression` (exception 7): `.` separates segments. No leading `::`.
 - Changed `PathExprSegment` (exception 7): Generic arguments follow the segment without `::`: `make<float64>()`. `<` begins them only where it can't be a comparison (see [Decisions this grammar makes](#decisions-this-grammar-makes)); `GenericArgs` here is the angle-bracketed form.
 - Changed `PathIdentSegment` (exceptions 1, 12): No `super`, `crate` or `$crate`.
+- Changed `GenericArgs` (v2 errors): The parenthesized form takes a `RaisesClause`: `F: Fn(int) raises E -> T`.
 
 *Qualified paths*
 
@@ -2791,6 +2839,7 @@ Every Rust production with no counterpart here.
 - `EnumVariantStruct`: [Enumerations](#enumerations)
 - `EnumVariantTuple`: [Enumerations](#enumerations)
 - `EOF`: [Input format](#input-format)
+- `ErrorType`: [Functions](#functions)
 - `ExcludedConditions`: [If expressions](#if-expressions)
 - `ExcludedMatchConditions`: [Match expressions](#match-expressions)
 - `ExplicitRegister`: [Inline assembly](#inline-assembly)
@@ -2921,6 +2970,8 @@ Every Rust production with no counterpart here.
 - `QualifiedPathInType`: [Paths](#paths)
 - `QualifiedPathType`: [Paths](#paths)
 - `QUOTE_ESCAPE`: [Tokens](#tokens)
+- `RaiseExpression`: [Raise expressions](#raise-expressions)
+- `RaisesClause`: [Functions](#functions)
 - `RangeExclusivePattern`: [Patterns](#patterns)
 - `RangeExpr`: [Range expressions](#range-expressions)
 - `RangeExpression`: [Range expressions](#range-expressions)
@@ -3005,6 +3056,7 @@ Every Rust production with no counterpart here.
 - `TraitImpl`: [Implementations](#implementations)
 - `TraitObjectType`: [Trait object types](#trait-object-types)
 - `TraitObjectTypeOneBound`: [Trait object types](#trait-object-types)
+- `TryExceptExpression`: [Try expressions](#try-expressions)
 - `TryPropagationExpression`: [Operator expressions](#operator-expressions)
 - `TUPLE_INDEX`: [Tokens](#tokens)
 - `TupleElements`: [Tuple and index expressions](#tuple-and-index-expressions)

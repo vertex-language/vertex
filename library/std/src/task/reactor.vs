@@ -21,7 +21,7 @@ import { Future } from "core/future"
 import { Poll, Context, Waker } from "core/task"
 import { UnsafeCell } from "core/cell"
 import { AtomicUint, Ordering } from "core/sync/atomic"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { Box } from "alloc/boxed"
 import { replace } from "core/mem"
 import { Vec } from "alloc/vec"
@@ -990,7 +990,7 @@ func decodeEvent(events: &[uint8; 4096], i: uint) -> (uint64, uint) {
 ///
 /// ```
 /// let ready = Readiness.register(fd)?
-/// let n = ready.io(Interest.Read, func() -> io.Result<uint> { readSome(fd, &mut buf) }).await?
+/// let n = ready.io(Interest.Read, func() raises io.Error -> uint { readSome(fd, &mut buf)? }).await?
 /// ```
 public struct Readiness {
     entry: Arc<IoEntry>
@@ -1004,7 +1004,7 @@ implement Readiness {
     /// Registers `fd`, which must be in non-blocking mode, on the current
     /// thread-local reactor (when inside `task.runLocal`) or on std's
     /// process-wide reactor.
-    public func register(fd: c_int) -> Result<Readiness> {
+    public func register(fd: c_int) raises Error -> Readiness {
         let localPtr = unsafe { LOCAL_REACTOR }
         let localReactor: Option<Arc<Reactor>> = if localPtr != 0 {
             unsafe { Arc<Reactor>.incrementStrongOpaque(localPtr as *const ()) }
@@ -1042,9 +1042,9 @@ implement Readiness {
         if addRc < 0 {
             let e = Error.lastOsError()
             let _reclaim: Arc<IoEntry> = unsafe { Arc.fromRawOpaque(reactorRaw as *const ()) }
-            return CoreResult.Err(e)
+            raise e
         }
-        CoreResult.Ok(Readiness { entry, reactorRaw, localReactor })
+        Readiness { entry, reactorRaw, localReactor }
     }
 
     func owner(&self) -> &Reactor {
@@ -1060,7 +1060,7 @@ implement Readiness {
     /// Runs `op` until it doesn't fail with `WouldBlock`, waiting for
     /// `interest` between attempts. `Pending` means the reactor will wake
     /// this task when `op` may succeed.
-    public func pollIo<T, F: FnMut() -> Result<T>>(&self, interest: Interest, cx: &mut Context, var op: F) -> Poll<Result<T>> {
+    public func pollIo<T, F: FnMut() raises Error -> T>(&self, interest: Interest, cx: &mut Context, var op: F) -> Poll<Result<T>> {
         let want = bit(interest)
         let e = &self.entry
         loop {
@@ -1092,7 +1092,7 @@ implement Readiness {
     }
 
     /// `pollIo` as a future: `ready.io(Interest.Read, op).await`.
-    public func io<a, T, F: FnMut() -> Result<T>>(&a self, interest: Interest, op: F) -> IoFuture<a, T, F> {
+    public func io<a, T, F: FnMut() raises Error -> T>(&a self, interest: Interest, op: F) -> IoFuture<a, T, F> {
         IoFuture { readiness: self, interest, op }
     }
 }
@@ -1112,9 +1112,9 @@ implement Drop for Readiness {
 }
 
 implement Debug for Readiness {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         let fd = self.entry.fd
-        f.debugStruct("Readiness").field("fd", &fd).finish()
+        f.debugStruct("Readiness").field("fd", &fd).finish()?
     }
 }
 
@@ -1127,12 +1127,12 @@ public struct IoFuture<a, T, F> {
 
 implement<a, T, F> Unpin for IoFuture<a, T, F> {}
 
-implement<a, T, F: FnMut() -> Result<T>> Future for IoFuture<a, T, F> {
+implement<a, T, F: FnMut() raises Error -> T> Future for IoFuture<a, T, F> {
     type Output = Result<T>
 
     func poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Result<T>> {
         let this = unsafe { self.getUncheckedMut() }
         let op = &mut this.op
-        this.readiness.pollIo(this.interest, cx, func() -> Result<T> { op() })
+        this.readiness.pollIo(this.interest, cx, func() raises Error -> T { op()? })
     }
 }

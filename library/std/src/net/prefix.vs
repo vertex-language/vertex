@@ -4,12 +4,11 @@
 package net
 
 import { Option } from "core/option"
-import { Result as CoreResult } from "core/result"
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { PartialEq, Eq, PartialOrd, Ord, Ordering } from "core/cmp"
 import { Hash, Hasher } from "core/hash"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { Error as CoreError } from "core/error"
 import { FromStr } from "core/str"
 
@@ -29,11 +28,11 @@ public struct IpPrefix {
 public struct PrefixLengthError {}
 
 implement Display for PrefixLengthError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr("invalid IP prefix length") }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("invalid IP prefix length")? }
 }
 
 implement Debug for PrefixLengthError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { f.writeStr("PrefixLengthError") }
+    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("PrefixLengthError")? }
 }
 
 implement CoreError for PrefixLengthError {}
@@ -79,11 +78,11 @@ func maskAddress(ip: IpAddress, length: uint8) -> IpAddress {
 implement IpPrefix {
     /// The prefix `address/length`, or an error when `length` is longer
     /// than the address.
-    public func new(address: IpAddress, length: uint8) -> CoreResult<IpPrefix, PrefixLengthError> {
+    public func new(address: IpAddress, length: uint8) raises PrefixLengthError -> IpPrefix {
         if length > maxLength(&address) {
-            CoreResult.Err(PrefixLengthError {})
+            raise PrefixLengthError {}
         } else {
-            CoreResult.Ok(IpPrefix { address, length })
+            IpPrefix { address, length }
         }
     }
 
@@ -126,7 +125,7 @@ implement IpPrefix {
 }
 
 implement Display for IpPrefix {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         var buf = TextBuffer.new()
         match self.address {
             IpAddress.V4(a) => buf.pushIpv4(&a)
@@ -134,34 +133,34 @@ implement Display for IpPrefix {
         }
         buf.pushByte(47) // '/'
         buf.pushDecimal(self.length as uint64)
-        f.pad(buf.asStr())
+        f.pad(buf.asStr())?
     }
 }
 
 implement Debug for IpPrefix {
-    func fmt(&self, f: &mut Formatter) -> FmtResult { Display.fmt(self, f) }
+    func fmt(&self, f: &mut Formatter) raises FmtError { Display.fmt(self, f)? }
 }
 
 implement FromStr for IpPrefix {
     type Err = AddressParseError
     /// `address/length`, with a decimal length and no leading zeros.
-    func fromStr(s: &string) -> CoreResult<IpPrefix, AddressParseError> {
+    func fromStr(s: &string) raises AddressParseError -> IpPrefix {
         var p = Parser.new(s)
-        let fail = CoreResult.Err(AddressParseError.of(AddressKind.Prefix))
+        let fail = AddressParseError.of(AddressKind.Prefix)
         let address = match p.readIp() {
             Option.Some(ip) => ip
-            Option.None => return fail
+            Option.None => raise fail
         }
         if !p.readByte(47) {
-            return fail
+            raise fail
         }
         let length = match p.readNumber(10, 3, false, maxLength(&address) as uint64) {
             Option.Some(n) => n as uint8
-            Option.None => return fail
+            Option.None => raise fail
         }
         if !p.atEnd() {
-            return fail
+            raise fail
         }
-        CoreResult.Ok(IpPrefix { address, length })
+        IpPrefix { address, length }
     }
 }

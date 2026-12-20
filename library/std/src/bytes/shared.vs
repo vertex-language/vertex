@@ -9,7 +9,7 @@ import { AtomicUint, Ordering, fence } from "core/sync/atomic"
 import { Bound, RangeBounds } from "core/ops"
 import { Box } from "alloc/boxed"
 import { Vec } from "alloc/vec"
-import { Formatter, Result as FmtResult } from "core/fmt"
+import { Formatter, Error as FmtError } from "core/fmt"
 
 /// The allocation `Bytes` and `ByteBuffer` handles share. Each handle owns
 /// a disjoint range of it, and the last one to drop frees it.
@@ -71,7 +71,7 @@ func bounds<R: RangeBounds<uint>>(range: &R, len: uint) -> (uint, uint) {
 
 /// Writes `bytes` as a byte string literal, `b"GET / \r\n\x00"`, as the
 /// `bytes` crate's `Debug` does.
-func debugBytes(bytes: &[uint8], f: &mut Formatter) -> FmtResult {
+func debugBytes(bytes: &[uint8], f: &mut Formatter) raises FmtError {
     let hex = "0123456789abcdef".asBytes()
     f.writeStr("b\"")?
     for b in bytes.iter() {
@@ -93,5 +93,5 @@ func debugBytes(bytes: &[uint8], f: &mut Formatter) -> FmtResult {
             f.writeChar(hex[(c & 0xf) as uint] as char)?
         }
     }
-    f.writeChar('"')
+    f.writeChar('"')?
 }

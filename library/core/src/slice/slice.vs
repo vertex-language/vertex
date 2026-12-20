@@ -495,17 +495,17 @@ implement<T> [T] {
     }
 
     /// Returns mutable references to many distinct indices at once.
-    public func getDisjointMut<a, const N: uint>(&a mut self, indices: [uint; N]) -> Result<[&a mut T; N], GetDisjointMutError> {
+    public func getDisjointMut<a, const N: uint>(&a mut self, indices: [uint; N]) raises GetDisjointMutError -> [&a mut T; N] {
         let len = sliceLen(self)
         var i: uint = 0
         while i < N {
             if indices[i] >= len {
-                return Result.Err(GetDisjointMutError.IndexOutOfBounds)
+                raise GetDisjointMutError.IndexOutOfBounds
             }
             var j: uint = 0
             while j < i {
                 if indices[j] == indices[i] {
-                    return Result.Err(GetDisjointMutError.OverlappingIndices)
+                    raise GetDisjointMutError.OverlappingIndices
                 }
                 j += 1
             }
@@ -522,7 +522,7 @@ implement<T> [T] {
             }
             i += 1
         }
-        Result.Ok(unsafe { out.assumeInit() })
+        unsafe { out.assumeInit() }
     }
 
     /// Returns an iterator over all contiguous windows of length `size`.

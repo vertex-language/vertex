@@ -289,19 +289,46 @@ impl<'a> Parser<'a> {
             self.expect_keyword(kw::Func)?;
         }
         let (inputs, _) = self.parse_delim_comma_seq(Delimiter::Parenthesis, |p| p.parse_maybe_named_param())?;
+        let raises = self.parse_opt_raises()?;
         let output = if self.eat(TokenKind::RArrow) {
             FnRetTy::Ty(self.parse_ty_no_plus()?)
         } else {
             FnRetTy::Default(self.prev_token.span.shrink_to_hi())
         };
         let decl_span = lo.to(self.prev_token.span);
-        let decl = P::new(FnDecl { inputs, output });
+        let decl = P::new(FnDecl { inputs, raises, output });
         let is_value = matches!(safety, Safety::Default) && matches!(ext, Extern::None);
         Ok(if is_value {
             TyKind::FuncValue(P::new(FuncValueTy { generic_params, decl, decl_span }))
         } else {
             TyKind::FnPtr(P::new(FnPtrTy { safety, ext, generic_params, decl, decl_span }))
         })
+    }
+
+    /// `raises E` after a parameter list, if there is one. It belongs to the
+    /// parameter list right before it.
+    pub(super) fn parse_opt_raises(&mut self) -> PResult<'a, Option<P<Ty>>> {
+        if !self.eat_keyword(kw::Raises) {
+            return Ok(None);
+        }
+        let raises_span = self.prev_token.span;
+        if !self.token.can_begin_type() {
+            self.dcx()
+                .struct_span_err(raises_span, "`raises` needs the type of the error")
+                .with_span_label(raises_span.shrink_to_hi(), "expected a type after `raises`")
+                .with_help("write `raises E`, where `E` is the error's type")
+                .emit();
+            return Ok(Some(self.mk_ty(TyKind::Err, raises_span)));
+        }
+        let ty = self.parse_ty_no_plus()?;
+        if ends_in_function_type(&ty) {
+            self.dcx()
+                .struct_span_err(ty.span, "a function type used as an error type needs parentheses")
+                .with_note("without them, a `->` could belong to either function")
+                .with_span_suggestion(ty.span.shrink_to_lo(), "add `(` here, and `)` after the error type", "(", Applicability::MaybeIncorrect)
+                .emit();
+        }
+        Ok(Some(ty))
     }
 
     /// A parameter of a function type: `T`, `name: T`, `_: T`, or `...`.
@@ -337,5 +364,22 @@ impl<'a> Parser<'a> {
     /// The type after `as`: no `+`, and no generic `<` ambiguity.
     pub fn parse_as_cast_ty(&mut self) -> PResult<'a, P<Ty>> {
         self.parse_ty_no_plus()
+    }
+}
+
+/// Does a `->` right after `ty` continue it? That's so for a function type,
+/// a reference or pointer to one, and a bound like `Fn(A)`.
+fn ends_in_function_type(ty: &Ty) -> bool {
+    let path_ends = |p: &vsc_ast::Path| {
+        p.segments.last().and_then(|s| s.args.as_deref()).is_some_and(|a| matches!(a, vsc_ast::GenericArgs::Parenthesized(_)))
+    };
+    match &ty.kind {
+        TyKind::FuncValue(_) | TyKind::FnPtr(_) => true,
+        TyKind::Ref(_, mt) | TyKind::Ptr(mt) => ends_in_function_type(&mt.ty),
+        TyKind::Path(_, p) => path_ends(p),
+        TyKind::TraitObject(bounds) | TyKind::ImplTrait(_, bounds) => {
+            matches!(bounds.last(), Some(GenericBound::Trait(t)) if path_ends(&t.trait_ref.path))
+        }
+        _ => false,
     }
 }

@@ -241,6 +241,9 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
 
     pub(super) fn check_call(&self, e: &hir::Expr, callee: &hir::Expr, args: &[hir::Expr], expected: Expectation<'tcx>) -> Ty<'tcx> {
         let tcx = self.tcx;
+        if let (hir::ExprKind::Path(hir::QPath::LangItem(item @ (LangItem::ResultOk | LangItem::ResultErr), _)), [arg]) = (&callee.kind, args) {
+            return self.check_result_ctor(e, callee, *item, arg, expected);
+        }
         let callee_ty = self.check_expr(callee);
         let mut t = self.structurally_resolve(callee_ty, callee.span);
         // Through references: calling `&F`.

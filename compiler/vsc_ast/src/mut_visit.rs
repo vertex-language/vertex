@@ -214,6 +214,9 @@ fn walk_fn_decl<V: MutVisitor>(v: &mut V, decl: &mut FnDecl) {
         v.visit_pat(&mut p.pat);
         v.visit_ty(&mut p.ty);
     }
+    if let Some(t) = &mut decl.raises {
+        v.visit_ty(t);
+    }
     if let FnRetTy::Ty(t) = &mut decl.output {
         v.visit_ty(t);
     }
@@ -337,6 +340,9 @@ fn walk_generic_args<V: MutVisitor>(v: &mut V, args: &mut GenericArgs) {
         }
         GenericArgs::Parenthesized(p) => {
             for t in &mut p.inputs {
+                v.visit_ty(t);
+            }
+            if let Some(t) = &mut p.raises {
                 v.visit_ty(t);
             }
             if let FnRetTy::Ty(t) = &mut p.output {
@@ -480,8 +486,21 @@ pub fn walk_expr<V: MutVisitor>(v: &mut V, e: &mut Expr) {
             v.visit_expr(x);
             walk_anon_const(v, n);
         }
-        ExprKind::Vec(x) | ExprKind::Paren(x) | ExprKind::Try(x) | ExprKind::Unary(_, x) | ExprKind::Await(x, _) => {
-            v.visit_expr(x)
+        ExprKind::Vec(x)
+        | ExprKind::Paren(x)
+        | ExprKind::Try(x)
+        | ExprKind::Raise(x)
+        | ExprKind::Unary(_, x)
+        | ExprKind::Await(x, _) => v.visit_expr(x),
+        ExprKind::TryExcept(t) => {
+            if let Some(ty) = &mut t.raises {
+                v.visit_ty(ty);
+            }
+            v.visit_block(&mut t.body);
+            if let Some(p) = &mut t.err {
+                v.visit_pat(p);
+            }
+            v.visit_block(&mut t.handler);
         }
         ExprKind::ConstBlock(c) => walk_anon_const(v, c),
         ExprKind::Call(f, args) => {

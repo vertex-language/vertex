@@ -4,8 +4,8 @@ use vsc_ast::token::{Delimiter, Fragment, IdentIsRaw, Lit, LitKind, TokenKind};
 use vsc_ast::util::parser::{AssocOp, ExprPrecedence, Fixity};
 use vsc_ast::{
     AnonConst, Arm, AttrVec, Block, BlockCheckMode, BorrowKind, CaptureBy, Closure, DUMMY_NODE_ID, Expr,
-    ExprField, ExprKind, FnDecl, FnRetTy, Label, MethodCall, Mutability, P, Param, PathSegment, RangeLimits,
-    StructExpr, StructRest, Ty, TyKind, UnOp,
+    ExprField, ExprKind, FnDecl, FnRetTy, Label, MethodCall, Mutability, P, Param, Pat, PatKind, PathSegment, RangeLimits,
+    StructExpr, StructRest, TryExcept, Ty, TyKind, UnOp,
 };
 use vsc_errors::Applicability;
 use vsc_span::{Ident, Span, Spanned, Symbol, kw, sym};
@@ -460,6 +460,9 @@ impl<'a> Parser<'a> {
             if name == kw::Match {
                 return self.parse_expr_match();
             }
+            if name == kw::Try {
+                return self.parse_expr_try_except();
+            }
             if name == kw::Loop || name == kw::While || name == kw::For {
                 return self.parse_expr_loop_kind(None, lo);
             }
@@ -480,6 +483,9 @@ impl<'a> Parser<'a> {
                 self.bump();
                 let value = if self.expr_can_follow_jump() { Some(self.parse_expr()?) } else { None };
                 return Ok(self.mk_expr(lo.to(self.prev_token.span), ExprKind::Ret(value)));
+            }
+            if name == kw::Raise {
+                return self.parse_expr_raise();
             }
             if name == kw::Break {
                 self.bump();
@@ -791,6 +797,122 @@ impl<'a> Parser<'a> {
         Ok(self.mk_expr(lo.to(self.prev_token.span), ExprKind::If(cond, then, els)))
     }
 
+    /// `raise err`.
+    fn parse_expr_raise(&mut self) -> PResult<'a, P<Expr>> {
+        let lo = self.token.span;
+        self.bump(); // `raise`
+        if !self.expr_can_follow_jump() {
+            self.dcx()
+                .struct_span_err(lo, "`raise` needs an error")
+                .with_help("to raise a caught error again, name it: `except err { raise err }`")
+                .emit();
+            return Ok(self.mk_expr_err(lo));
+        }
+        let value = self.parse_expr()?;
+        if self.check_keyword(kw::From) && !self.at_line_break() {
+            self.dcx()
+                .struct_span_err(self.token.span, "`raise` has no `from`")
+                .with_help("to keep the cause of an error, raise an error variant that holds it")
+                .emit();
+            self.bump();
+            self.parse_expr()?;
+        }
+        Ok(self.mk_expr(lo.to(self.prev_token.span), ExprKind::Raise(value)))
+    }
+
+    /// `try { … } except err { … }`, `try raises E { … } except { … }`.
+    /// `except` may start the next line, as `else` may.
+    fn parse_expr_try_except(&mut self) -> PResult<'a, P<Expr>> {
+        let lo = self.token.span;
+        self.bump(); // `try`
+        let raises = self.parse_opt_raises()?;
+        if !self.check(TokenKind::OpenBrace) {
+            let (what, instead) = match self.token.kind {
+                TokenKind::Bang => ("`try!`", "to panic on an error, write `f().unwrap()`"),
+                TokenKind::Question => ("`try?`", "to get an `Option`, write `f().ok()`"),
+                _ => ("`try` before an expression", "to pass an error up, write `f()?`; to handle it, `try { f()? } except err { … }`"),
+            };
+            if raises.is_some() {
+                return Err(self.expected_found("`{`"));
+            }
+            return Err(self.dcx().struct_span_err(lo, format!("Vertex has no {what}")).with_help(instead));
+        }
+        let body = self.parse_block()?;
+        if !self.check_keyword(kw::Except) {
+            let span = self.prev_token.span;
+            return Err(self
+                .dcx()
+                .struct_span_err(lo, "a `try` needs an `except`")
+                .with_span_label(span.shrink_to_hi(), "expected `except` here")
+                .with_help("for the `Result` itself, use the call without `?`, or put the code in a function that `raises`"));
+        }
+        self.bump(); // `except`
+        let err = self.parse_except_name()?;
+        let handler = self.parse_block_expecting("except")?;
+        let span = lo.to(self.prev_token.span);
+        self.reject_after_except()?;
+        Ok(self.mk_expr(span, ExprKind::TryExcept(P::new(TryExcept { raises, body, err, handler }))))
+    }
+
+    /// The name after `except`, if there is one. It's always a new binding:
+    /// Python's `except SomeError` filters, so a name that looks like a type
+    /// is an error rather than a surprise.
+    fn parse_except_name(&mut self) -> PResult<'a, Option<P<Pat>>> {
+        if self.check(TokenKind::OpenBrace) {
+            return Ok(None);
+        }
+        let span = self.token.span;
+        let Ok(ident) = self.parse_ident().map_err(|e| e.cancel()) else {
+            let mut err = self.expected_found("a name or `{`");
+            if self.check_keyword(kw::Underscore) {
+                err.help("to ignore the error, write `except { … }`");
+            } else {
+                err.note("`except` takes a name for the error: `except err { … }`");
+            }
+            return Err(err);
+        };
+        let is_type = ident.name.as_str().starts_with(|c: char| c.is_uppercase());
+        if is_type || !self.check(TokenKind::OpenBrace) {
+            let mut err = self.dcx().struct_span_err(span, "`except` can't filter errors by type");
+            err.span_label(span, "expected a name for the error, like `err`");
+            err.help("an `except` catches every error; to tell them apart, write `except err { match err { … } }`");
+            if !is_type {
+                return Err(err);
+            }
+            err.emit();
+            // `except E as err`, `except a.E`, `except E(e)`.
+            while !self.check(TokenKind::OpenBrace) && !self.at_line_break() && !self.check(TokenKind::Eof) && !self.check(TokenKind::CloseBrace) {
+                self.skip_group_or_token();
+            }
+        }
+        let kind = PatKind::Ident(vsc_ast::BindingMode::NONE, ident, None);
+        Ok(Some(P::new(Pat { id: DUMMY_NODE_ID, kind, span: ident.span })))
+    }
+
+    /// Reports what Python allows after an `except` block, and skips it.
+    fn reject_after_except(&mut self) -> PResult<'a, ()> {
+        loop {
+            let span = self.token.span;
+            let finally = self.token.is_non_keyword_ident()
+                && self.token.ident().is_some_and(|(i, _)| i.as_str() == "finally")
+                && self.look_ahead(1).kind == TokenKind::OpenBrace;
+            let (msg, help) = if self.check_keyword(kw::Except) {
+                ("a `try` has exactly one `except`", "it catches every error; to tell them apart, write `except err { match err { … } }`")
+            } else if self.check_keyword(kw::Else) {
+                ("a `try` has no `else`", "put the code after the `try`, or at the end of its block")
+            } else if finally {
+                ("a `try` has no `finally`", "put the code after the `try`, or clean up in a type's `Drop`")
+            } else {
+                return Ok(());
+            };
+            self.dcx().struct_span_err(span, msg).with_help(help).emit();
+            while !self.check(TokenKind::OpenBrace) && !self.check(TokenKind::Eof) && !self.check(TokenKind::CloseBrace) {
+                self.bump();
+            }
+            self.parse_block()?;
+        }
+    }
+
     /// `match x { arms }`. Arms are separated by line breaks (exception 10).
     fn parse_expr_match(&mut self) -> PResult<'a, P<Expr>> {
         let lo = self.token.span;
@@ -867,6 +989,7 @@ impl<'a> Parser<'a> {
             self.bump();
         }
         let (inputs, _) = self.parse_delim_comma_seq(Delimiter::Parenthesis, |p| p.parse_closure_param())?;
+        let raises = self.parse_opt_raises()?;
         let output = if self.eat(TokenKind::RArrow) {
             FnRetTy::Ty(self.parse_ty_no_plus()?)
         } else {
@@ -886,7 +1009,7 @@ impl<'a> Parser<'a> {
         let closure = Closure {
             capture_clause: CaptureBy::Ref,
             asyncness,
-            fn_decl: P::new(FnDecl { inputs, output }),
+            fn_decl: P::new(FnDecl { inputs, raises, output }),
             body,
             fn_decl_span,
         };

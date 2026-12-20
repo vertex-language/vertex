@@ -63,7 +63,7 @@ func ulps(got: float32, want: float32) -> float64 {
     ((got as float64) - (want as float64)).abs() / ulp
 }
 
-func main() -> gpu.Result<()> {
+func main() raises gpu.Error {
     let names = [
         "exp", "exp2", "ln", "log2", "sin", "cos", "tan", "powf", "log10", "expM1",
         "ln1p", "tanh", "sinh", "cosh", "asinh", "acosh", "atanh", "cbrt", "hypot",
@@ -109,5 +109,4 @@ func main() -> gpu.Result<()> {
         }
     }
     println("19 functions, {} inputs each, {} failed", xs.len(), failures)
-    Ok(())
 }

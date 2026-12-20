@@ -10,7 +10,7 @@ import { Clone } from "core/clone"
 import { Default } from "core/default"
 import { PartialEq, Eq } from "core/cmp"
 import { Deref, FnOnce } from "core/ops"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { UnsafeCell } from "core/cell"
 import { AtomicUint, Ordering } from "core/sync/atomic"
 import { yieldNow } from "std/thread"
@@ -143,14 +143,14 @@ implement<T, F: FnOnce() -> T> Deref for Lazy<T, F> {
 }
 
 implement<T: Debug, F: FnOnce() -> T> Debug for Lazy<T, F> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match Lazy.get(self) {
             Option.Some(v) => {
                 f.writeStr("Lazy(")?;
                 Debug.fmt(v, f)?;
-                f.writeStr(")")
+                f.writeStr(")")?
             }
-            Option.None => f.writeStr("Lazy(<uninit>)")
+            Option.None => f.writeStr("Lazy(<uninit>)")?
         }
     }
 }
@@ -231,9 +231,9 @@ implement<T> OnceLock<T> {
     }
 
     /// Gets the contents of the cell, initializing it with `f` if empty.
-    public func getOrTryInit<E, F: FnOnce() -> Result<T, E>>(&self, f: F) -> Result<&T, E> {
+    public func getOrTryInit<E, F: FnOnce() raises E -> T>(&self, f: F) raises E -> &T {
         if let Option.Some(v) = self.get() {
-            return Result.Ok(v)
+            return v
         }
         loop {
             match self.state.compareExchange(LAZY_UNINIT, LAZY_RUNNING, Ordering.AcqRel, Ordering.Acquire) {
@@ -242,17 +242,17 @@ implement<T> OnceLock<T> {
                         Result.Ok(v) => {
                             unsafe { *self.value.get() = Option.Some(v) }
                             self.state.store(LAZY_READY, Ordering.Release)
-                            return Result.Ok(self.get().unwrap())
+                            return self.get().unwrap()
                         }
                         Result.Err(e) => {
                             self.state.store(LAZY_UNINIT, Ordering.Release)
-                            return Result.Err(e)
+                            raise e
                         }
                     }
                 }
                 Result.Err(cur) => {
                     if cur == LAZY_READY {
-                        return Result.Ok(self.get().unwrap())
+                        return self.get().unwrap()
                     }
                     yieldNow()
                 }
@@ -298,13 +298,13 @@ implement<T: PartialEq> PartialEq for OnceLock<T> {
 implement<T: Eq> Eq for OnceLock<T> {}
 
 implement<T: Debug> Debug for OnceLock<T> {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         match self.get() {
             Option.Some(v) => {
                 var dt = f.debugTuple("OnceLock")
-                dt.field(v).finish()
+                dt.field(v).finish()?
             }
-            Option.None => f.writeStr("OnceLock(Uninit)")
+            Option.None => f.writeStr("OnceLock(Uninit)")?
         }
     }
 }

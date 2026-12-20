@@ -30,5 +30,6 @@ func main() {
     plain()
     let _ = open()
     let h = open()
-    if h.fd == 3 { token() } else { token() }
+    if h.fd == 3 { token() } else { token() } //~ WARN unused `Token` that must be used
+    //~^ WARN unused `Token` that must be used
 }

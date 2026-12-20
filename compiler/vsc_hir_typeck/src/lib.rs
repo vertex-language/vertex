@@ -43,6 +43,7 @@ use vsc_hir::def::DefKind;
 use vsc_hir::{self as hir, HirId};
 use vsc_hir_analysis::hir_ty_lowering::{ElidedRegions, ItemCtxt};
 use vsc_infer::InferCtxt;
+use vsc_middle::hir::map::Node;
 use vsc_middle::query::Providers;
 use vsc_middle::ty::*;
 use vsc_span::Span;
@@ -70,6 +71,27 @@ pub fn body_of(tcx: TyCtxt<'_>, def: LocalDefId) -> Option<hir::BodyId> {
     tcx.body_owned_by(def)
 }
 
+/// A launch has nowhere to put a value per thread, so an `Err` a kernel
+/// returned would vanish.
+fn check_kernel_output<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId, output: Ty<'tcx>) {
+    let is_result = matches!(*output.kind(), TyKind::Adt(adt, _) if tcx.is_lang_item(adt.did(), hir::LangItem::Result));
+    if !is_result || !vsc_trait_selection::is_kernel_fn(tcx, def.to_def_id()) {
+        return;
+    }
+    let span = match tcx.hir_node(def) {
+        Some(Node::Item(hir::Item { kind: hir::ItemKind::Fn { sig, .. }, .. })) => match &sig.decl.output {
+            hir::FnRetTy::Return(t) => t.span,
+            hir::FnRetTy::DefaultReturn(span) => *span,
+        },
+        _ => tcx.def_span(def.to_def_id()),
+    };
+    tcx.dcx()
+        .struct_span_err(span, "a `kernel func` can't return a `Result`")
+        .with_note("a launch has nowhere to put an error from each thread, so it would be lost")
+        .with_help("handle errors in the kernel with `try { … } except { … }`")
+        .emit();
+}
+
 fn typeck<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> TypeckResults<'tcx> {
     let local = def.expect_local();
     let Some(body_id) = body_of(tcx, local) else { return TypeckResults::new(local) };
@@ -81,6 +103,7 @@ fn typeck<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> TypeckResults<'tcx> {
     match tcx.def_kind(def) {
         DefKind::Fn | DefKind::AssocFn => {
             let sig = fcx.liberated_fn_sig(def);
+            check_kernel_output(tcx, local, sig.output());
             let ret_ty = if let TyKind::Opaque(opaque_def, _) = *sig.output().kind() {
                 if let Some(opaque_local) = opaque_def.as_local() {
                     let hidden = fcx.infcx.next_ty_var();
@@ -574,7 +597,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                         continue;
                     }
                     let tr = TraitRef { def_id: tr.def_id, args: self.infcx.resolve_args(tr.args) };
-                    if self.report_closure_kind_error(tr, self_ty, o.span) {
+                    if self.report_closure_kind_error(tr, self_ty, o.span) || self.report_propagation_error(tr, self_ty, o.span) {
                         continue;
                     }
                     let trait_str = self.tcx.trait_ref_to_string(tr);
@@ -616,6 +639,55 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                 }
             }
         }
+    }
+
+    /// A `?` or `raise` whose error can't leave the function around it:
+    /// `output: FromResidual<residual>` doesn't hold.
+    fn report_propagation_error(&self, tr: TraitRef<'tcx>, output: Ty<'tcx>, span: Span) -> bool {
+        let tcx = self.tcx;
+        let lang = |item| tcx.lang_items().get(item);
+        if lang(hir::LangItem::TryTraitFromResidual).and_then(|m| tcx.opt_parent(m)) != Some(tr.def_id) {
+            return false;
+        }
+        let [_, GenericArg::Type(residual)] = *tr.args else { return false };
+        let option = lang(hir::LangItem::OptionSome).and_then(|v| tcx.opt_parent(v));
+        // The error type of a `Result`, or none for an `Option`.
+        let error_ty = |ty: Ty<'tcx>| match *ty.kind() {
+            TyKind::Adt(adt, args) if tcx.is_lang_item(adt.did(), hir::LangItem::Result) => match args[1] {
+                GenericArg::Type(e) => Some(Some(e)),
+                _ => None,
+            },
+            TyKind::Adt(adt, _) if Some(adt.did()) == option => Some(None),
+            _ => None,
+        };
+        let Some(found) = error_ty(residual) else { return false };
+        let output_str = self.ty_str(output);
+        let err = match (error_ty(output), found) {
+            (Some(Some(wanted)), Some(found)) => {
+                let (wanted, found) = (self.ty_str(wanted), self.ty_str(found));
+                self.err(span, format!("this error, a `{found}`, can't be converted to `{wanted}`"))
+                    .with_span_label(span, format!("`{wanted}` doesn't implement `From<{found}>`"))
+                    .with_help("implement it, or convert the error first with `.mapErr(…)`")
+            }
+            (Some(Some(_)), None) => self
+                .err(span, "`?` can't be used on an `Option` in a function that returns a `Result`")
+                .with_span_label(span, "a `None` has no error to pass up")
+                .with_help("name the error: `.okOr(err)?`"),
+            (Some(None), Some(_)) => self
+                .err(span, "an error can't be passed up from a function that returns an `Option`")
+                .with_span_label(span, format!("this function returns `{output_str}`"))
+                .with_help("to drop the error, write `.ok()?`"),
+            (None, Some(_)) => self
+                .err(span, format!("an error can't be passed up from a function that returns `{output_str}`"))
+                .with_span_label(span, "there is nowhere for the error to go")
+                .with_help("add `raises E` to the function, or handle the error with `try { … } except err { … }`"),
+            _ => self
+                .err(span, format!("`?` can't be used on an `Option` in a function that returns `{output_str}`"))
+                .with_span_label(span, "there is nowhere for the `None` to go")
+                .with_help("handle it with `let Some(x) = … else { … }`"),
+        };
+        err.with_code(ErrCode(277)).emit();
+        true
     }
 
     // -----------------------------------------------------------------------

@@ -7,7 +7,7 @@ import { Result as CoreResult } from "core/result"
 import { FromStr } from "core/str"
 import { Vec } from "alloc/vec"
 import { String } from "alloc/string"
-import { Error, ErrorKind, Result, cStringBytes, cStrToString } from "std/io"
+import { Error, ErrorKind, cStringBytes, cStrToString } from "std/io"
 import { spawnBlocking } from "std/task"
 @cfg(target_os = "windows")
 import { osErrorString } from "std/io"
@@ -112,13 +112,13 @@ func lookupError(code: c_int) -> Error {
 
 /// The addresses `host` names, in the order the OS prefers. An IP address
 /// in text form is returned as it is, without asking the resolver.
-public func lookupBlocking(host: &string) -> Result<Vec<IpAddress>> {
+public func lookupBlocking(host: &string) raises Error -> Vec<IpAddress> {
     netInit()
     match host.parse<IpAddress>() {
         CoreResult.Ok(ip) => {
             var one = Vec.new()
             one.push(ip)
-            return CoreResult.Ok(one)
+            return one
         }
         CoreResult.Err(_) => {}
     }
@@ -128,7 +128,7 @@ public func lookupBlocking(host: &string) -> Result<Vec<IpAddress>> {
     var res: *mut uint8 = 0 as *mut uint8
     let rc = unsafe { getaddrinfo(node.asPtr(), 0 as *const uint8, hints.asPtr(), &mut res) }
     if rc != 0 {
-        return CoreResult.Err(lookupError(rc))
+        raise lookupError(rc)
     }
     var out: Vec<IpAddress> = Vec.new()
     var p = res as *const uint8
@@ -155,38 +155,38 @@ public func lookupBlocking(host: &string) -> Result<Vec<IpAddress>> {
         p = unsafe { *(p.add(AI_NEXT) as *const *const uint8) }
     }
     unsafe { freeaddrinfo(res) }
-    CoreResult.Ok(out)
+    out
 }
 
 /// The addresses `host` names, looked up on the blocking pool.
-public async func lookup(host: &string) -> Result<Vec<IpAddress>> {
+public async func lookup(host: &string) raises Error -> Vec<IpAddress> {
     let owned = String.from(host)
-    spawnBlocking(func() -> Result<Vec<IpAddress>> { lookupBlocking(owned.asStr()) }).await
+    spawnBlocking(func() raises Error -> Vec<IpAddress> { lookupBlocking(owned.asStr())? }).await?
 }
 
 /// The name `ip` belongs to (a reverse lookup with `getnameinfo`). An
 /// address with no name is an error of kind `HostNotFound`.
-public func lookupNameBlocking(ip: IpAddress) -> Result<string> {
+public func lookupNameBlocking(ip: IpAddress) raises Error -> string {
     netInit()
     let raw = encodeAddress(&SocketAddress.new(ip, 0))
     var host: [uint8; 1025] = [0; 1025]
     let rc = unsafe { getnameinfo(raw.bytes.asPtr(), raw.len, host.asMutPtr(), 1025, 0 as *mut uint8, 0, NI_NAMEREQD) }
     if rc != 0 {
-        return CoreResult.Err(lookupError(rc))
+        raise lookupError(rc)
     }
-    CoreResult.Ok(unsafe { cStrToString(host.asPtr()) })
+    unsafe { cStrToString(host.asPtr()) }
 }
 
 /// The name `ip` belongs to, looked up on the blocking pool.
-public async func lookupName(ip: IpAddress) -> Result<string> {
-    spawnBlocking(func() -> Result<string> { lookupNameBlocking(ip) }).await
+public async func lookupName(ip: IpAddress) raises Error -> string {
+    spawnBlocking(func() raises Error -> string { lookupNameBlocking(ip)? }).await?
 }
 
 /// This machine's host name (`gethostname`).
-public func hostname() -> Result<string> {
+public func hostname() raises Error -> string {
     var buf: [uint8; 256] = [0; 256]
     if unsafe { gethostname(buf.asMutPtr(), 255) } != 0 {
-        return CoreResult.Err(Error.lastOsError())
+        raise Error.lastOsError()
     }
-    CoreResult.Ok(unsafe { cStrToString(buf.asPtr()) })
+    unsafe { cStrToString(buf.asPtr()) }
 }

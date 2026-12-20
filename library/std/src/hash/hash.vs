@@ -3,7 +3,7 @@ package hash
 
 import { Clone } from "core/clone"
 import { Default } from "core/default"
-import { Debug, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Formatter, Error as FmtError } from "core/fmt"
 import { BuildHasher, Hasher, SipHasher13 } from "core/hash"
 import { fill as randomFill } from "std/random"
 
@@ -54,8 +54,8 @@ implement Default for DefaultHasher {
 }
 
 implement Debug for DefaultHasher {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("DefaultHasher { .. }")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("DefaultHasher { .. }")?
     }
 }
 
@@ -95,7 +95,7 @@ implement Clone for RandomState {
 }
 
 implement Debug for RandomState {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr("RandomState { .. }")
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr("RandomState { .. }")?
     }
 }

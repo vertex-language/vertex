@@ -1,4 +1,8 @@
 /// Error handling with the `Result` type (`core/result`).
+///
+/// `raises`, `raise` and `?` are written in terms of this type and its `Try`
+/// and `FromResidual` implementations, so the methods here make and match
+/// plain `Result` values instead of using them.
 package result
 
 import { Copy } from "core/marker"
@@ -14,8 +18,11 @@ import { unreachableUnchecked } from "core/hint"
 
 /// `Result` is a type that represents either success (`Ok`) or failure (`Err`).
 @mustUse("this `Result` may be an `Err` variant, which should be handled")
+@lang("Result")
 public enum Result<T, E> {
+    @lang("Ok")
     Ok(T)
+    @lang("Err")
     Err(E)
 }
 

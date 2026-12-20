@@ -3,7 +3,7 @@ package error
 
 import { Send, Sync } from "core/marker"
 import { From } from "core/convert"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { Option } from "core/option"
 import { Error } from "core/error"
 import { Box } from "alloc/boxed"
@@ -15,21 +15,21 @@ struct MsgError {
 }
 
 implement Debug for MsgError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr(self.msg.asStr())
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr(self.msg.asStr())?
     }
 }
 
 implement Display for MsgError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        f.writeStr(self.msg.asStr())
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        f.writeStr(self.msg.asStr())?
     }
 }
 
 implement Error for MsgError {}
 
 /// A dynamic, heap-allocated error type for application code (e.g.
-/// `func main() -> Result<(), AnyError>`).
+/// `func main() raises AnyError`).
 ///
 /// Any `Error + Send + Sync + static` converts into `AnyError` via `?` (`From`).
 public struct AnyError {
@@ -80,13 +80,13 @@ implement<E: Error + Send + Sync + static> From<E> for AnyError {
 }
 
 implement Display for AnyError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
-        Display.fmt(&*self.inner, f)
+    func fmt(&self, f: &mut Formatter) raises FmtError {
+        Display.fmt(&*self.inner, f)?
     }
 }
 
 implement Debug for AnyError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         Display.fmt(&*self.inner, f)?;
         var cur = self.inner.source()
         while let Option.Some(src) = cur {
@@ -94,6 +94,5 @@ implement Debug for AnyError {
             Display.fmt(src, f)?;
             cur = src.source()
         }
-        Ok(())
     }
 }

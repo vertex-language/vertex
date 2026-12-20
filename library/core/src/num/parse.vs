@@ -6,7 +6,7 @@ package num
 import { Copy } from "core/marker"
 import { Clone } from "core/clone"
 import { PartialEq, Eq } from "core/cmp"
-import { Debug, Display, Formatter, Result as FmtResult } from "core/fmt"
+import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { Error } from "core/error"
 
 /// Why parsing an integer failed (Rust's `IntErrorKind`).
@@ -46,14 +46,14 @@ func kindIndex(k: IntErrorKind) -> uint8 {
 }
 
 implement Debug for IntErrorKind {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr(match *self {
             IntErrorKind.Empty => "Empty"
             IntErrorKind.InvalidDigit => "InvalidDigit"
             IntErrorKind.PosOverflow => "PosOverflow"
             IntErrorKind.NegOverflow => "NegOverflow"
             IntErrorKind.Zero => "Zero"
-        })
+        })?
     }
 }
 
@@ -80,22 +80,22 @@ implement PartialEq for ParseIntError {
 implement Eq for ParseIntError {}
 
 implement Debug for ParseIntError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr("ParseIntError { kind: ")?
         self.kind.fmt(f)?
-        f.writeStr(" }")
+        f.writeStr(" }")?
     }
 }
 
 implement Display for ParseIntError {
-    func fmt(&self, f: &mut Formatter) -> FmtResult {
+    func fmt(&self, f: &mut Formatter) raises FmtError {
         f.writeStr(match self.kind {
             IntErrorKind.Empty => "cannot parse integer from empty string"
             IntErrorKind.InvalidDigit => "invalid digit found in string"
             IntErrorKind.PosOverflow => "number too large to fit in target type"
             IntErrorKind.NegOverflow => "number too small to fit in target type"
             IntErrorKind.Zero => "number would be zero for non-zero type"
-        })
+        })?
     }
 }
 

@@ -95,6 +95,20 @@ impl<'tcx> Cx<'tcx> {
         es.iter().map(|e| self.mirror_expr(e)).collect()
     }
 
+    fn mirror_arms(&mut self, arms: &[hir::Arm]) -> Vec<vsc_middle::thir::ArmId> {
+        arms.iter()
+            .map(|a| {
+                let arm = Arm {
+                    pattern: Box::new(self.lower_pattern(&a.pat)),
+                    guard: a.guard.as_ref().map(|g| self.mirror_expr(g)),
+                    body: self.mirror_expr(&a.body),
+                    span: a.span,
+                };
+                self.thir.arms.push(arm)
+            })
+            .collect()
+    }
+
     /// An expression, with its adjustments applied on top.
     pub fn mirror_expr(&mut self, e: &hir::Expr) -> ExprId {
         let mut id = self.mirror_unadjusted(e);
@@ -283,24 +297,17 @@ impl<'tcx> Cx<'tcx> {
                 let body = self.push(ExprKind::Block { block }, tcx.types.unit, b.span);
                 ExprKind::Loop { body, id: e.hir_id }
             }
+            hir::ExprKind::TryExcept(t) => {
+                let scrutinee = self.mirror_expr(&t.body);
+                ExprKind::Match { scrutinee, arms: self.mirror_arms(&t.arms), source: MatchSource::Try }
+            }
             hir::ExprKind::Match(scrutinee, arms, source) => {
                 let scrutinee = self.mirror_expr(scrutinee);
-                let arms = arms
-                    .iter()
-                    .map(|a| {
-                        let arm = Arm {
-                            pattern: Box::new(self.lower_pattern(&a.pat)),
-                            guard: a.guard.as_ref().map(|g| self.mirror_expr(g)),
-                            body: self.mirror_expr(&a.body),
-                            span: a.span,
-                        };
-                        self.thir.arms.push(arm)
-                    })
-                    .collect();
+                let arms = self.mirror_arms(arms);
                 let source = match source {
                     hir::MatchSource::Normal => MatchSource::Normal,
                     hir::MatchSource::ForLoopDesugar => MatchSource::ForLoop,
-                    hir::MatchSource::TryDesugar => MatchSource::Try,
+                    hir::MatchSource::TryDesugar | hir::MatchSource::TryExceptDesugar => MatchSource::Try,
                     hir::MatchSource::FormatArgs => MatchSource::Desugared,
                 };
                 ExprKind::Match { scrutinee, arms, source }

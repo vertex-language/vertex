@@ -1,0 +1,86 @@
+error[E0308]: the errors in a `try` have different types
+  --> $DIR/try-except.vs:18:16
+   |
+18 |         parse()? //~ ERROR the errors in a `try` have different types
+   |                ^ this error is a `core.num.ParseIntError`, and an earlier one is a `std.io.Error`
+   |
+   = help: name a type that both convert to with `From`: `try raises E { … }`
+
+error[E0308]: the errors in a `try` have different types
+  --> $DIR/try-except.vs:25:15
+   |
+25 |         raise "no" //~ ERROR the errors in a `try` have different types
+   |               ^^^^ this error is a `&string`, and an earlier one is a `std.io.Error`
+   |
+   = help: name a type that both convert to with `From`: `try raises E { … }`
+
+error[E0277]: the trait bound `AppError: core.convert.From<core.num.ParseIntError>` is not satisfied
+  --> $DIR/try-except.vs:32:16
+   |
+32 |         parse()? //~ ERROR the trait bound `AppError: core.convert.From<core.num.ParseIntError>` is not satisfied
+   |                ^ the trait `core.convert.From<core.num.ParseIntError>` is not implemented for `AppError`
+
+error[E0308]: `try` and `except` have incompatible types
+  --> $DIR/try-except.vs:37:29
+   |
+37 |     try { parse()? } except { "zero" } //~ ERROR `try` and `except` have incompatible types
+   |                             ^^^^^^^^^^ expected `int`, found `&string`
+
+error[E0277]: `?` can't be used on an `Option` in a `try`
+  --> $DIR/try-except.vs:41:19
+   |
+41 |     let n = try { v? } except { 0 } //~ ERROR `?` can't be used on an `Option` in a `try`
+   |                   ^ only a `Result` has an error for `except`
+   |
+   = help: give the missing value an error: `.okOr(err)?`
+
+error[E0277]: `?` can't be used on an `Option` in a function that returns a `Result`
+  --> $DIR/try-except.vs:45:6
+   |
+45 |     v? //~ ERROR `?` can't be used on an `Option` in a function that returns a `Result`
+   |      ^ a `None` has no error to pass up
+   |
+   = help: name the error: `.okOr(err)?`
+
+error[E0277]: an error can't be passed up from a function that returns an `Option`
+  --> $DIR/try-except.vs:49:17
+   |
+49 |     Some(parse()?) //~ ERROR an error can't be passed up from a function that returns an `Option`
+   |                 ^ this function returns `core.option.Option<int>`
+   |
+   = help: to drop the error, write `.ok()?`
+
+error[E0277]: an error can't be passed up from a function that returns `()`
+  --> $DIR/try-except.vs:53:5
+   |
+53 |     raise "no" //~ ERROR an error can't be passed up from a function that returns `()`
+   |     ^^^^^^^^^^ there is nowhere for the error to go
+   |
+   = help: add `raises E` to the function, or handle the error with `try { … } except err { … }`
+
+error[E0277]: an error can't be passed up from a function that returns `()`
+  --> $DIR/try-except.vs:58:33
+   |
+58 |     try { parse()? } except e { raise e } //~ ERROR an error can't be passed up from a function that returns `()`
+   |                                 ^^^^^^^ there is nowhere for the error to go
+   |
+   = help: add `raises E` to the function, or handle the error with `try { … } except err { … }`
+
+error[E0277]: an error can't be passed up from a function that returns `int`
+  --> $DIR/try-except.vs:64:46
+   |
+64 |         let f = func(n: int) -> int { parse()? } //~ ERROR an error can't be passed up from a function that returns `int`
+   |                                              ^ there is nowhere for the error to go
+   |
+   = help: add `raises E` to the function, or handle the error with `try { … } except err { … }`
+
+error[E0277]: this error, a `&string`, can't be converted to `AppError`
+  --> $DIR/try-except.vs:70:5
+   |
+70 |     raise "no" //~ ERROR this error, a `&string`, can't be converted to `AppError`
+   |     ^^^^^^^^^^ `AppError` doesn't implement `From<&string>`
+   |
+   = help: implement it, or convert the error first with `.mapErr(…)`
+
+error: aborting due to 11 previous errors
+

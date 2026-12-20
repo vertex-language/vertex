@@ -16,7 +16,7 @@ struct PadAdapter<a> {
 }
 
 implement<a> Write for PadAdapter<a> {
-    func writeStr(&mut self, s: &string) -> Result {
+    func writeStr(&mut self, s: &string) raises Error {
         let bytes = s.asBytes()
         var start: uint = 0
         var i: uint = 0
@@ -38,7 +38,6 @@ implement<a> Write for PadAdapter<a> {
             start = end
         }
         let _ = start
-        Ok(())
     }
 }
 
@@ -52,7 +51,7 @@ func sub(s: &string, start: uint, end: uint) -> &string {
 
 implement<b> Formatter<b> {
     /// Writes `value` with this formatter's options, indented for `{:#?}`.
-    func writeIndented<T: Debug>(&mut self, value: &T) -> Result {
+    func writeIndented<T: Debug>(&mut self, value: &T) raises Error {
         var pad = PadAdapter { out: self.out, onNewline: true }
         var f = Formatter.new(&mut pad)
         f.flags = self.flags
@@ -60,7 +59,7 @@ implement<b> Formatter<b> {
         f.align = self.align
         f.width = self.width
         f.precision = self.precision
-        Debug.fmt(value, &mut f)
+        Debug.fmt(value, &mut f)?
     }
 
     /// Starts `Name { field: value, … }`.
@@ -111,7 +110,7 @@ implement<a, b> DebugStruct<a, b> {
         self
     }
 
-    func writeField<T: Debug>(&mut self, name: &string, value: &T) -> Result {
+    func writeField<T: Debug>(&mut self, name: &string, value: &T) raises Error {
         if self.fmt.alternate() {
             if !self.hasFields {
                 self.fmt.writeStr(" {\n")?
@@ -122,26 +121,26 @@ implement<a, b> DebugStruct<a, b> {
             f.writeStr(name)?
             f.writeStr(": ")?
             Debug.fmt(value, &mut f)?
-            f.writeStr(",\n")
+            f.writeStr(",\n")?
         } else {
             let prefix = if self.hasFields { ", " } else { " { " }
             self.fmt.writeStr(prefix)?
             self.fmt.writeStr(name)?
             self.fmt.writeStr(": ")?
-            Debug.fmt(value, self.fmt)
+            Debug.fmt(value, self.fmt)?
         }
     }
 
     /// Finishes the struct.
-    public func finish(&mut self) -> Result {
+    public func finish(&mut self) raises Error {
         if self.hasFields && self.result.isOk() {
             self.result = if self.fmt.alternate() { self.fmt.writeStr("}") } else { self.fmt.writeStr(" }") }
         }
-        self.result
+        self.result?
     }
 
     /// Finishes the struct with `..` indicating omitted fields.
-    public func finishNonExhaustive(&mut self) -> Result {
+    public func finishNonExhaustive(&mut self) raises Error {
         if self.result.isOk() {
             self.result = if self.fmt.alternate() {
                 if !self.hasFields {
@@ -157,7 +156,7 @@ implement<a, b> DebugStruct<a, b> {
                 }
             }
         }
-        self.result
+        self.result?
     }
 }
 
@@ -179,7 +178,7 @@ implement<a, b> DebugTuple<a, b> {
         self
     }
 
-    func writeField<T: Debug>(&mut self, value: &T) -> Result {
+    func writeField<T: Debug>(&mut self, value: &T) raises Error {
         if self.fmt.alternate() {
             if self.fields == 0 {
                 self.fmt.writeStr("(\n")?
@@ -188,23 +187,23 @@ implement<a, b> DebugTuple<a, b> {
             var f = Formatter.new(&mut pad)
             f.flags = self.fmt.flags
             Debug.fmt(value, &mut f)?
-            f.writeStr(",\n")
+            f.writeStr(",\n")?
         } else {
             let prefix = if self.fields == 0 { "(" } else { ", " }
             self.fmt.writeStr(prefix)?
-            Debug.fmt(value, self.fmt)
+            Debug.fmt(value, self.fmt)?
         }
     }
 
     /// Finishes the tuple.
-    public func finish(&mut self) -> Result {
+    public func finish(&mut self) raises Error {
         if self.fields > 0 && self.result.isOk() {
             if self.fields == 1 && self.emptyName && !self.fmt.alternate() {
                 self.fmt.writeStr(",")?
             }
             self.result = self.fmt.writeStr(")")
         }
-        self.result
+        self.result?
     }
 }
 
@@ -233,7 +232,7 @@ implement<a, b> DebugList<a, b> {
         self
     }
 
-    func writeEntry<T: Debug>(&mut self, value: &T) -> Result {
+    func writeEntry<T: Debug>(&mut self, value: &T) raises Error {
         if self.fmt.alternate() {
             if !self.hasEntries {
                 self.fmt.writeStr("\n")?
@@ -242,21 +241,21 @@ implement<a, b> DebugList<a, b> {
             var f = Formatter.new(&mut pad)
             f.flags = self.fmt.flags
             Debug.fmt(value, &mut f)?
-            f.writeStr(",\n")
+            f.writeStr(",\n")?
         } else {
             if self.hasEntries {
                 self.fmt.writeStr(", ")?
             }
-            Debug.fmt(value, self.fmt)
+            Debug.fmt(value, self.fmt)?
         }
     }
 
     /// Finishes the list.
-    public func finish(&mut self) -> Result {
+    public func finish(&mut self) raises Error {
         if self.result.isOk() {
             self.result = self.fmt.writeStr("]")
         }
-        self.result
+        self.result?
     }
 }
 
@@ -285,7 +284,7 @@ implement<a, b> DebugSet<a, b> {
         self
     }
 
-    func writeEntry<T: Debug>(&mut self, value: &T) -> Result {
+    func writeEntry<T: Debug>(&mut self, value: &T) raises Error {
         if self.fmt.alternate() {
             if !self.hasEntries {
                 self.fmt.writeStr("\n")?
@@ -294,21 +293,21 @@ implement<a, b> DebugSet<a, b> {
             var f = Formatter.new(&mut pad)
             f.flags = self.fmt.flags
             Debug.fmt(value, &mut f)?
-            f.writeStr(",\n")
+            f.writeStr(",\n")?
         } else {
             if self.hasEntries {
                 self.fmt.writeStr(", ")?
             }
-            Debug.fmt(value, self.fmt)
+            Debug.fmt(value, self.fmt)?
         }
     }
 
     /// Finishes the set.
-    public func finish(&mut self) -> Result {
+    public func finish(&mut self) raises Error {
         if self.result.isOk() {
             self.result = self.fmt.writeStr("}")
         }
-        self.result
+        self.result?
     }
 }
 
@@ -337,7 +336,7 @@ implement<a, b> DebugMap<a, b> {
         self
     }
 
-    func writeEntry<K: Debug, V: Debug>(&mut self, key: &K, value: &V) -> Result {
+    func writeEntry<K: Debug, V: Debug>(&mut self, key: &K, value: &V) raises Error {
         if self.fmt.alternate() {
             if !self.hasEntries {
                 self.fmt.writeStr("\n")?
@@ -348,22 +347,22 @@ implement<a, b> DebugMap<a, b> {
             Debug.fmt(key, &mut f)?
             f.writeStr(": ")?
             Debug.fmt(value, &mut f)?
-            f.writeStr(",\n")
+            f.writeStr(",\n")?
         } else {
             if self.hasEntries {
                 self.fmt.writeStr(", ")?
             }
             Debug.fmt(key, self.fmt)?
             self.fmt.writeStr(": ")?
-            Debug.fmt(value, self.fmt)
+            Debug.fmt(value, self.fmt)?
         }
     }
 
     /// Finishes the map.
-    public func finish(&mut self) -> Result {
+    public func finish(&mut self) raises Error {
         if self.result.isOk() {
             self.result = self.fmt.writeStr("}")
         }
-        self.result
+        self.result?
     }
 }

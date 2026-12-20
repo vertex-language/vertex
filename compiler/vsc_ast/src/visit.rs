@@ -334,6 +334,9 @@ pub fn walk_fn_decl<'a, V: Visitor<'a>>(v: &mut V, decl: &'a FnDecl) {
     for p in &decl.inputs {
         v.visit_param(p);
     }
+    if let Some(t) = &decl.raises {
+        v.visit_ty(t);
+    }
     v.visit_fn_ret_ty(&decl.output);
 }
 
@@ -510,6 +513,9 @@ pub fn walk_generic_args<'a, V: Visitor<'a>>(v: &mut V, args: &'a GenericArgs) {
             for t in &p.inputs {
                 v.visit_ty(t);
             }
+            if let Some(t) = &p.raises {
+                v.visit_ty(t);
+            }
             v.visit_fn_ret_ty(&p.output);
         }
     }
@@ -602,7 +608,17 @@ pub fn walk_expr<'a, V: Visitor<'a>>(v: &mut V, e: &'a Expr) {
             v.visit_expr(x);
             v.visit_anon_const(n);
         }
-        ExprKind::Vec(x) | ExprKind::Paren(x) | ExprKind::Try(x) | ExprKind::Unary(_, x) => v.visit_expr(x),
+        ExprKind::Vec(x) | ExprKind::Paren(x) | ExprKind::Try(x) | ExprKind::Raise(x) | ExprKind::Unary(_, x) => v.visit_expr(x),
+        ExprKind::TryExcept(t) => {
+            if let Some(ty) = &t.raises {
+                v.visit_ty(ty);
+            }
+            v.visit_block(&t.body);
+            if let Some(p) = &t.err {
+                v.visit_pat(p);
+            }
+            v.visit_block(&t.handler);
+        }
         ExprKind::ConstBlock(c) => v.visit_anon_const(c),
         ExprKind::Call(f, args) => {
             v.visit_expr(f);

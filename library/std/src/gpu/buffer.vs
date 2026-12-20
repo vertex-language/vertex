@@ -63,23 +63,23 @@ implement<T: Plain> Buffer<T> {
     }
 
     /// Overwrites this buffer with `data` (lengths must match).
-    public func upload(&mut self, data: &[T]) -> Result<()> {
+    public func upload(&mut self, data: &[T]) raises Error {
         if data.len() != self.len {
-            return Err(Error.Unsupported("upload slice length does not match buffer length"))
+            raise Error.Unsupported("upload slice length does not match buffer length")
         }
-        rtUploadBuffer(self.device.index, self.handle, self.id, data.asPtr() as *const uint8, self.len * sizeOf<T>())
+        rtUploadBuffer(self.device.index, self.handle, self.id, data.asPtr() as *const uint8, self.len * sizeOf<T>())?
     }
 
     /// Copies this buffer back to a host `Vec<T>`, waiting for any pending GPU
     /// work on it first.
-    public func downloadBlocking(&self) -> Result<Vec<T>> {
+    public func downloadBlocking(&self) raises Error -> Vec<T> {
         var out: Vec<T> = Vec.withCapacity(self.len)
         let bytes = self.len * sizeOf<T>()
         if bytes > 0 {
             rtDownloadBuffer(self.device.index, self.handle, self.id, out.asMutPtr() as *mut uint8, bytes)?
             unsafe { out.setLen(self.len) }
         }
-        Ok(out)
+        out
     }
 
     /// Asynchronous download into a host `Vec<T>`: `let out = y.download().await?`.
@@ -88,11 +88,11 @@ implement<T: Plain> Buffer<T> {
     }
 
     /// Copies elements on the GPU from `src` into `self` (lengths must match).
-    public func copyFrom(&mut self, src: &Buffer<T>) -> Result<()> {
+    public func copyFrom(&mut self, src: &Buffer<T>) raises Error {
         if src.len != self.len {
-            return Err(Error.Unsupported("copyFrom buffer lengths do not match"))
+            raise Error.Unsupported("copyFrom buffer lengths do not match")
         }
-        rtCopyBuffer(self.device.index, self.handle, self.id, src.handle, src.id, self.len * sizeOf<T>())
+        rtCopyBuffer(self.device.index, self.handle, self.id, src.handle, src.id, self.len * sizeOf<T>())?
     }
 
     /// Maps this buffer directly as a host slice on unified-memory GPUs
