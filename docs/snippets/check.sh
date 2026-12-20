@@ -41,7 +41,7 @@ module() {
     name=$1
     shift
     mkdir -p "$work/$name"
-    printf 'name = "%s"\nversion = "0.1.0"\nvertex = "0.2"\n' "$name" > "$work/$name/vs.mod"
+    printf 'name = "%s"\nversion = "0.1.0"\nvertex = "0.3"\n' "$name" > "$work/$name/vs.mod"
     if [ $# -gt 0 ]; then
         printf '\ndeps {\n' >> "$work/$name/vs.mod"
         for line in "$@"; do

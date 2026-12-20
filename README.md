@@ -350,7 +350,7 @@ the entries they touch:
 ```pkl
 name = "geo"
 version = "0.1.0"
-vertex = "0.2"
+vertex = "0.3"
 
 deps {
     sample = "v0.1.0"
