@@ -1,7 +1,7 @@
 80
-bad config: Io(Os { code: 2, kind: NotFound, message: "No such file or directory" })
+bad config: Io(NotFound)
 77
-bad config: Io(Os { code: 2, kind: NotFound, message: "No such file or directory" })
+bad config: Io(NotFound)
 -1
 drop a
 handler: too big

@@ -22,6 +22,14 @@ implement From<ParseIntError> for ConfigError {
     func from(e: ParseIntError) -> ConfigError { ConfigError.Parse(e) }
 }
 
+// The system's own error text differs between systems; its kind doesn't.
+func describe(err: &ConfigError) -> string {
+    match err {
+        ConfigError.Io(e) => format("Io({:?})", e.kind())
+        _ => format("{err:?}")
+    }
+}
+
 func parsePort(text: &string) raises ParseIntError -> uint16 {
     text.trim().parse<uint16>()?
 }
@@ -41,7 +49,7 @@ func portSum(path: &string, extra: &string) -> int {
         let b = parsePort(extra)?
         (a as int) + (b as int)
     } except err {
-        println("bad config: {err:?}")
+        println("bad config: {}", describe(&err))
         -1
     }
 }
@@ -125,7 +133,7 @@ func run() raises string {
         let p = readPort("/nonexistent/app.conf")?
         println("listening on {p}, not {port}")
     } except err {
-        println("bad config: {err:?}")
+        println("bad config: {}", describe(&err))
     }
     let fallback = readPort("/nope").unwrapOr(8080)
     match parsePort("77") {
