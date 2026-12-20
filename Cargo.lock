@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "bootstrap"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "compiletest"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "obsidian"
@@ -303,22 +303,22 @@ dependencies = [
 
 [[package]]
 name = "tidy"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "vertex"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "vsc"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_driver_impl",
 ]
 
 [[package]]
 name = "vsc_abi"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_data_structures",
  "vsc_index",
@@ -326,11 +326,11 @@ dependencies = [
 
 [[package]]
 name = "vsc_arena"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "vsc_ast"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_errors",
  "vsc_index",
@@ -339,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_ast_lowering"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_ast",
  "vsc_data_structures",
@@ -354,7 +354,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_ast_pretty"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_ast",
  "vsc_span",
@@ -362,7 +362,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_borrowck"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_ast_lowering",
  "vsc_data_structures",
@@ -385,7 +385,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_builtin_macros"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_ast",
  "vsc_ast_pretty",
@@ -399,7 +399,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_codegen_obsidian"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "obsidian",
  "vsc_abi",
@@ -434,7 +434,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_codegen_ssa"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_abi",
  "vsc_data_structures",
@@ -448,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_const_eval"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_ast",
  "vsc_ast_lowering",
@@ -475,11 +475,11 @@ dependencies = [
 
 [[package]]
 name = "vsc_data_structures"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "vsc_driver_impl"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_ast",
  "vsc_ast_pretty",
@@ -493,14 +493,14 @@ dependencies = [
 
 [[package]]
 name = "vsc_errors"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_span",
 ]
 
 [[package]]
 name = "vsc_expand"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_ast",
  "vsc_builtin_macros",
@@ -514,7 +514,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_hir"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_ast",
  "vsc_data_structures",
@@ -524,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_hir_analysis"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_ast",
  "vsc_ast_lowering",
@@ -542,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_hir_pretty"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_ast",
  "vsc_ast_pretty",
@@ -552,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_hir_typeck"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_ast",
  "vsc_ast_lowering",
@@ -574,11 +574,11 @@ dependencies = [
 
 [[package]]
 name = "vsc_index"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "vsc_infer"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_data_structures",
  "vsc_middle",
@@ -587,7 +587,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_interface"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_ast",
  "vsc_ast_lowering",
@@ -616,11 +616,11 @@ dependencies = [
 
 [[package]]
 name = "vsc_lexer"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "vsc_metadata"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_abi",
  "vsc_ast",
@@ -636,7 +636,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_middle"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_abi",
  "vsc_arena",
@@ -654,7 +654,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_mir_build"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_ast",
  "vsc_ast_lowering",
@@ -676,7 +676,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_mir_dataflow"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_data_structures",
  "vsc_hir",
@@ -689,7 +689,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_mir_transform"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_ast_lowering",
  "vsc_data_structures",
@@ -712,7 +712,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_monomorphize"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_ast_lowering",
  "vsc_data_structures",
@@ -736,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_parse"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_ast",
  "vsc_ast_pretty",
@@ -748,11 +748,11 @@ dependencies = [
 
 [[package]]
 name = "vsc_parse_format"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "vsc_passes"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_ast",
  "vsc_ast_pretty",
@@ -766,7 +766,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_pattern_analysis"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_hir",
  "vsc_middle",
@@ -774,7 +774,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_resolve"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_ast",
  "vsc_data_structures",
@@ -788,7 +788,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_session"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_abi",
  "vsc_data_structures",
@@ -799,7 +799,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_span"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_data_structures",
  "vsc_index",
@@ -807,7 +807,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_symbol_mangling"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_ast_lowering",
  "vsc_errors",
@@ -826,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_target"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_abi",
  "vsc_index",
@@ -834,7 +834,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_trait_selection"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_data_structures",
  "vsc_hir",
@@ -845,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "vsc_ty_utils"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "vsc_abi",
  "vsc_ast",
