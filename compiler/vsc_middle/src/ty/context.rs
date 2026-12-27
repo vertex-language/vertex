@@ -468,14 +468,21 @@ impl<'tcx> TyCtxt<'tcx> {
     /// The name of the crate `def` belongs to: this crate or one of the
     /// extern crates compiled along with it.
     pub fn crate_name_of(self, def: LocalDefId) -> Symbol {
+        self.extern_root_of(def).map_or(self.crate_name, |root| self.defs[root].name)
+    }
+
+    /// The root package of the extern crate `def` belongs to, or `None` for
+    /// this crate's own. Names don't tell crates apart: a program may have
+    /// the name of the library it uses.
+    pub fn extern_root_of(self, def: LocalDefId) -> Option<LocalDefId> {
         let mut cur = Some(def);
         while let Some(d) = cur {
             if self.hir_crate.extern_roots.contains(&d) {
-                return self.defs[d].name;
+                return Some(d);
             }
             cur = self.defs[d].parent;
         }
-        self.crate_name
+        None
     }
 
     /// Whether `def` comes from a dependency: core, alloc, std or an

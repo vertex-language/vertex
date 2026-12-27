@@ -8,6 +8,8 @@
 //! Goals whose types aren't known yet wait in a `FulfillCtxt` and are
 //! retried as inference makes progress.
 
+pub mod coherence;
+
 use std::cell::RefCell;
 
 use vsc_hir::def::DefKind;
@@ -194,11 +196,14 @@ const DEPTH_LIMIT: u32 = 16;
 pub struct SelectionCtxt<'a, 'tcx> {
     pub infcx: &'a InferCtxt<'tcx>,
     pub param_env: &'a ParamEnv<'tcx>,
+    /// Set while checking whether implementations overlap, where an answer
+    /// has to stay true whatever other modules add.
+    pub intercrate: Option<coherence::Intercrate<'tcx>>,
 }
 
 impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
     pub fn new(infcx: &'a InferCtxt<'tcx>, param_env: &'a ParamEnv<'tcx>) -> Self {
-        SelectionCtxt { infcx, param_env }
+        SelectionCtxt { infcx, param_env, intercrate: None }
     }
 
     fn tcx(&self) -> TyCtxt<'tcx> {
@@ -272,6 +277,20 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
     }
 
     fn select_at_depth(&self, tr: TraitRef<'tcx>, span: Span, depth: u32) -> Selection<'tcx> {
+        if let Some(inter) = &self.intercrate
+            && let Some(conflict) = self.unknowable(tr, inter)
+        {
+            // Worth a note only if it's what keeps the goal from failing.
+            if self.infcx.probe(|| matches!(self.select_known(tr, span, depth), Selection::NoSolution)) {
+                inter.record(conflict);
+            }
+            return Selection::Ambiguous;
+        }
+        self.select_known(tr, span, depth)
+    }
+
+    /// Selection among the implementations there are now.
+    fn select_known(&self, tr: TraitRef<'tcx>, span: Span, depth: u32) -> Selection<'tcx> {
         let infcx = self.infcx;
         let self_ty = infcx.shallow_resolve(tr.self_ty());
         if matches!(self_ty.kind(), TyKind::Infer(InferTy::TyVar(_))) {
@@ -426,17 +445,24 @@ impl<'a, 'tcx> SelectionCtxt<'a, 'tcx> {
         if let Some(auto_kind) = auto_trait_kind(self.tcx(), tr.def_id) {
             // Check explicit negative impls first (`implement !Unpin for PhantomPinned`).
             for imp in self.negative_trait_impls(tr.def_id, self_ty) {
+                let goal = infcx.resolve_args(tr.args);
+                let mut covers = true;
                 let matches_neg = infcx.probe(|| {
                     let (args, impl_tr) = self.fresh_impl(imp);
                     if infcx.unify_args(impl_tr.args, tr.args).is_err() {
                         return false;
                     }
+                    covers = infcx.resolve_args(goal) == goal && self.tcx().predicates_of(imp).predicates.is_empty();
                     self.impl_obligations(imp, args, span).iter().all(|o| match o.kind {
                         ObligationKind::Trait(t) => !matches!(self.select_at_depth(t, span, depth + 1), Selection::NoSolution),
                         ObligationKind::Projection(..) => true,
                     })
                 });
                 if matches_neg {
+                    // `!Sync for Wrap<int32>` says nothing about every `Wrap<_>`.
+                    if self.intercrate.is_some() && !covers {
+                        return Selection::Ambiguous;
+                    }
                     return Selection::NoSolution;
                 }
             }

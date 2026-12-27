@@ -6,7 +6,8 @@
 //!   and 14 take effect.
 //! - `check`: computes every item's signature, so its errors are reported,
 //!   and checks that trait implementations are complete.
-//! - `coherence`: inherent implementations, including flat receivers
+//! - `coherence`: implementations that overlap: of a trait for the same type
+//!   (E0119, E0751), and inherent ones, including flat receivers
 //!   (exception 8): a method defined twice for a type is E0592.
 
 mod check;

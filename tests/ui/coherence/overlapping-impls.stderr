@@ -1,0 +1,135 @@
+error[E0119]: conflicting implementations of trait `Same` for type `S`
+  --> $DIR/overlapping-impls.vs:12:1
+   |
+11 | implement Same for S {}
+   | ----------------------- first implementation here
+12 | implement Same for S {} //~ ERROR conflicting implementations of trait `Same` for type `S`
+   | ^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `S`
+
+error[E0119]: conflicting implementations of trait `Blanket` for type `S`
+  --> $DIR/overlapping-impls.vs:17:1
+   |
+16 | implement<T> Blanket for T {}
+   | ----------------------------- first implementation here
+17 | implement Blanket for S {} //~ ERROR conflicting implementations of trait `Blanket` for type `S`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `S`
+
+error[E0119]: conflicting implementations of trait `TwoBlankets`
+  --> $DIR/overlapping-impls.vs:21:1
+   |
+20 | implement<T: Clone> TwoBlankets for T {}
+   | ---------------------------------------- first implementation here
+21 | implement<T: Copy> TwoBlankets for T {} //~ ERROR conflicting implementations of trait `TwoBlankets`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation
+
+error[E0119]: conflicting implementations of trait `Inner` for type `Wrap<int32>`
+  --> $DIR/overlapping-impls.vs:25:1
+   |
+24 | implement<T> Inner for Wrap<T> {}
+   | --------------------------------- first implementation here
+25 | implement Inner for Wrap<int32> {} //~ ERROR conflicting implementations of trait `Inner` for type `Wrap<int32>`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `Wrap<int32>`
+
+error[E0119]: conflicting implementations of trait `Pairs` for type `(int32, int32)`
+  --> $DIR/overlapping-impls.vs:29:1
+   |
+28 | implement<T> Pairs for (T, int32) {}
+   | ------------------------------------ first implementation here
+29 | implement<T> Pairs for (int32, T) {} //~ ERROR conflicting implementations of trait `Pairs` for type `(int32, int32)`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `(int32, int32)`
+
+error[E0119]: conflicting implementations of trait `Convert<int32>` for type `S`
+  --> $DIR/overlapping-impls.vs:34:1
+   |
+33 | implement<T> Convert<T> for S {}
+   | -------------------------------- first implementation here
+34 | implement Convert<int32> for S {} //~ ERROR conflicting implementations of trait `Convert<int32>` for type `S`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `S`
+
+error[E0119]: conflicting implementations of trait `Bounded` for type `S`
+  --> $DIR/overlapping-impls.vs:41:1
+   |
+40 | implement<T: Named> Bounded for T {}
+   | ------------------------------------ first implementation here
+41 | implement Bounded for S {} //~ ERROR conflicting implementations of trait `Bounded` for type `S`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `S`
+
+error[E0119]: conflicting implementations of trait `Life` for type `&S`
+  --> $DIR/overlapping-impls.vs:46:1
+   |
+45 | implement<a> Life for &a S {}
+   | ----------------------------- first implementation here
+46 | implement Life for &static S {} //~ ERROR conflicting implementations of trait `Life` for type `&S`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `&S`
+
+error[E0119]: conflicting implementations of trait `core.convert.From<Wrap<_>>` for type `Wrap<_>`
+  --> $DIR/overlapping-impls.vs:49:1
+   |
+49 | implement<T> From<Wrap<T>> for Wrap<T> {} //~ ERROR conflicting implementations of trait `core.convert.From<Wrap<_>>` for type `Wrap<_>`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `Wrap<_>`
+   |
+   = note: `core` already implements `core.convert.From<T>` for `T`
+
+error[E0119]: conflicting implementations of trait `Later` for type `alloc.vec.Vec<uint8>`
+  --> $DIR/overlapping-impls.vs:54:1
+   |
+53 | implement<T: fmt.Display> Later for T {}
+   | ---------------------------------------- first implementation here
+54 | implement Later for Vec<uint8> {} //~ ERROR conflicting implementations of trait `Later` for type `alloc.vec.Vec<uint8>`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `alloc.vec.Vec<uint8>`
+   |
+   = note: `alloc.vec.Vec<uint8>` doesn't implement `core.fmt.Display` now, but a later version of `core` may add it
+
+error[E0119]: conflicting implementations of trait `Three` for type `S`
+  --> $DIR/overlapping-impls.vs:59:1
+   |
+58 | implement Three for S {}
+   | ------------------------ first implementation here
+59 | implement Three for S {} //~ ERROR conflicting implementations of trait `Three` for type `S`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `S`
+
+error[E0119]: conflicting implementations of trait `Three` for type `S`
+  --> $DIR/overlapping-impls.vs:60:1
+   |
+58 | implement Three for S {}
+   | ------------------------ first implementation here
+59 | implement Three for S {} //~ ERROR conflicting implementations of trait `Three` for type `S`
+60 | implement Three for S {} //~ ERROR conflicting implementations of trait `Three` for type `S`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `S`
+
+error[E0119]: conflicting implementations of trait `Shared` for type `Half<_>`
+  --> $DIR/overlapping-impls.vs:67:1
+   |
+66 | implement<T: Sync> Shared for T {}
+   | ---------------------------------- first implementation here
+67 | implement<T> Shared for Half<T> {} //~ ERROR conflicting implementations of trait `Shared` for type `Half<_>`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `Half<_>`
+
+error[E0119]: conflicting implementations of trait `Made` for type `(S, _)`
+  --> $DIR/overlapping-impls.vs:76:1
+   |
+75 | implement<T: Small> Made for (S, T) where S: Make<T> {}
+   | ------------------------------------------------------- first implementation here
+76 | implement<T> Made for (S, T) {} //~ ERROR conflicting implementations of trait `Made` for type `(S, _)`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `(S, _)`
+
+error[E0119]: conflicting implementations of trait `ByRef` for type `&_`
+  --> $DIR/overlapping-impls.vs:82:1
+   |
+81 | implement<T: Local> ByRef for T {}
+   | ---------------------------------- first implementation here
+82 | implement<a, T> ByRef for &a T {} //~ ERROR conflicting implementations of trait `ByRef` for type `&_`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `&_`
+   |
+   = note: a module that uses this one may implement `Local` for `&_`
+
+error[E0119]: conflicting implementations of trait `Text` for type `string`
+  --> $DIR/overlapping-impls.vs:87:1
+   |
+86 | implement<T> Text for T {}
+   | -------------------------- first implementation here
+87 | implement Text for string {} //~ ERROR conflicting implementations of trait `Text` for type `string`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `string`
+
+error: aborting due to 16 previous errors
+

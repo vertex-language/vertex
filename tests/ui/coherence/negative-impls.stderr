@@ -1,0 +1,42 @@
+error[E0751]: `core.marker.Send` is both implemented and ruled out for `S`
+ --> $DIR/negative-impls.vs:9:1
+  |
+8 | implement Send for S {}
+  | ----------------------- implemented here
+9 | implement !Send for S {} //~ ERROR `core.marker.Send` is both implemented and ruled out for `S`
+  | ^^^^^^^^^^^^^^^^^^^^^^^^ ruled out here
+
+error[E0751]: `core.marker.Sync` is both implemented and ruled out for `Wrap<int32>`
+  --> $DIR/negative-impls.vs:13:1
+   |
+12 | implement<T> !Sync for Wrap<T> {}
+   | --------------------------------- ruled out here
+13 | implement Sync for Wrap<int32> {} //~ ERROR `core.marker.Sync` is both implemented and ruled out for `Wrap<int32>`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ implemented here
+
+error[E0119]: conflicting implementations of trait `core.marker.Send` for type `Twice`
+  --> $DIR/negative-impls.vs:17:1
+   |
+16 | implement !Send for Twice {}
+   | ---------------------------- first implementation here
+17 | implement !Send for Twice {} //~ ERROR conflicting implementations of trait `core.marker.Send` for type `Twice`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ conflicting implementation for `Twice`
+
+error[E0117]: cannot implement `core.marker.Unpin` for `core.marker.PhantomPinned` in this module
+  --> $DIR/negative-impls.vs:20:1
+   |
+20 | implement Unpin for PhantomPinned {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ neither the trait nor the type is declared in this module
+   |
+   = help: wrap the type in a struct of this module, or implement a trait of this module
+
+error[E0751]: `core.marker.Unpin` is both implemented and ruled out for `core.marker.PhantomPinned`
+  --> $DIR/negative-impls.vs:20:1
+   |
+20 | implement Unpin for PhantomPinned {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ implemented here
+   |
+   = note: `core` already rules out `core.marker.Unpin` for `core.marker.PhantomPinned`
+
+error: aborting due to 5 previous errors
+

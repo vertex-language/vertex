@@ -533,11 +533,13 @@ dependencies = [
  "vsc_expand",
  "vsc_hir",
  "vsc_index",
+ "vsc_infer",
  "vsc_middle",
  "vsc_passes",
  "vsc_resolve",
  "vsc_session",
  "vsc_span",
+ "vsc_trait_selection",
 ]
 
 [[package]]

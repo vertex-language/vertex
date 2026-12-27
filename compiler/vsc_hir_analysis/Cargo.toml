@@ -10,8 +10,10 @@ vsc_ast.workspace = true
 vsc_data_structures.workspace = true
 vsc_errors.workspace = true
 vsc_hir.workspace = true
+vsc_infer.workspace = true
 vsc_middle.workspace = true
 vsc_span.workspace = true
+vsc_trait_selection.workspace = true
 
 [dev-dependencies]
 vsc_ast_lowering.workspace = true

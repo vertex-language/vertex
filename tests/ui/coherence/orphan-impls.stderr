@@ -1,0 +1,101 @@
+error[E0117]: cannot implement `core.fmt.Display` for `alloc.vec.Vec<int32>` in this module
+  --> $DIR/orphan-impls.vs:10:1
+   |
+10 | implement fmt.Display for Vec<int32> { //~ ERROR cannot implement `core.fmt.Display` for `alloc.vec.Vec<int32>` in this module
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+11 |     func fmt(&self, f: &mut fmt.Formatter) -> fmt.Result { f.writeStr("x") }
+12 | }
+   | ^ neither the trait nor the type is declared in this module
+   |
+   = help: wrap the type in a struct of this module, or implement a trait of this module
+
+error[E0117]: cannot implement `core.convert.From<bool>` for `(int32, int32)` in this module
+  --> $DIR/orphan-impls.vs:15:1
+   |
+15 | implement From<bool> for (int32, int32) { //~ ERROR cannot implement `core.convert.From<bool>` for `(int32, int32)` in this module
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+16 |     func from(b: bool) -> (int32, int32) { (0, 0) }
+17 | }
+   | ^ neither the trait nor the type is declared in this module
+   |
+   = help: wrap the type in a struct of this module, or implement a trait of this module
+
+error[E0117]: cannot implement `core.default.Default` for `[S; 2]` in this module
+  --> $DIR/orphan-impls.vs:20:1
+   |
+20 | implement Default for [S; 2] { //~ ERROR cannot implement `core.default.Default` for `[S; 2]` in this module
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+21 |     func default() -> [S; 2] { [S {}, S {}] }
+22 | }
+   | ^ neither the trait nor the type is declared in this module
+   |
+   = note: `S` is this module's, but a type of another module that contains it isn't
+   = help: wrap the type in a struct of this module, or implement a trait of this module
+
+error[E0117]: cannot implement `core.convert.From<alloc.vec.Vec<S>>` for `string` in this module
+  --> $DIR/orphan-impls.vs:23:1
+   |
+23 | implement From<Vec<S>> for string { //~ ERROR cannot implement `core.convert.From<alloc.vec.Vec<S>>` for `string` in this module
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+24 |     func from(v: Vec<S>) -> string { "" }
+25 | }
+   | ^ neither the trait nor the type is declared in this module
+   |
+   = note: `S` is this module's, but a type of another module that contains it isn't
+   = help: wrap the type in a struct of this module, or implement a trait of this module
+
+error[E0117]: cannot rule out `core.marker.Send` for `alloc.vec.Vec<S>` in this module
+  --> $DIR/orphan-impls.vs:28:1
+   |
+28 | implement !Send for Vec<S> {} //~ ERROR cannot rule out `core.marker.Send` for `alloc.vec.Vec<S>` in this module
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ neither the trait nor the type is declared in this module
+   |
+   = note: `S` is this module's, but a type of another module that contains it isn't
+   = help: wrap the type in a struct of this module, or implement a trait of this module
+
+error[E0210]: cannot implement `core.fmt.Binary` for any type `T` in this module
+  --> $DIR/orphan-impls.vs:31:1
+   |
+31 | implement<T> fmt.Binary for T {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+35 | }
+   | ^ `T` may be another module's type
+   |
+   = note: `core.fmt.Binary` is declared in `core`, so this module can implement it only for its own types
+
+error[E0119]: conflicting implementations of trait `core.fmt.Binary` for type `int8`
+  --> $DIR/orphan-impls.vs:31:1
+   |
+31 | implement<T> fmt.Binary for T {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+35 | }
+   | ^ conflicting implementation for `int8`
+   |
+   = note: `core` already implements `core.fmt.Binary` for `int8`
+
+error[E0210]: cannot implement `core.fmt.Octal` for any type `T` in this module
+  --> $DIR/orphan-impls.vs:36:1
+   |
+36 | implement<a, T> fmt.Octal for &a T { //~ ERROR cannot implement `core.fmt.Octal` for any type `T` in this module
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+37 |     func fmt(&self, f: &mut fmt.Formatter) -> fmt.Result { f.writeStr("x") }
+38 | }
+   | ^ `T` may be another module's type
+   |
+   = note: `core.fmt.Octal` is declared in `core`, so this module can implement it only for its own types
+
+error[E0210]: cannot implement `core.cmp.PartialEq<S>` for any type `T` in this module
+  --> $DIR/orphan-impls.vs:41:1
+   |
+41 | implement<T> PartialEq<S> for T { //~ ERROR cannot implement `core.cmp.PartialEq<S>` for any type `T` in this module
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+42 |     func eq(&self, other: &S) -> bool { true }
+43 | }
+   | ^ `T` may be another module's type
+   |
+   = note: `S` is this module's, but `T` comes before it
+
+error: aborting due to 9 previous errors
+
