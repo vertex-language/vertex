@@ -123,7 +123,8 @@ func main() -> error {
     println("{a} {b} {:?}", refs("kv"))
     println("{:?} {:?}", chain("1"), chain("q"))
     println("{:?} {:?} {:?} {:?}", matchArm(0), matchArm(1), matchArm(2), nestedValue())
-    println("{:?} {:?}", shadow(), ioErr())
+    // The system's own words after `making b: ` differ by platform.
+    println("{} {:?}", format("{}", shadow().unwrapErr()).startsWith("making b: "), ioErr())
     let blocks = async {
         let (x, err) = step(9).await
         if err != nil { return -1 }
