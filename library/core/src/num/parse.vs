@@ -46,7 +46,7 @@ func kindIndex(k: IntErrorKind) -> uint8 {
 }
 
 implement Debug for IntErrorKind {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr(match *self {
             IntErrorKind.Empty => "Empty"
             IntErrorKind.InvalidDigit => "InvalidDigit"
@@ -80,7 +80,7 @@ implement PartialEq for ParseIntError {
 implement Eq for ParseIntError {}
 
 implement Debug for ParseIntError {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("ParseIntError { kind: ")?
         self.kind.fmt(f)?
         f.writeStr(" }")?
@@ -88,7 +88,7 @@ implement Debug for ParseIntError {
 }
 
 implement Display for ParseIntError {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr(match self.kind {
             IntErrorKind.Empty => "cannot parse integer from empty string"
             IntErrorKind.InvalidDigit => "invalid digit found in string"

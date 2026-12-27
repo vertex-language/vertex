@@ -416,7 +416,7 @@ implement<K: Hash + Eq, V: PartialEq, S: BuildHasher> PartialEq for HashMap<K, V
 implement<K: Hash + Eq, V: Eq, S: BuildHasher> Eq for HashMap<K, V, S> {}
 
 implement<K: Debug, V: Debug, S> Debug for HashMap<K, V, S> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         var map = f.debugMap()
         for (k, v) in self.iter() {
             map.entry(k, v)

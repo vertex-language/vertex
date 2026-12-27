@@ -172,7 +172,7 @@ implement ExactSizeIterator for EscapeDefault {
 implement FusedIterator for EscapeDefault {}
 
 implement Display for EscapeDefault {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         var i = self.front
         while i < self.back {
             f.writeChar(self.data[i] as char)?
@@ -283,7 +283,7 @@ implement<a> Iterator for EscapeAscii<a> {
 implement<a> FusedIterator for EscapeAscii<a> {}
 
 implement<a> Display for EscapeAscii<a> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         Display.fmt(&self.current, f)?
         var i = self.pos
         while i < self.bytes.len() {

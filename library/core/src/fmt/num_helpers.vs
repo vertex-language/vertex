@@ -7,7 +7,7 @@ import { fromRawParts } from "core/slice"
 import { fromUtf8Unchecked } from "core/str"
 
 /// Writes `n` in decimal, with `-` when `isNonnegative` is false.
-public func fmtU64(n: uint64, isNonnegative: bool, f: &mut Formatter) raises Error {
+public func fmtU64(n: uint64, isNonnegative: bool, f: &mut Formatter) -> error<Error> {
     var buf: [uint8; 20] = [0; 20]
     var curr: uint = 20
     var v = n
@@ -23,7 +23,7 @@ public func fmtU64(n: uint64, isNonnegative: bool, f: &mut Formatter) raises Err
 }
 
 /// Writes a 128-bit `n` in decimal.
-public func fmtU128(n: uint128, isNonnegative: bool, f: &mut Formatter) raises Error {
+public func fmtU128(n: uint128, isNonnegative: bool, f: &mut Formatter) -> error<Error> {
     var buf: [uint8; 39] = [0; 39]
     var curr: uint = 39
     var v = n
@@ -40,7 +40,7 @@ public func fmtU128(n: uint128, isNonnegative: bool, f: &mut Formatter) raises E
 }
 
 /// Writes `n` in base 2, 8 or 16, with `prefix` for `{:#…}`.
-public func fmtRadix(n: uint64, base: uint64, upper: bool, prefix: &string, f: &mut Formatter) raises Error {
+public func fmtRadix(n: uint64, base: uint64, upper: bool, prefix: &string, f: &mut Formatter) -> error<Error> {
     var buf: [uint8; 64] = [0; 64]
     var curr: uint = 64
     var v = n
@@ -58,7 +58,7 @@ public func fmtRadix(n: uint64, base: uint64, upper: bool, prefix: &string, f: &
 }
 
 /// Writes a 128-bit `n` in base 2, 8 or 16.
-public func fmtRadix128(n: uint128, base: uint128, upper: bool, prefix: &string, f: &mut Formatter) raises Error {
+public func fmtRadix128(n: uint128, base: uint128, upper: bool, prefix: &string, f: &mut Formatter) -> error<Error> {
     var buf: [uint8; 128] = [0; 128]
     var curr: uint = 128
     var v = n

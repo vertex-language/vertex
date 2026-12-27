@@ -39,7 +39,7 @@ implement PartialEq for SeekFrom {
 implement Eq for SeekFrom {}
 
 implement Debug for SeekFrom {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         match *self {
             SeekFrom.Start(n) => f.debugTuple("Start").field(&n).finish()?
             SeekFrom.End(n) => f.debugTuple("End").field(&n).finish()?
@@ -51,36 +51,36 @@ implement Debug for SeekFrom {
 /// A stream whose position can move.
 public trait Seek {
     /// Moves to `pos` and returns the new position from the start.
-    async func seek(&mut self, pos: SeekFrom) raises Error -> uint64
+    async func seek(&mut self, pos: SeekFrom) -> (uint64, error<Error>)
 
     /// Moves back to the start.
-    async func rewind(&mut self) raises Error {
+    async func rewind(&mut self) -> error<Error> {
         self.seek(SeekFrom.Start(0)).await?
     }
 
     /// The current position from the start.
-    async func streamPosition(&mut self) raises Error -> uint64 {
+    async func streamPosition(&mut self) -> (uint64, error<Error>) {
         self.seek(SeekFrom.Current(0)).await?
     }
 }
 
 implement<a, S: Seek + ?Sized> Seek for &a mut S {
-    async func seek(&mut self, pos: SeekFrom) raises Error -> uint64 { (**self).seek(pos).await? }
+    async func seek(&mut self, pos: SeekFrom) -> (uint64, error<Error>) { (**self).seek(pos).await? }
 }
 
 implement<S: Seek + ?Sized> Seek for Box<S> {
-    async func seek(&mut self, pos: SeekFrom) raises Error -> uint64 { (**self).seek(pos).await? }
+    async func seek(&mut self, pos: SeekFrom) -> (uint64, error<Error>) { (**self).seek(pos).await? }
 }
 
 /// The blocking form of `Seek` (Rust's `Seek`).
 public trait BlockingSeek {
-    func seekBlocking(&mut self, pos: SeekFrom) raises Error -> uint64
+    func seekBlocking(&mut self, pos: SeekFrom) -> (uint64, error<Error>)
 
-    func rewindBlocking(&mut self) raises Error {
+    func rewindBlocking(&mut self) -> error<Error> {
         self.seekBlocking(SeekFrom.Start(0))?
     }
 
-    func streamPositionBlocking(&mut self) raises Error -> uint64 {
+    func streamPositionBlocking(&mut self) -> (uint64, error<Error>) {
         self.seekBlocking(SeekFrom.Current(0))?
     }
 }

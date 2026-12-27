@@ -297,17 +297,13 @@ impl<'tcx> Cx<'tcx> {
                 let body = self.push(ExprKind::Block { block }, tcx.types.unit, b.span);
                 ExprKind::Loop { body, id: e.hir_id }
             }
-            hir::ExprKind::TryExcept(t) => {
-                let scrutinee = self.mirror_expr(&t.body);
-                ExprKind::Match { scrutinee, arms: self.mirror_arms(&t.arms), source: MatchSource::Try }
-            }
             hir::ExprKind::Match(scrutinee, arms, source) => {
                 let scrutinee = self.mirror_expr(scrutinee);
                 let arms = self.mirror_arms(arms);
                 let source = match source {
-                    hir::MatchSource::Normal => MatchSource::Normal,
+                    hir::MatchSource::Normal | hir::MatchSource::ErrorCheck => MatchSource::Normal,
                     hir::MatchSource::ForLoopDesugar => MatchSource::ForLoop,
-                    hir::MatchSource::TryDesugar | hir::MatchSource::TryExceptDesugar => MatchSource::Try,
+                    hir::MatchSource::TryDesugar => MatchSource::Try,
                     hir::MatchSource::FormatArgs => MatchSource::Desugared,
                 };
                 ExprKind::Match { scrutinee, arms, source }

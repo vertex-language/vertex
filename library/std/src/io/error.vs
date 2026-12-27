@@ -315,13 +315,13 @@ implement ErrorKind {
 }
 
 implement Debug for ErrorKind {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr(self.name())?
     }
 }
 
 implement Display for ErrorKind {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr(self.asStr())?
     }
 }
@@ -596,7 +596,7 @@ implement Clone for Error {
 }
 
 implement Display for Error {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         match &self.repr {
             Repr.Os(code) => {
                 let detail = osErrorString(*code)
@@ -614,7 +614,7 @@ implement Display for Error {
 }
 
 implement Debug for Error {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         match &self.repr {
             Repr.Os(code) => {
                 let kind = decodeErrorKind(*code)

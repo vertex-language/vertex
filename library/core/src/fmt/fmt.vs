@@ -41,10 +41,10 @@ implement Hash for Error {
     func hash<H: Hasher>(&self, _state: &mut H) {}
 }
 implement Debug for Error {
-    func fmt(&self, f: &mut Formatter) raises Error { f.writeStr("Error")? }
+    func fmt(&self, f: &mut Formatter) -> error<Error> { f.writeStr("Error")? }
 }
 implement Display for Error {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         f.writeStr("an error occurred when formatting an argument")?
     }
 }
@@ -55,23 +55,23 @@ public type Result = CoreResult<(), Error>
 /// A trait for writing or formatting into Unicode-accepting buffers or streams.
 public trait Write {
     /// Writes a string slice into this writer.
-    func writeStr(&mut self, s: &string) raises Error
+    func writeStr(&mut self, s: &string) -> error<Error>
 
     /// Writes a `char` into this writer.
-    func writeChar(&mut self, c: char) raises Error {
+    func writeChar(&mut self, c: char) -> error<Error> {
         var buf: [uint8; 4] = [0, 0, 0, 0]
         self.writeStr(c.encodeUtf8(&mut buf))?
     }
 
     /// Writes formatted arguments into this writer (`write(w, "…", …)`).
-    func writeFmt(&mut self, args: FormatArguments) raises Error {
+    func writeFmt(&mut self, args: FormatArguments) -> error<Error> {
         var f = Formatter.new(self)
         f.run(args)?
     }
 }
 
 /// Writes `args` into `out` (Rust's `fmt::write`).
-public func write<W: Write>(out: &mut W, args: FormatArguments) raises Error {
+public func write<W: Write>(out: &mut W, args: FormatArguments) -> error<Error> {
     var f = Formatter.new(out)
     f.run(args)?
 }
@@ -81,19 +81,19 @@ public struct FromFn<F> {
     f: F
 }
 
-/// Creates a `Display` + `Debug` adapter from a closure `func(&mut Formatter) raises fmt.Error`.
-public func fromFn<F: for<a, b> Fn(&a mut Formatter<b>) raises Error>(f: F) -> FromFn<F> {
+/// Creates a `Display` + `Debug` adapter from a closure `func(&mut Formatter) -> error<fmt.Error>`.
+public func fromFn<F: for<a, b> Fn(&a mut Formatter<b>) -> error<Error>>(f: F) -> FromFn<F> {
     FromFn { f }
 }
 
-implement<F: for<a, b> Fn(&a mut Formatter<b>) raises Error> Display for FromFn<F> {
-    func fmt(&self, f: &mut Formatter) raises Error {
+implement<F: for<a, b> Fn(&a mut Formatter<b>) -> error<Error>> Display for FromFn<F> {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         (self.f)(f)?
     }
 }
 
-implement<F: for<a, b> Fn(&a mut Formatter<b>) raises Error> Debug for FromFn<F> {
-    func fmt(&self, f: &mut Formatter) raises Error {
+implement<F: for<a, b> Fn(&a mut Formatter<b>) -> error<Error>> Debug for FromFn<F> {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         (self.f)(f)?
     }
 }
@@ -104,47 +104,47 @@ implement<F: for<a, b> Fn(&a mut Formatter<b>) raises Error> Debug for FromFn<F>
 
 /// Format trait for an empty format, `{}`.
 public trait Display {
-    func fmt(&self, f: &mut Formatter) raises Error
+    func fmt(&self, f: &mut Formatter) -> error<Error>
 }
 
 /// Format trait for the `?` format, `{:?}`.
 public trait Debug {
-    func fmt(&self, f: &mut Formatter) raises Error
+    func fmt(&self, f: &mut Formatter) -> error<Error>
 }
 
 /// `x` formatting: lower-case hexadecimal.
 public trait LowerHex {
-    func fmt(&self, f: &mut Formatter) raises Error
+    func fmt(&self, f: &mut Formatter) -> error<Error>
 }
 
 /// `X` formatting: upper-case hexadecimal.
 public trait UpperHex {
-    func fmt(&self, f: &mut Formatter) raises Error
+    func fmt(&self, f: &mut Formatter) -> error<Error>
 }
 
 /// `o` formatting: octal.
 public trait Octal {
-    func fmt(&self, f: &mut Formatter) raises Error
+    func fmt(&self, f: &mut Formatter) -> error<Error>
 }
 
 /// `b` formatting: binary.
 public trait Binary {
-    func fmt(&self, f: &mut Formatter) raises Error
+    func fmt(&self, f: &mut Formatter) -> error<Error>
 }
 
 /// `e` formatting: lower-case scientific notation.
 public trait LowerExp {
-    func fmt(&self, f: &mut Formatter) raises Error
+    func fmt(&self, f: &mut Formatter) -> error<Error>
 }
 
 /// `E` formatting: upper-case scientific notation.
 public trait UpperExp {
-    func fmt(&self, f: &mut Formatter) raises Error
+    func fmt(&self, f: &mut Formatter) -> error<Error>
 }
 
 /// `p` formatting: a memory location, in hexadecimal.
 public trait Pointer {
-    func fmt(&self, f: &mut Formatter) raises Error
+    func fmt(&self, f: &mut Formatter) -> error<Error>
 }
 
 /// Possible alignments returned by `Formatter.align`.
@@ -185,7 +185,7 @@ implement<a> Formatter<a> {
     }
 
     /// Runs the format string's pieces and arguments.
-    public func run(&mut self, args: FormatArguments) raises Error {
+    public func run(&mut self, args: FormatArguments) -> error<Error> {
         let pieces = unsafe { fromRawParts(args.pieces, args.piecesLen) }
         let a = unsafe { fromRawParts(args.args, args.argsLen) }
         var i: uint = 0
@@ -222,26 +222,27 @@ implement<a> Formatter<a> {
     }
 
     /// Writes a string with no padding.
-    public func writeStr(&mut self, s: &string) raises Error {
+    public func writeStr(&mut self, s: &string) -> error<Error> {
         self.out.writeStr(s)?
     }
 
     /// Writes a `char` with no padding.
-    public func writeChar(&mut self, c: char) raises Error {
+    public func writeChar(&mut self, c: char) -> error<Error> {
         var buf: [uint8; 4] = [0, 0, 0, 0]
         self.writeStr(c.encodeUtf8(&mut buf))?
     }
 
     /// Writes formatted arguments, with their own options.
-    public func writeFmt(&mut self, args: FormatArguments) raises Error {
+    public func writeFmt(&mut self, args: FormatArguments) -> error<Error> {
         var inner = Formatter.new(self.out)
         inner.run(args)?
     }
 
     /// Writes `s`, truncated to the precision and padded to the width.
-    public func pad(&mut self, s: &string) raises Error {
+    public func pad(&mut self, s: &string) -> error<Error> {
         if self.width.isNone() && self.precision.isNone() {
-            return self.writeStr(s)?
+            self.writeStr(s)?
+            return
         }
         let s = match self.precision {
             Option.Some(max) => truncateChars(s, max)
@@ -266,7 +267,7 @@ implement<a> Formatter<a> {
     /// Writes an integer's digits with its sign and prefix (`0x`), padded
     /// to the width; with the `0` flag, zeros go between the sign and the
     /// digits.
-    public func padIntegral(&mut self, isNonnegative: bool, prefix: &string, digits: &string) raises Error {
+    public func padIntegral(&mut self, isNonnegative: bool, prefix: &string, digits: &string) -> error<Error> {
         var width = digits.len()
         var sign: Option<char> = Option.None
         if !isNonnegative {
@@ -309,7 +310,7 @@ implement<a> Formatter<a> {
         }
     }
 
-    func writePrefix(&mut self, sign: Option<char>, usePrefix: bool, prefix: &string) raises Error {
+    func writePrefix(&mut self, sign: Option<char>, usePrefix: bool, prefix: &string) -> error<Error> {
         if let Option.Some(c) = sign {
             self.writeChar(c)?
         }
@@ -331,7 +332,7 @@ implement<a> Formatter<a> {
         }
     }
 
-    func writeFill(&mut self, n: uint) raises Error {
+    func writeFill(&mut self, n: uint) -> error<Error> {
         var i: uint = 0
         while i < n {
             self.writeChar(self.fill)?
@@ -401,7 +402,7 @@ implement<a> Formatter<a> {
 }
 
 implement<a> Write for Formatter<a> {
-    func writeStr(&mut self, s: &string) raises Error {
+    func writeStr(&mut self, s: &string) -> error<Error> {
         self.out.writeStr(s)?
     }
 }
@@ -528,13 +529,13 @@ implement FormatArguments {
 }
 
 implement Display for FormatArguments {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         f.writeFmt(*self)?
     }
 }
 
 implement Debug for FormatArguments {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         f.writeFmt(*self)?
     }
 }
@@ -544,7 +545,7 @@ implement Debug for FormatArguments {
 @lang("formatArgument")
 public struct FormatArgument {
     value: *const Opaque
-    formatter: unsafe func(*const Opaque, &mut Formatter) raises Error
+    formatter: unsafe func(*const Opaque, &mut Formatter) -> error<Error>
 }
 
 implement Copy for FormatArgument {}
@@ -552,39 +553,39 @@ implement Clone for FormatArgument {
     func clone(&self) -> FormatArgument { *self }
 }
 
-unsafe func callDisplay<T: Display>(v: *const Opaque, f: &mut Formatter) raises Error {
+unsafe func callDisplay<T: Display>(v: *const Opaque, f: &mut Formatter) -> error<Error> {
     unsafe { Display.fmt(&*(v as *const T), f)? }
 }
 
-unsafe func callDebug<T: Debug>(v: *const Opaque, f: &mut Formatter) raises Error {
+unsafe func callDebug<T: Debug>(v: *const Opaque, f: &mut Formatter) -> error<Error> {
     unsafe { Debug.fmt(&*(v as *const T), f)? }
 }
 
-unsafe func callLowerExp<T: LowerExp>(v: *const Opaque, f: &mut Formatter) raises Error {
+unsafe func callLowerExp<T: LowerExp>(v: *const Opaque, f: &mut Formatter) -> error<Error> {
     unsafe { LowerExp.fmt(&*(v as *const T), f)? }
 }
 
-unsafe func callUpperExp<T: UpperExp>(v: *const Opaque, f: &mut Formatter) raises Error {
+unsafe func callUpperExp<T: UpperExp>(v: *const Opaque, f: &mut Formatter) -> error<Error> {
     unsafe { UpperExp.fmt(&*(v as *const T), f)? }
 }
 
-unsafe func callOctal<T: Octal>(v: *const Opaque, f: &mut Formatter) raises Error {
+unsafe func callOctal<T: Octal>(v: *const Opaque, f: &mut Formatter) -> error<Error> {
     unsafe { Octal.fmt(&*(v as *const T), f)? }
 }
 
-unsafe func callPointer<T: Pointer>(v: *const Opaque, f: &mut Formatter) raises Error {
+unsafe func callPointer<T: Pointer>(v: *const Opaque, f: &mut Formatter) -> error<Error> {
     unsafe { Pointer.fmt(&*(v as *const T), f)? }
 }
 
-unsafe func callBinary<T: Binary>(v: *const Opaque, f: &mut Formatter) raises Error {
+unsafe func callBinary<T: Binary>(v: *const Opaque, f: &mut Formatter) -> error<Error> {
     unsafe { Binary.fmt(&*(v as *const T), f)? }
 }
 
-unsafe func callLowerHex<T: LowerHex>(v: *const Opaque, f: &mut Formatter) raises Error {
+unsafe func callLowerHex<T: LowerHex>(v: *const Opaque, f: &mut Formatter) -> error<Error> {
     unsafe { LowerHex.fmt(&*(v as *const T), f)? }
 }
 
-unsafe func callUpperHex<T: UpperHex>(v: *const Opaque, f: &mut Formatter) raises Error {
+unsafe func callUpperHex<T: UpperHex>(v: *const Opaque, f: &mut Formatter) -> error<Error> {
     unsafe { UpperHex.fmt(&*(v as *const T), f)? }
 }
 
@@ -593,11 +594,11 @@ func typeNameIntrinsic<T>() -> &static string {
     ""
 }
 
-unsafe func callTypeName<T>(_v: *const Opaque, f: &mut Formatter) raises Error {
+unsafe func callTypeName<T>(_v: *const Opaque, f: &mut Formatter) -> error<Error> {
     f.pad(typeNameIntrinsic<T>())?
 }
 
-unsafe func callUsize(v: *const Opaque, f: &mut Formatter) raises Error {
+unsafe func callUsize(v: *const Opaque, f: &mut Formatter) -> error<Error> {
     unsafe { Display.fmt(&*(v as *const uint), f)? }
 }
 

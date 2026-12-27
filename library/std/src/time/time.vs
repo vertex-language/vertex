@@ -254,7 +254,7 @@ implement Instant {
 }
 
 implement Debug for Instant {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("Instant { secs: ")?;
         Debug.fmt(&self.secs, f)?;
         f.writeStr(", nanos: ")?;
@@ -343,7 +343,7 @@ implement Add<Duration> for Timestamp {
 }
 
 implement Debug for Timestamp {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("Timestamp { secs: ")?;
         Debug.fmt(&self.secs, f)?;
         f.writeStr(", nanos: ")?;

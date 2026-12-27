@@ -16,7 +16,7 @@ struct PadAdapter<a> {
 }
 
 implement<a> Write for PadAdapter<a> {
-    func writeStr(&mut self, s: &string) raises Error {
+    func writeStr(&mut self, s: &string) -> error<Error> {
         let bytes = s.asBytes()
         var start: uint = 0
         var i: uint = 0
@@ -51,7 +51,7 @@ func sub(s: &string, start: uint, end: uint) -> &string {
 
 implement<b> Formatter<b> {
     /// Writes `value` with this formatter's options, indented for `{:#?}`.
-    func writeIndented<T: Debug>(&mut self, value: &T) raises Error {
+    func writeIndented<T: Debug>(&mut self, value: &T) -> error<Error> {
         var pad = PadAdapter { out: self.out, onNewline: true }
         var f = Formatter.new(&mut pad)
         f.flags = self.flags
@@ -110,7 +110,7 @@ implement<a, b> DebugStruct<a, b> {
         self
     }
 
-    func writeField<T: Debug>(&mut self, name: &string, value: &T) raises Error {
+    func writeField<T: Debug>(&mut self, name: &string, value: &T) -> error<Error> {
         if self.fmt.alternate() {
             if !self.hasFields {
                 self.fmt.writeStr(" {\n")?
@@ -132,7 +132,7 @@ implement<a, b> DebugStruct<a, b> {
     }
 
     /// Finishes the struct.
-    public func finish(&mut self) raises Error {
+    public func finish(&mut self) -> error<Error> {
         if self.hasFields && self.result.isOk() {
             self.result = if self.fmt.alternate() { self.fmt.writeStr("}") } else { self.fmt.writeStr(" }") }
         }
@@ -140,7 +140,7 @@ implement<a, b> DebugStruct<a, b> {
     }
 
     /// Finishes the struct with `..` indicating omitted fields.
-    public func finishNonExhaustive(&mut self) raises Error {
+    public func finishNonExhaustive(&mut self) -> error<Error> {
         if self.result.isOk() {
             self.result = if self.fmt.alternate() {
                 if !self.hasFields {
@@ -178,7 +178,7 @@ implement<a, b> DebugTuple<a, b> {
         self
     }
 
-    func writeField<T: Debug>(&mut self, value: &T) raises Error {
+    func writeField<T: Debug>(&mut self, value: &T) -> error<Error> {
         if self.fmt.alternate() {
             if self.fields == 0 {
                 self.fmt.writeStr("(\n")?
@@ -196,7 +196,7 @@ implement<a, b> DebugTuple<a, b> {
     }
 
     /// Finishes the tuple.
-    public func finish(&mut self) raises Error {
+    public func finish(&mut self) -> error<Error> {
         if self.fields > 0 && self.result.isOk() {
             if self.fields == 1 && self.emptyName && !self.fmt.alternate() {
                 self.fmt.writeStr(",")?
@@ -232,7 +232,7 @@ implement<a, b> DebugList<a, b> {
         self
     }
 
-    func writeEntry<T: Debug>(&mut self, value: &T) raises Error {
+    func writeEntry<T: Debug>(&mut self, value: &T) -> error<Error> {
         if self.fmt.alternate() {
             if !self.hasEntries {
                 self.fmt.writeStr("\n")?
@@ -251,7 +251,7 @@ implement<a, b> DebugList<a, b> {
     }
 
     /// Finishes the list.
-    public func finish(&mut self) raises Error {
+    public func finish(&mut self) -> error<Error> {
         if self.result.isOk() {
             self.result = self.fmt.writeStr("]")
         }
@@ -284,7 +284,7 @@ implement<a, b> DebugSet<a, b> {
         self
     }
 
-    func writeEntry<T: Debug>(&mut self, value: &T) raises Error {
+    func writeEntry<T: Debug>(&mut self, value: &T) -> error<Error> {
         if self.fmt.alternate() {
             if !self.hasEntries {
                 self.fmt.writeStr("\n")?
@@ -303,7 +303,7 @@ implement<a, b> DebugSet<a, b> {
     }
 
     /// Finishes the set.
-    public func finish(&mut self) raises Error {
+    public func finish(&mut self) -> error<Error> {
         if self.result.isOk() {
             self.result = self.fmt.writeStr("}")
         }
@@ -336,7 +336,7 @@ implement<a, b> DebugMap<a, b> {
         self
     }
 
-    func writeEntry<K: Debug, V: Debug>(&mut self, key: &K, value: &V) raises Error {
+    func writeEntry<K: Debug, V: Debug>(&mut self, key: &K, value: &V) -> error<Error> {
         if self.fmt.alternate() {
             if !self.hasEntries {
                 self.fmt.writeStr("\n")?
@@ -359,7 +359,7 @@ implement<a, b> DebugMap<a, b> {
     }
 
     /// Finishes the map.
-    public func finish(&mut self) raises Error {
+    public func finish(&mut self) -> error<Error> {
         if self.result.isOk() {
             self.result = self.fmt.writeStr("}")
         }

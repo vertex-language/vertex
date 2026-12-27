@@ -52,7 +52,7 @@ implement PartialEq for ParseFloatError {
 implement Eq for ParseFloatError {}
 
 implement Debug for ParseFloatError {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr(match self.kind {
             FloatErrorKind.Empty => "ParseFloatError { kind: Empty }"
             FloatErrorKind.Invalid => "ParseFloatError { kind: Invalid }"
@@ -61,7 +61,7 @@ implement Debug for ParseFloatError {
 }
 
 implement Display for ParseFloatError {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr(match self.kind {
             FloatErrorKind.Empty => "cannot parse float from empty string"
             FloatErrorKind.Invalid => "invalid float literal"
@@ -339,10 +339,10 @@ func restIs(s: &[uint8], i: uint, word: &string) -> bool {
 }
 
 /// Reads `src` into `dec`, returning what it is and whether it's negative.
-func parseDecimal(src: &string, dec: &mut Decimal) raises ParseFloatError -> (Parsed, bool) {
+func parseDecimal(src: &string, dec: &mut Decimal) -> (Parsed, bool, error<ParseFloatError>) {
     let s = src.asBytes()
     if s.len() == 0 {
-        raise ParseFloatError { kind: FloatErrorKind.Empty }
+        return (nil, nil, ParseFloatError { kind: FloatErrorKind.Empty })
     }
     let invalid = ParseFloatError { kind: FloatErrorKind.Invalid }
     var i: uint = 0
@@ -365,7 +365,7 @@ func parseDecimal(src: &string, dec: &mut Decimal) raises ParseFloatError -> (Pa
         let c = s[i]
         if c == 46 {
             if sawDot {
-                raise invalid
+                return (nil, nil, invalid)
             }
             sawDot = true
             dec.dp = count
@@ -391,7 +391,7 @@ func parseDecimal(src: &string, dec: &mut Decimal) raises ParseFloatError -> (Pa
         i += 1
     }
     if !sawDigits {
-        raise invalid
+        return (nil, nil, invalid)
     }
     if !sawDot {
         dec.dp = count
@@ -406,7 +406,7 @@ func parseDecimal(src: &string, dec: &mut Decimal) raises ParseFloatError -> (Pa
             i += 1
         }
         if i >= s.len() || s[i] < 48 || s[i] > 57 {
-            raise invalid
+            return (nil, nil, invalid)
         }
         var e: int32 = 0
         while i < s.len() && s[i] >= 48 && s[i] <= 57 {
@@ -418,7 +418,7 @@ func parseDecimal(src: &string, dec: &mut Decimal) raises ParseFloatError -> (Pa
         dec.dp += e * esign
     }
     if i != s.len() {
-        raise invalid
+        return (nil, nil, invalid)
     }
     dec.trim()
     (Parsed.Number, negative)
@@ -449,7 +449,7 @@ func smallMantissa(dec: &Decimal, max: int32) -> Option<uint64> {
     Option.Some(m)
 }
 
-func parseF64(src: &string) raises ParseFloatError -> float64 {
+func parseF64(src: &string) -> (float64, error<ParseFloatError>) {
     var dec = Decimal { d: [0; 800], nd: 0, dp: 0, trunc: false }
     let (kind, negative) = parseDecimal(src, &mut dec)?
     let sign = if negative { -1.0 } else { 1.0 }
@@ -473,7 +473,7 @@ func parseF64(src: &string) raises ParseFloatError -> float64 {
     float64.fromBits(bits | signBit)
 }
 
-func parseF32(src: &string) raises ParseFloatError -> float32 {
+func parseF32(src: &string) -> (float32, error<ParseFloatError>) {
     var dec = Decimal { d: [0; 800], nd: 0, dp: 0, trunc: false }
     let (kind, negative) = parseDecimal(src, &mut dec)?
     let sign: float32 = if negative { -1.0 } else { 1.0 }
@@ -504,7 +504,7 @@ implement FromStr for float64 {
     /// Parses a decimal float: an optional sign, then `inf`, `infinity` or
     /// `nan` (any case), or digits with an optional point and exponent
     /// (`12`, `1.5`, `.5`, `2.`, `6.02e23`, `1E-7`).
-    func fromStr(src: &string) raises ParseFloatError -> float64 {
+    func fromStr(src: &string) -> (float64, error<ParseFloatError>) {
         parseF64(src)?
     }
 }
@@ -514,7 +514,7 @@ implement FromStr for float32 {
 
     /// Parses a decimal float, as `float64`'s `fromStr` does, rounding
     /// straight to `float32`.
-    func fromStr(src: &string) raises ParseFloatError -> float32 {
+    func fromStr(src: &string) -> (float32, error<ParseFloatError>) {
         parseF32(src)?
     }
 }

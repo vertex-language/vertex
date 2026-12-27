@@ -168,7 +168,7 @@ implement Default for Bytes {
 }
 
 implement Debug for Bytes {
-    func fmt(&self, f: &mut Formatter) raises FmtError { debugBytes(self.asSlice(), f)? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { debugBytes(self.asSlice(), f)? }
 }
 
 implement Hash for Bytes {

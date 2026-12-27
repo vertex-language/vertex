@@ -1,0 +1,60 @@
+error: a function succeeds with just its value
+ --> $DIR/return-nil.vs:5:41
+  |
+5 | func withNil() -> (int, error) { return (1, nil) } //~ ERROR a function succeeds with just its value
+  |                                         ^^^^^^^^
+  |
+  = help: leave out the `nil`: `return x`, not `return (x, nil)`
+
+error: a function that returns only an `error` succeeds with `return`
+ --> $DIR/return-nil.vs:6:35
+  |
+6 | func nilAlone() -> error { return nil } //~ ERROR a function that returns only an `error` succeeds with `return`
+  |                                   ^^^
+help: leave out the `nil`
+  |
+6 | func nilAlone() -> error { return nil } //~ ERROR a function that returns only an `error` succeeds with `return`
+  |                                   ---
+
+error: this function fails with `return err`
+ --> $DIR/return-nil.vs:7:40
+  |
+7 | func nilForNothing() -> error { return (nil, error("no")) } //~ ERROR this function fails with `return err`
+  |                                        ^^^^^^^^^^^^^^^^^^ it has no value to leave out
+
+error: this function fails with `return (nil, nil, err)`
+ --> $DIR/return-nil.vs:8:49
+  |
+8 | func tooFewNils() -> (int, int, error) { return (nil, error("no")) } //~ ERROR this function fails with `return (nil, nil, err)`
+  |                                                 ^^^^^^^^^^^^^^^^^^ expected 2 `nil`, then the error
+
+error: this function fails with `return (nil, err)`
+ --> $DIR/return-nil.vs:9:45
+  |
+9 | func tooManyNils() -> (int, error) { return (nil, nil, error("no")) } //~ ERROR this function fails with `return (nil, err)`
+  |                                             ^^^^^^^^^^^^^^^^^^^^^^^ expected 1 `nil`, then the error
+
+error: this function fails with `return (nil, nil, err)`
+  --> $DIR/return-nil.vs:10:49
+   |
+10 | func oneMissing() -> (int, int, error) { return (nil, 1, error("no")) } //~ ERROR this function fails with `return (nil, nil, err)`
+   |                                                 ^^^^^^^^^^^^^^^^^^^^^ expected 2 `nil`, then the error
+
+error: this function can't fail
+  --> $DIR/return-nil.vs:11:33
+   |
+11 | func cantFail() -> int { return (nil, error("no")) } //~ ERROR this function can't fail
+   |                                 ^^^^^^^^^^^^^^^^^^
+   |
+   = help: end what it returns with `error`: `-> (T, error)`
+
+error: this function can't fail
+  --> $DIR/return-nil.vs:15:36
+   |
+15 |     let f = func() -> int { return (nil, error("no")) } //~ ERROR this function can't fail
+   |                                    ^^^^^^^^^^^^^^^^^^
+   |
+   = help: end what it returns with `error`: `-> (T, error)`
+
+error: aborting due to 8 previous errors
+

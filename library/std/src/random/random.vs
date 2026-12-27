@@ -263,7 +263,7 @@ implement Clone for Seeded {
 }
 
 implement Debug for Seeded {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("Seeded { .. }")?
     }
 }

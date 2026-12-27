@@ -71,7 +71,7 @@ func bounds<R: RangeBounds<uint>>(range: &R, len: uint) -> (uint, uint) {
 
 /// Writes `bytes` as a byte string literal, `b"GET / \r\n\x00"`, as the
 /// `bytes` crate's `Debug` does.
-func debugBytes(bytes: &[uint8], f: &mut Formatter) raises FmtError {
+func debugBytes(bytes: &[uint8], f: &mut Formatter) -> error<FmtError> {
     let hex = "0123456789abcdef".asBytes()
     f.writeStr("b\"")?
     for b in bytes.iter() {

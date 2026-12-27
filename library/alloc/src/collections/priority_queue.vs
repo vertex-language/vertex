@@ -114,7 +114,7 @@ implement<T: Clone> Clone for PriorityQueue<T> {
 }
 
 implement<T: Debug> Debug for PriorityQueue<T> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         Debug.fmt(&self.data, f)?
     }
 }

@@ -1,0 +1,54 @@
+error[E0381]: `x` has no value if there was an error
+  --> $DIR/check-uninitialized.vs:12:15
+   |
+ 9 |     if err != nil {
+   |                   -
+10 |         println("{err}")
+11 |     }
+   | ----- this carries on after an error
+12 |     println("{x}") //~ ERROR `x` has no value if there was an error
+   |               ^
+   |
+   = help: end it with `return`, `break`, `continue` or `panic`, or use `x` in its `else`
+
+error[E0381]: `x` has no value if there was an error
+  --> $DIR/check-uninitialized.vs:18:19
+   |
+18 |         println("{x} {err}") //~ ERROR `x` has no value if there was an error
+   |                   ^
+   |
+   = help: use `x` after this block, or in its `else`
+
+error[E0384]: cannot assign twice to immutable variable `x`
+  --> $DIR/check-uninitialized.vs:26:5
+   |
+26 |     x = 2 //~ ERROR cannot assign twice to immutable variable `x`
+   |     ^^^^^
+   |
+   = note: consider making this binding mutable with `var`
+
+error[E0381]: `x` has no value if there was an error
+  --> $DIR/check-uninitialized.vs:34:15
+   |
+31 |     if err != nil {
+   |                   -
+32 |         if b { return }
+33 |     }
+   | ----- this carries on after an error
+34 |     println("{x}") //~ ERROR `x` has no value if there was an error
+   |               ^
+   |
+   = help: end it with `return`, `break`, `continue` or `panic`, or use `x` in its `else`
+
+error[E0381]: `x` has no value if there was an error
+  --> $DIR/check-uninitialized.vs:57:19
+   |
+56 |         if err != nil { println("{err}") }
+   |                       -------------------- this carries on after an error
+57 |         println("{x}") //~ ERROR `x` has no value if there was an error
+   |                   ^
+   |
+   = help: end it with `return`, `break`, `continue` or `panic`, or use `x` in its `else`
+
+error: aborting due to 5 previous errors
+

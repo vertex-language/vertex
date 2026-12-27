@@ -3,7 +3,7 @@
 use vsc_span::{Ident, Span};
 
 use super::{
-    AnonConst, AttrVec, Expr, Extern, FnDecl, GenericBounds, GenericParam, Lifetime, MacCallIn, Mutability, P,
+    AnonConst, AttrVec, Expr, Extern, FnDecl, FnError, GenericBounds, GenericParam, Lifetime, MacCallIn, Mutability, P,
     Path, QSelf, Safety,
 };
 use crate::node_id::NodeId;
@@ -38,6 +38,12 @@ pub enum TyKind {
     Never,
     /// `(A, B)`, and `()`.
     Tup(Vec<P<Ty>>),
+    /// `error`, any error; or `error<E>`, which only says how something
+    /// fails: at the end of `(T, error<E>)`, or as what a function returns.
+    Error(Option<P<Ty>>),
+    /// `(T, error)`, Rust's `Result<T, E>`. A function's own is in its
+    /// `FnDecl` instead.
+    Fallible(P<Ty>, FnError),
     /// `a.B<T>`, `<T as Trait>.Assoc`.
     Path(Option<P<QSelf>>, Path),
     /// `dyn A + B`

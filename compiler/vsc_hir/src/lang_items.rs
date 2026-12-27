@@ -43,11 +43,12 @@ lang_items! {
     ControlFlowContinue: "Continue", "variant";
     ControlFlowBreak: "Break", "variant";
 
-    // `raises`, `raise` and `try … except`.
+    // `(T, error)`, `return (nil, err)` and `err != nil`.
     Result: "Result", "enum";
     ResultOk: "Ok", "variant";
     ResultErr: "Err", "variant";
-    FromFrom: "from", "method";
+    AnyError: "AnyError", "struct";
+    AnyErrorMessage: "anyErrorMessage", "method";
 
     // Ranges.
     Range: "Range", "struct";

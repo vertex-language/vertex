@@ -45,7 +45,7 @@ kernel func reverse(xs: &mut [uint32], flags: &mut [uint32]) {
     }
 }
 
-func main() raises gpu.Error {
+func main() -> error<gpu.Error> {
     var xs: Vec<float32> = Vec.new()
     var n: uint = 0
     while n < 1000 {

@@ -133,7 +133,7 @@ implement<T: Hash + Eq, S: BuildHasher> PartialEq for HashSet<T, S> {
 implement<T: Hash + Eq, S: BuildHasher> Eq for HashSet<T, S> {}
 
 implement<T: Debug, S> Debug for HashSet<T, S> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         var set = f.debugSet()
         for x in self.iter() {
             set.entry(x)

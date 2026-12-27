@@ -214,8 +214,8 @@ fn walk_fn_decl<V: MutVisitor>(v: &mut V, decl: &mut FnDecl) {
         v.visit_pat(&mut p.pat);
         v.visit_ty(&mut p.ty);
     }
-    if let Some(t) = &mut decl.raises {
-        v.visit_ty(t);
+    if let Some(e) = &mut decl.error {
+        v.visit_ty(&mut e.ty);
     }
     if let FnRetTy::Ty(t) = &mut decl.output {
         v.visit_ty(t);
@@ -342,8 +342,8 @@ fn walk_generic_args<V: MutVisitor>(v: &mut V, args: &mut GenericArgs) {
             for t in &mut p.inputs {
                 v.visit_ty(t);
             }
-            if let Some(t) = &mut p.raises {
-                v.visit_ty(t);
+            if let Some(e) = &mut p.error {
+                v.visit_ty(&mut e.ty);
             }
             if let FnRetTy::Ty(t) = &mut p.output {
                 v.visit_ty(t);
@@ -388,6 +388,15 @@ pub fn walk_ty<V: MutVisitor>(v: &mut V, ty: &mut Ty) {
             walk_bounds(v, bounds);
         }
         TyKind::MacCall(m) => v.visit_ty(&mut m.parse),
+        TyKind::Error(e) => {
+            if let Some(t) = e {
+                v.visit_ty(t);
+            }
+        }
+        TyKind::Fallible(ok, e) => {
+            v.visit_ty(ok);
+            v.visit_ty(&mut e.ty);
+        }
         TyKind::Never | TyKind::Infer | TyKind::ImplicitSelf | TyKind::CVarArgs | TyKind::Err => {}
     }
 }
@@ -489,19 +498,8 @@ pub fn walk_expr<V: MutVisitor>(v: &mut V, e: &mut Expr) {
         ExprKind::Vec(x)
         | ExprKind::Paren(x)
         | ExprKind::Try(x)
-        | ExprKind::Raise(x)
         | ExprKind::Unary(_, x)
         | ExprKind::Await(x, _) => v.visit_expr(x),
-        ExprKind::TryExcept(t) => {
-            if let Some(ty) = &mut t.raises {
-                v.visit_ty(ty);
-            }
-            v.visit_block(&mut t.body);
-            if let Some(p) = &mut t.err {
-                v.visit_pat(p);
-            }
-            v.visit_block(&mut t.handler);
-        }
         ExprKind::ConstBlock(c) => walk_anon_const(v, c),
         ExprKind::Call(f, args) => {
             v.visit_expr(f);
@@ -525,7 +523,7 @@ pub fn walk_expr<V: MutVisitor>(v: &mut V, e: &mut Expr) {
             v.visit_expr(r);
         }
         ExprKind::MacCall(m) => v.visit_expr(&mut m.parse),
-        ExprKind::Lit(_) | ExprKind::Underscore | ExprKind::Err | ExprKind::Continue(_) => {}
+        ExprKind::Lit(_) | ExprKind::Underscore | ExprKind::Nil | ExprKind::Err | ExprKind::Continue(_) => {}
         ExprKind::Cast(x, t) => {
             v.visit_expr(x);
             v.visit_ty(t);
@@ -601,7 +599,7 @@ pub fn walk_expr<V: MutVisitor>(v: &mut V, e: &mut Expr) {
                 }
             };
             match &mut b.kind {
-                BuiltinKind::Print { args, .. } | BuiltinKind::Format(args) => {
+                BuiltinKind::Print { args, .. } | BuiltinKind::Format(args) | BuiltinKind::Error(args) => {
                     for a in &mut args.arguments {
                         v.visit_expr(&mut a.expr);
                     }

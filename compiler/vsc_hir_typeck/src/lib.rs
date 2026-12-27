@@ -88,7 +88,7 @@ fn check_kernel_output<'tcx>(tcx: TyCtxt<'tcx>, def: LocalDefId, output: Ty<'tcx
     tcx.dcx()
         .struct_span_err(span, "a `kernel func` can't return a `Result`")
         .with_note("a launch has nowhere to put an error from each thread, so it would be lost")
-        .with_help("handle errors in the kernel with `try { … } except { … }`")
+        .with_help("handle errors in the kernel: `let (x, err) = f()`, then `if err != nil { … }`")
         .emit();
 }
 
@@ -641,7 +641,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         }
     }
 
-    /// A `?` or `raise` whose error can't leave the function around it:
+    /// A `?` or failed `return` whose error can't leave the function around it:
     /// `output: FromResidual<residual>` doesn't hold.
     fn report_propagation_error(&self, tr: TraitRef<'tcx>, output: Ty<'tcx>, span: Span) -> bool {
         let tcx = self.tcx;
@@ -663,6 +663,11 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         let Some(found) = error_ty(residual) else { return false };
         let output_str = self.ty_str(output);
         let err = match (error_ty(output), found) {
+            // `return f()?` or `return ()` in an `-> error`.
+            (Some(Some(_)), Some(found)) if self.infcx.shallow_resolve(found) == tcx.types.unit => self
+                .err(span, "`return` with a value fails here, and this has no error")
+                .with_span_label(span, "a function that returns only an `error` succeeds with a bare `return`")
+                .with_help("put the call on its own line, then `return`"),
             (Some(Some(wanted)), Some(found)) => {
                 let (wanted, found) = (self.ty_str(wanted), self.ty_str(found));
                 self.err(span, format!("this error, a `{found}`, can't be converted to `{wanted}`"))
@@ -680,7 +685,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             (None, Some(_)) => self
                 .err(span, format!("an error can't be passed up from a function that returns `{output_str}`"))
                 .with_span_label(span, "there is nowhere for the error to go")
-                .with_help("add `raises E` to the function, or handle the error with `try { … } except err { … }`"),
+                .with_help("end what the function returns with `error`, or handle the error here: `let (x, err) = f()`, then `if err != nil { … }`"),
             _ => self
                 .err(span, format!("`?` can't be used on an `Option` in a function that returns `{output_str}`"))
                 .with_span_label(span, "there is nowhere for the `None` to go")

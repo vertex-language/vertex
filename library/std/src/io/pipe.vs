@@ -109,11 +109,11 @@ func closeRead(pipe: &Mutex<Pipe>) {
     wakeAll(&mut p.writers)
 }
 
-async func readPipe(pipe: &Mutex<Pipe>, buf: &mut [uint8]) raises Error -> uint {
+async func readPipe(pipe: &Mutex<Pipe>, buf: &mut [uint8]) -> (uint, error<Error>) {
     pollFn(func(cx: &mut Context) -> Poll<Result<uint>> { pollRead(pipe, cx, buf) }).await?
 }
 
-async func writePipe(pipe: &Mutex<Pipe>, buf: &[uint8]) raises Error -> uint {
+async func writePipe(pipe: &Mutex<Pipe>, buf: &[uint8]) -> (uint, error<Error>) {
     pollFn(func(cx: &mut Context) -> Poll<Result<uint>> { pollWrite(pipe, cx, buf) }).await?
 }
 
@@ -151,15 +151,15 @@ implement Drop for PipeWriter {
 }
 
 implement Reader for PipeReader {
-    async func read(&mut self, buf: &mut [uint8]) raises Error -> uint { readPipe(&*self.pipe, buf).await? }
+    async func read(&mut self, buf: &mut [uint8]) -> (uint, error<Error>) { readPipe(&*self.pipe, buf).await? }
 }
 
 implement Writer for PipeWriter {
-    async func write(&mut self, buf: &[uint8]) raises Error -> uint { writePipe(&*self.pipe, buf).await? }
-    async func flush(&mut self) raises Error {}
+    async func write(&mut self, buf: &[uint8]) -> (uint, error<Error>) { writePipe(&*self.pipe, buf).await? }
+    async func flush(&mut self) -> error<Error> {}
 
     /// Ends the stream: the reader gets 0 once it has read what's buffered.
-    async func close(&mut self) raises Error {
+    async func close(&mut self) -> error<Error> {
         closeWrite(&*self.pipe)
     }
 }
@@ -193,13 +193,13 @@ implement DuplexStream {
 }
 
 implement Reader for DuplexStream {
-    async func read(&mut self, buf: &mut [uint8]) raises Error -> uint { readPipe(&*self.reader.pipe, buf).await? }
+    async func read(&mut self, buf: &mut [uint8]) -> (uint, error<Error>) { readPipe(&*self.reader.pipe, buf).await? }
 }
 
 implement Writer for DuplexStream {
-    async func write(&mut self, buf: &[uint8]) raises Error -> uint { writePipe(&*self.writer.pipe, buf).await? }
-    async func flush(&mut self) raises Error {}
-    async func close(&mut self) raises Error {
+    async func write(&mut self, buf: &[uint8]) -> (uint, error<Error>) { writePipe(&*self.writer.pipe, buf).await? }
+    async func flush(&mut self) -> error<Error> {}
+    async func close(&mut self) -> error<Error> {
         closeWrite(&*self.writer.pipe)
     }
 }
@@ -208,13 +208,13 @@ implement Writer for DuplexStream {
 // (as `copyBidirectional` does).
 
 implement<a> Reader for &a DuplexStream {
-    async func read(&mut self, buf: &mut [uint8]) raises Error -> uint { readPipe(&*self.reader.pipe, buf).await? }
+    async func read(&mut self, buf: &mut [uint8]) -> (uint, error<Error>) { readPipe(&*self.reader.pipe, buf).await? }
 }
 
 implement<a> Writer for &a DuplexStream {
-    async func write(&mut self, buf: &[uint8]) raises Error -> uint { writePipe(&*self.writer.pipe, buf).await? }
-    async func flush(&mut self) raises Error {}
-    async func close(&mut self) raises Error {
+    async func write(&mut self, buf: &[uint8]) -> (uint, error<Error>) { writePipe(&*self.writer.pipe, buf).await? }
+    async func flush(&mut self) -> error<Error> {}
+    async func close(&mut self) -> error<Error> {
         closeWrite(&*self.writer.pipe)
     }
 }
@@ -230,7 +230,7 @@ implement<a> Writer for &a DuplexStream {
 /// ```
 /// let (up, down) = io.copyBidirectional(&client, &upstream).await?
 /// ```
-public async func copyBidirectional<a, A, B>(a: &a A, b: &a B) raises Error -> (uint64, uint64)
+public async func copyBidirectional<a, A, B>(a: &a A, b: &a B) -> (uint64, uint64, error<Error>)
     where &a A: Reader + Writer, &a B: Reader + Writer
 {
     var aRead = a
@@ -240,7 +240,7 @@ public async func copyBidirectional<a, A, B>(a: &a A, b: &a B) raises Error -> (
     tryJoin2(oneWay(&mut aRead, &mut bWrite), oneWay(&mut bRead, &mut aWrite)).await?
 }
 
-async func oneWay<R: Reader, W: Writer>(r: &mut R, w: &mut W) raises Error -> uint64 {
+async func oneWay<R: Reader, W: Writer>(r: &mut R, w: &mut W) -> (uint64, error<Error>) {
     let n = copy(r, w).await?
     w.close().await?
     n

@@ -94,9 +94,7 @@ pub struct BodyId {
 pub struct Body {
     pub params: Vec<Param>,
     pub value: Expr,
-    /// The body of a function with `raises`. `value` already wraps its
-    /// success value in `Ok`.
-    pub raises: bool,
+
 }
 
 #[derive(Debug)]
@@ -433,7 +431,7 @@ pub enum TyKind {
     TraitObject(Vec<PolyTraitRef>, Option<Lifetime>),
     /// `impl Trait`
     OpaqueDef(LocalDefId, GenericBounds),
-    /// `raises E -> T`: `core/result`'s `Result<T, E>`, success type first.
+    /// `(T, error<E>)`: `core/result`'s `Result<T, E>`, success type first.
     Result(Box<Ty>, Box<Ty>),
     Infer,
     Err,
@@ -622,8 +620,6 @@ pub enum ExprKind {
     If(Box<Expr>, Box<Expr>, Option<Box<Expr>>),
     Loop(Box<Block>, Option<Label>, LoopSource, Span),
     Match(Box<Expr>, Vec<Arm>, MatchSource),
-    /// `try { … } except err { … }`.
-    TryExcept(Box<TryExcept>),
     Closure(Box<Closure>),
     Block(Box<Block>, Option<Label>),
     Assign(Box<Expr>, Box<Expr>, Span),
@@ -667,24 +663,6 @@ pub struct Arm {
     pub body: Expr,
 }
 
-/// `try raises E { body } except err { handler }`, as
-/// `match t: { Ok({ body }) } { Ok(v) => v; Err(err) => { handler } }`.
-///
-/// It's kept apart from `Match` so that type checking knows the error type
-/// the clause names and what the whole expression is expected to be.
-#[derive(Debug)]
-pub struct TryExcept {
-    /// The type in `try raises E`.
-    pub raises: Option<Ty>,
-    /// `t: { Ok({ body }) }`. Each `?` and `raise` breaks out of it with an
-    /// `Err`.
-    pub body: Expr,
-    /// Whether `body` has a `?` or `raise` that goes to this `except`.
-    pub can_raise: bool,
-    /// `Ok(v) => v` and `Err(err) => { handler }`.
-    pub arms: Vec<Arm>,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LoopSource {
     Loop,
@@ -699,8 +677,9 @@ pub enum MatchSource {
     ForLoopDesugar,
     /// `?`
     TryDesugar,
-    /// `?` inside a `try`, whose scrutinee must be a `Result`.
-    TryExceptDesugar,
+    /// `let (x, err) = f()` and the `if err != nil` after it, whose
+    /// scrutinee must be a `Result`.
+    ErrorCheck,
     /// The arguments of a format string, evaluated once.
     FormatArgs,
 }

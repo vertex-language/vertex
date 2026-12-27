@@ -3,7 +3,7 @@ package main
 import "regex"
 import { Regex } from "regex"
 
-func main() raises regex.Error {
+func main() -> error {
     let re = Regex.new(r"(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})")?
 
     for caps in re.capturesIter("released 2026-12-17, next 2027-01-15") {

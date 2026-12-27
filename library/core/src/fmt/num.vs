@@ -6,7 +6,7 @@
 package fmt
 
 implement Display for int8 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         let n = *self
         let mag = if n >= 0 { n as uint64 } else { ((-(n + 1)) as uint64) + 1 }
         fmtU64(mag, n >= 0, f)?
@@ -14,7 +14,7 @@ implement Display for int8 {
 }
 
 implement Debug for int8 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         if f.debugLowerHex() {
             LowerHex.fmt(self, f)?
         } else if f.debugUpperHex() {
@@ -26,31 +26,31 @@ implement Debug for int8 {
 }
 
 implement LowerHex for int8 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint8 as uint64, 16, false, "0x", f)?
     }
 }
 
 implement UpperHex for int8 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint8 as uint64, 16, true, "0x", f)?
     }
 }
 
 implement Octal for int8 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint8 as uint64, 8, false, "0o", f)?
     }
 }
 
 implement Binary for int8 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint8 as uint64, 2, false, "0b", f)?
     }
 }
 
 implement Display for int16 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         let n = *self
         let mag = if n >= 0 { n as uint64 } else { ((-(n + 1)) as uint64) + 1 }
         fmtU64(mag, n >= 0, f)?
@@ -58,7 +58,7 @@ implement Display for int16 {
 }
 
 implement Debug for int16 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         if f.debugLowerHex() {
             LowerHex.fmt(self, f)?
         } else if f.debugUpperHex() {
@@ -70,31 +70,31 @@ implement Debug for int16 {
 }
 
 implement LowerHex for int16 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint16 as uint64, 16, false, "0x", f)?
     }
 }
 
 implement UpperHex for int16 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint16 as uint64, 16, true, "0x", f)?
     }
 }
 
 implement Octal for int16 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint16 as uint64, 8, false, "0o", f)?
     }
 }
 
 implement Binary for int16 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint16 as uint64, 2, false, "0b", f)?
     }
 }
 
 implement Display for int32 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         let n = *self
         let mag = if n >= 0 { n as uint64 } else { ((-(n + 1)) as uint64) + 1 }
         fmtU64(mag, n >= 0, f)?
@@ -102,7 +102,7 @@ implement Display for int32 {
 }
 
 implement Debug for int32 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         if f.debugLowerHex() {
             LowerHex.fmt(self, f)?
         } else if f.debugUpperHex() {
@@ -114,31 +114,31 @@ implement Debug for int32 {
 }
 
 implement LowerHex for int32 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint32 as uint64, 16, false, "0x", f)?
     }
 }
 
 implement UpperHex for int32 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint32 as uint64, 16, true, "0x", f)?
     }
 }
 
 implement Octal for int32 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint32 as uint64, 8, false, "0o", f)?
     }
 }
 
 implement Binary for int32 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint32 as uint64, 2, false, "0b", f)?
     }
 }
 
 implement Display for int64 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         let n = *self
         let mag = if n >= 0 { n as uint64 } else { ((-(n + 1)) as uint64) + 1 }
         fmtU64(mag, n >= 0, f)?
@@ -146,7 +146,7 @@ implement Display for int64 {
 }
 
 implement Debug for int64 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         if f.debugLowerHex() {
             LowerHex.fmt(self, f)?
         } else if f.debugUpperHex() {
@@ -158,31 +158,31 @@ implement Debug for int64 {
 }
 
 implement LowerHex for int64 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint64 as uint64, 16, false, "0x", f)?
     }
 }
 
 implement UpperHex for int64 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint64 as uint64, 16, true, "0x", f)?
     }
 }
 
 implement Octal for int64 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint64 as uint64, 8, false, "0o", f)?
     }
 }
 
 implement Binary for int64 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint64 as uint64, 2, false, "0b", f)?
     }
 }
 
 implement Display for int128 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         let n = *self
         let mag = if n >= 0 { n as uint128 } else { ((-(n + 1)) as uint128) + 1 }
         fmtU128(mag, n >= 0, f)?
@@ -190,7 +190,7 @@ implement Display for int128 {
 }
 
 implement Debug for int128 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         if f.debugLowerHex() {
             LowerHex.fmt(self, f)?
         } else if f.debugUpperHex() {
@@ -202,31 +202,31 @@ implement Debug for int128 {
 }
 
 implement LowerHex for int128 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix128(*self as uint128 as uint128, 16, false, "0x", f)?
     }
 }
 
 implement UpperHex for int128 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix128(*self as uint128 as uint128, 16, true, "0x", f)?
     }
 }
 
 implement Octal for int128 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix128(*self as uint128 as uint128, 8, false, "0o", f)?
     }
 }
 
 implement Binary for int128 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix128(*self as uint128 as uint128, 2, false, "0b", f)?
     }
 }
 
 implement Display for int {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         let n = *self
         let mag = if n >= 0 { n as uint64 } else { ((-(n + 1)) as uint64) + 1 }
         fmtU64(mag, n >= 0, f)?
@@ -234,7 +234,7 @@ implement Display for int {
 }
 
 implement Debug for int {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         if f.debugLowerHex() {
             LowerHex.fmt(self, f)?
         } else if f.debugUpperHex() {
@@ -246,37 +246,37 @@ implement Debug for int {
 }
 
 implement LowerHex for int {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint as uint64, 16, false, "0x", f)?
     }
 }
 
 implement UpperHex for int {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint as uint64, 16, true, "0x", f)?
     }
 }
 
 implement Octal for int {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint as uint64, 8, false, "0o", f)?
     }
 }
 
 implement Binary for int {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint as uint64, 2, false, "0b", f)?
     }
 }
 
 implement Display for uint8 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtU64(*self as uint64, true, f)?
     }
 }
 
 implement Debug for uint8 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         if f.debugLowerHex() {
             LowerHex.fmt(self, f)?
         } else if f.debugUpperHex() {
@@ -288,37 +288,37 @@ implement Debug for uint8 {
 }
 
 implement LowerHex for uint8 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint8 as uint64, 16, false, "0x", f)?
     }
 }
 
 implement UpperHex for uint8 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint8 as uint64, 16, true, "0x", f)?
     }
 }
 
 implement Octal for uint8 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint8 as uint64, 8, false, "0o", f)?
     }
 }
 
 implement Binary for uint8 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint8 as uint64, 2, false, "0b", f)?
     }
 }
 
 implement Display for uint16 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtU64(*self as uint64, true, f)?
     }
 }
 
 implement Debug for uint16 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         if f.debugLowerHex() {
             LowerHex.fmt(self, f)?
         } else if f.debugUpperHex() {
@@ -330,37 +330,37 @@ implement Debug for uint16 {
 }
 
 implement LowerHex for uint16 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint16 as uint64, 16, false, "0x", f)?
     }
 }
 
 implement UpperHex for uint16 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint16 as uint64, 16, true, "0x", f)?
     }
 }
 
 implement Octal for uint16 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint16 as uint64, 8, false, "0o", f)?
     }
 }
 
 implement Binary for uint16 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint16 as uint64, 2, false, "0b", f)?
     }
 }
 
 implement Display for uint32 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtU64(*self as uint64, true, f)?
     }
 }
 
 implement Debug for uint32 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         if f.debugLowerHex() {
             LowerHex.fmt(self, f)?
         } else if f.debugUpperHex() {
@@ -372,37 +372,37 @@ implement Debug for uint32 {
 }
 
 implement LowerHex for uint32 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint32 as uint64, 16, false, "0x", f)?
     }
 }
 
 implement UpperHex for uint32 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint32 as uint64, 16, true, "0x", f)?
     }
 }
 
 implement Octal for uint32 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint32 as uint64, 8, false, "0o", f)?
     }
 }
 
 implement Binary for uint32 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint32 as uint64, 2, false, "0b", f)?
     }
 }
 
 implement Display for uint64 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtU64(*self as uint64, true, f)?
     }
 }
 
 implement Debug for uint64 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         if f.debugLowerHex() {
             LowerHex.fmt(self, f)?
         } else if f.debugUpperHex() {
@@ -414,37 +414,37 @@ implement Debug for uint64 {
 }
 
 implement LowerHex for uint64 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint64 as uint64, 16, false, "0x", f)?
     }
 }
 
 implement UpperHex for uint64 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint64 as uint64, 16, true, "0x", f)?
     }
 }
 
 implement Octal for uint64 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint64 as uint64, 8, false, "0o", f)?
     }
 }
 
 implement Binary for uint64 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint64 as uint64, 2, false, "0b", f)?
     }
 }
 
 implement Display for uint128 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtU128(*self as uint128, true, f)?
     }
 }
 
 implement Debug for uint128 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         if f.debugLowerHex() {
             LowerHex.fmt(self, f)?
         } else if f.debugUpperHex() {
@@ -456,37 +456,37 @@ implement Debug for uint128 {
 }
 
 implement LowerHex for uint128 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix128(*self as uint128 as uint128, 16, false, "0x", f)?
     }
 }
 
 implement UpperHex for uint128 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix128(*self as uint128 as uint128, 16, true, "0x", f)?
     }
 }
 
 implement Octal for uint128 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix128(*self as uint128 as uint128, 8, false, "0o", f)?
     }
 }
 
 implement Binary for uint128 {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix128(*self as uint128 as uint128, 2, false, "0b", f)?
     }
 }
 
 implement Display for uint {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtU64(*self as uint64, true, f)?
     }
 }
 
 implement Debug for uint {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         if f.debugLowerHex() {
             LowerHex.fmt(self, f)?
         } else if f.debugUpperHex() {
@@ -498,25 +498,25 @@ implement Debug for uint {
 }
 
 implement LowerHex for uint {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint as uint64, 16, false, "0x", f)?
     }
 }
 
 implement UpperHex for uint {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint as uint64, 16, true, "0x", f)?
     }
 }
 
 implement Octal for uint {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint as uint64, 8, false, "0o", f)?
     }
 }
 
 implement Binary for uint {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         fmtRadix(*self as uint as uint64, 2, false, "0b", f)?
     }
 }

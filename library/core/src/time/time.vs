@@ -66,7 +66,7 @@ implement Hash for Duration {
 // `fractional / (divisor * 10)`, printed to the precision asked for (all
 // its significant digits by default) and rounded half up; the whole text
 // is padded as one piece, left-aligned by default.
-func fmtDecimal(f: &mut Formatter, integer: uint64, fractional: uint32, divisor: uint32, prefix: &string, suffix: &string) raises FmtError {
+func fmtDecimal(f: &mut Formatter, integer: uint64, fractional: uint32, divisor: uint32, prefix: &string, suffix: &string) -> error<FmtError> {
     var digits: [uint8; 9] = [48; 9]
     var pos: uint = 0
     var frac = fractional
@@ -176,7 +176,7 @@ func fmtDecimal(f: &mut Formatter, integer: uint64, fractional: uint32, divisor:
 
 /// `1.5s`, `30ms`, `2µs` or `7ns`, as Rust prints a `Duration`.
 implement Debug for Duration {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         let prefix = if f.signPlus() { "+" } else { "" }
         if self.secs > 0 {
             fmtDecimal(f, self.secs, self.nanos, NANOS_PER_SEC / 10, prefix, "s")?
@@ -204,12 +204,12 @@ implement PartialEq for TryFromFloatSecsError {
 }
 implement Eq for TryFromFloatSecsError {}
 implement Debug for TryFromFloatSecsError {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("TryFromFloatSecsError { .. }")?
     }
 }
 implement Display for TryFromFloatSecsError {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         if self.kind == 1 {
             f.writeStr("can not convert float seconds to Duration: value is negative")?
         } else if self.kind == 2 {
@@ -265,16 +265,16 @@ implement Duration {
     }
 
     /// Fallible conversion from `float64` seconds into a `Duration`.
-    public func tryFromSecsF64(secs: float64) raises TryFromFloatSecsError -> Duration {
+    public func tryFromSecsF64(secs: float64) -> (Duration, error<TryFromFloatSecsError>) {
         if secs.isNan() || secs.isInfinite() {
-            raise TryFromFloatSecsError { kind: 2 }
+            return (nil, TryFromFloatSecsError { kind: 2 })
         }
         if secs < 0.0 {
-            raise TryFromFloatSecsError { kind: 1 }
+            return (nil, TryFromFloatSecsError { kind: 1 })
         }
         // 2^64 as float64 is 18446744073709551616.0.
         if secs >= 18446744073709551616.0 {
-            raise TryFromFloatSecsError { kind: 2 }
+            return (nil, TryFromFloatSecsError { kind: 2 })
         }
         let wholeF = secs.trunc()
         let whole = wholeF as uint64
@@ -282,7 +282,7 @@ implement Duration {
         let rounded = frac.round() as uint64
         if rounded >= (NANOS_PER_SEC as uint64) {
             if whole == uint64.MAX {
-                raise TryFromFloatSecsError { kind: 2 }
+                return (nil, TryFromFloatSecsError { kind: 2 })
             }
             Duration { secs: whole + 1, nanos: (rounded - (NANOS_PER_SEC as uint64)) as uint32 }
         } else {
@@ -291,7 +291,7 @@ implement Duration {
     }
 
     /// Fallible conversion from `float32` seconds into a `Duration`.
-    public func tryFromSecsF32(secs: float32) raises TryFromFloatSecsError -> Duration {
+    public func tryFromSecsF32(secs: float32) -> (Duration, error<TryFromFloatSecsError>) {
         Duration.tryFromSecsF64(secs as float64)?
     }
 

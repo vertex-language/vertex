@@ -1,54 +1,48 @@
 //@ check-pass
 //@ compile-flags: -Z unpretty=ast
-// Where `raises`, `raise` and `try … except` can be written.
+// Where `error`, `nil` and `if err != nil` can be written.
 
 package main
 
-func typed(a: int) raises E -> int { a }
-func void(a: int) raises E { }
-async func waits() raises E -> int { 1 }
-func bound<F: Fn(int) raises E -> int, G: FnMut() raises E>(f: F, g: G) where F: Send { }
-// `raises` belongs to the parameter list right before it.
-func callback(cb: func(int) raises A -> B) raises C -> D { cb(1)? }
-func pointer(f: unsafe extern "C" func(int) raises E) { }
-// A function type as the error type.
-func parens() raises (func(int) -> int) -> int { 1 }
+import "error"
+
+func typed(a: int) -> (int, error<E>) { a }
+func any(a: int) -> (int, error) { a }
+func several(a: int) -> (int, string, error) { (a, "a") }
+func trailing() -> (int, error<E>,) { 1 }
+func void(a: int) -> error { }
+func voidTyped(a: int) -> error<a.b.E> { }
+async func waits() -> (int, error) { 1 }
+func bound<F: Fn(int) -> (int, error<E>), G: FnMut() -> error>(f: F, g: G) where F: Send { }
+func callback(cb: func(int) -> (B, error<A>)) -> (D, error<C>) { cb(1)? }
+func pointer(f: unsafe extern "C" func(int) -> error<E>) { }
+func functionError() -> (int, error<func(int) -> int>) { 1 }
+func nested(v: Vec<(int, error)>, o: Option<error>) -> (Vec<Vec<(int, error<E>)>>, error) { v }
+
+// A package and its items can still be called `error`.
+func inPackage(e: error.AnyError) -> (int, error<error.AnyError>) { 1 }
 
 trait Store {
-    func get(&self, k: int) raises E -> int
-    func put(&self, k: int) raises E
+    func get(&self, k: int) -> (int, error<E>)
+    func put(&self, k: int) -> error
 }
 
 struct Button {
-    onClick: func(uint32) raises E
-    label: string
+    onClick: func(uint32) -> error<E>
+    error: string
 }
 
-// `raises` and `except` can start a line.
-func lines(
-    a: int,
-)
-    raises E
-    -> int
-{
-    try {
-        a
+func expressions(a: int) -> (int, error) {
+    let f = func(x: int) -> (int, error) { x }
+    let g = func(x) -> (_, error<E>) { x }
+    let h = async func() -> error { }
+    if a == 0 { return (nil, E.Zero) }
+    let (x, err) = f(1)
+    if err != nil {
+        return (nil, error("no {a}: {}", err))
     }
-    except err {
-        0
-    }
-}
-
-func expressions(a: int) raises E -> int {
-    let f = func(x: int) raises E -> int { x }
-    let g = func(x) raises E { x }
-    let h = async func() raises E { }
-    if a == 0 { raise E.Zero }
-    let b = f(a).unwrapOrElse(func(_) { raise E.Zero })
-    raise a?
-    let c = try { f(1)? } except { 2 }
-    let d = 1 + try raises E { f(1)? } except err { g(2)? }
-    try { f(1)? } except { }
-    try { try { f(1)? } except e { raise e } } except e { 1 }
-    match a { 0 => raise E.Zero; _ => a }
+    let err: Outcome = h(x)
+    if err != nil { log.error("{err}") } else { x }
+    let error = 1
+    match a { 0 => return (nil, E.Zero); _ => error }
 }

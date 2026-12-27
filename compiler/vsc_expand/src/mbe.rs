@@ -758,7 +758,7 @@ fn parse_fragment<'a>(
             }
             FragmentKind::Ty => {
                 let t = p.parse_ty()?;
-                if !matches!(t.kind, TyKind::Path(None, _) | TyKind::Tup(_) | TyKind::Slice(_) | TyKind::Array(..) | TyKind::Paren(_) | TyKind::Never) {
+                if !matches!(t.kind, TyKind::Path(None, _) | TyKind::Tup(_) | TyKind::Slice(_) | TyKind::Array(..) | TyKind::Paren(_) | TyKind::Never | TyKind::Error(_) | TyKind::Fallible(..)) {
                     group = Some(Fragment::Ty);
                 }
             }

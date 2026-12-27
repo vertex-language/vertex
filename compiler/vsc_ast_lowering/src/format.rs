@@ -43,6 +43,10 @@ impl LoweringContext<'_> {
                 let args = self.lower_format_args(args, false);
                 return self.call_kind(span, LangItem::Format, vec![args]);
             }
+            B::Error(args) => {
+                let args = self.lower_format_args(args, false);
+                return self.call_kind(span, LangItem::AnyErrorMessage, vec![args]);
+            }
             B::Write { dest, newline, args } => {
                 // `dest.writeFmt(args)`, as Rust's `write!` expands.
                 let receiver = self.lower_expr(dest);

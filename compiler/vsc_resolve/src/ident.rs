@@ -65,6 +65,7 @@ pub(crate) fn builtin_value(name: Symbol) -> Option<Res> {
         sym::eprint,
         sym::eprintln,
         sym::format,
+        sym::error,
         sym::writeln,
         sym::debugAssert,
         sym::debugAssertEq,

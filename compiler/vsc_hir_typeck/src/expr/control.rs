@@ -37,8 +37,8 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
     pub(super) fn check_match(&self, scrutinee: &hir::Expr, arms: &[hir::Arm], source: hir::MatchSource, expected: Expectation<'tcx>) -> Ty<'tcx> {
         let tcx = self.tcx;
         let mut st = self.check_expr(scrutinee);
-        if source == hir::MatchSource::TryExceptDesugar {
-            st = self.check_question_in_try(scrutinee, st);
+        if source == hir::MatchSource::ErrorCheck {
+            st = self.check_error_check(scrutinee, st, arms);
         }
         let scrutinee_diverges = self.diverges.replace(false);
         let mut many = CoerceMany { target: expected.only_has_type() };
@@ -58,61 +58,54 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
     }
 
     // -----------------------------------------------------------------------
-    // `raises`, `raise` and `try … except`
+    // `let (x, err) = f()` and what a function that returns an `error` returns
     // -----------------------------------------------------------------------
 
-    /// `try { … } except err { … }`. Both blocks have the expression's type,
-    /// as the branches of an `if … else` do.
-    pub(super) fn check_try_except(&self, t: &hir::TryExcept, expected: Expectation<'tcx>) -> Ty<'tcx> {
+    /// The call in `let (x, err) = f()`, before `if err != nil`: it must
+    /// return an `error`, and a value for each name before `err`.
+    fn check_error_check(&self, call: &hir::Expr, ty: Ty<'tcx>, arms: &[hir::Arm]) -> Ty<'tcx> {
         let tcx = self.tcx;
-        let raises = t.raises.as_ref().map(|ty| self.lower_ty(ty));
-        let Some(result) = tcx.require_lang_item(LangItem::Result, t.body.span) else { return tcx.types.error };
-        let ok = expected.only_has_type().unwrap_or_else(|| self.infcx.next_ty_var());
-        let err = match raises {
-            Some(ty) => ty,
-            None if !t.can_raise => tcx.types.never,
-            None => self.infcx.next_ty_var(),
-        };
-        let result = tcx.mk_adt(tcx.adt_def(result), tcx.mk_args(&[GenericArg::Type(ok), GenericArg::Type(err)]));
-        self.check_expr_coercible_to_type(&t.body, result);
-        let body_diverges = self.diverges.replace(false);
-        let mut many = CoerceMany { target: Some(ok) };
-        for arm in &t.arms {
-            self.diverges.set(false);
-            self.check_pat_top(&arm.pat, result);
-            let ty = self.check_expr_with_expectation(&arm.body, Expectation::HasType(ok));
-            self.coerce_many(&mut many, &arm.body, ty, "`try` and `except` have incompatible types");
-        }
-        // The last arm is the `except`'s.
-        let handler_diverges = !t.can_raise || self.diverges.get();
-        self.diverges.set(body_diverges && handler_diverges);
-        if body_diverges && handler_diverges { tcx.types.never } else { ok }
-    }
-
-    /// The operand of a `?` whose `try` handles it: only a `Result` has an
-    /// error to hand to `except`.
-    fn check_question_in_try(&self, x: &hir::Expr, ty: Ty<'tcx>) -> Ty<'tcx> {
-        let tcx = self.tcx;
-        let ty = self.structurally_resolve(ty, x.span);
-        let is_option = match *ty.kind() {
+        let ty = self.structurally_resolve(ty, call.span);
+        let ok = match *ty.kind() {
             TyKind::Error => return ty,
-            TyKind::Adt(adt, _) if tcx.is_lang_item(adt.did(), LangItem::Result) => return ty,
-            TyKind::Adt(adt, _) => tcx.lang_items().get(LangItem::OptionSome).and_then(|some| tcx.opt_parent(some)) == Some(adt.did()),
-            _ => false,
+            TyKind::Adt(adt, args) if tcx.is_lang_item(adt.did(), LangItem::Result) => args[0],
+            _ => {
+                let mut err = self
+                    .err(call.span, "`err != nil` checks a call that can fail")
+                    .with_code(ErrCode(308))
+                    .with_span_label(call.span, format!("this is a `{}`, which has no `error`", self.ty_str(ty)));
+                if self.is_option(ty) {
+                    err = err.with_help("for a value that may be missing, write `let Some(x) = … else { … }`");
+                }
+                err.emit();
+                return tcx.types.error;
+            }
         };
-        let what = if is_option { "an `Option`".to_string() } else { format!("a value of type `{}`", self.ty_str(ty)) };
-        let mut err = self
-            .err(x.span, format!("`?` can't be used on {what} in a `try`"))
-            .with_code(ErrCode(277))
-            .with_span_label(x.span, "only a `Result` has an error for `except`");
-        if is_option {
-            err = err.with_help("give the missing value an error: `.okOr(err)?`");
+        // `let err = f()`, whose `Ok` arm takes a `()`.
+        let only_error = arms.iter().any(|a| match &a.pat.kind {
+            hir::PatKind::TupleStruct(_, pats, _) => matches!(&pats[..], [p] if matches!(&p.kind, hir::PatKind::Tuple(e, None) if e.is_empty())),
+            _ => false,
+        });
+        if only_error
+            && let GenericArg::Type(ok) = ok
+            && !matches!(self.infcx.shallow_resolve(ok).kind(), TyKind::Infer(_) | TyKind::Error | TyKind::Never)
+            && self.infcx.shallow_resolve(ok) != tcx.types.unit
+        {
+            self.err(call.span, format!("this call also returns a `{}`", self.ty_str(ok)))
+                .with_code(ErrCode(308))
+                .with_help("name the value before the error: `let (x, err) = …`")
+                .emit();
+            return tcx.types.error;
         }
-        err.emit();
-        tcx.types.error
+        ty
     }
 
-    /// The `Ok(value)` and `Err(err)` that `raises`, `raise` and `try` lower
+    pub(crate) fn is_option(&self, ty: Ty<'tcx>) -> bool {
+        let some = self.tcx.lang_items().get(LangItem::OptionSome).and_then(|some| self.tcx.opt_parent(some));
+        matches!(*self.infcx.shallow_resolve(ty).kind(), TyKind::Adt(adt, _) if some == Some(adt.did()))
+    }
+
+    /// The `Ok(value)` and `Err(err)` that what a function returns lowers
     /// to. The `Result` they make is known from where it goes, so the value
     /// is checked against exactly its success or error type: a block whose
     /// success type is `()` discards its value, for one.
@@ -131,28 +124,21 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         let found = self.check_expr_with_expectation(arg, Expectation::HasType(wanted));
         if item == LangItem::ResultOk {
             if self.try_coerce(Some(arg.hir_id), found, wanted).is_err() {
-                self.report_success_mismatch(arg, wanted, found);
+                let error = match *sig.output().kind() {
+                    TyKind::Adt(_, args) if args.len() == 2 => Some(args[1].expect_ty()),
+                    _ => None,
+                };
+                self.report_success_mismatch(arg, wanted, found, error);
             }
             return sig.output();
         }
-        // Errors aren't converted here, not even by a coercion: a `try`
-        // without a clause needs them all to have one type.
-        let never = matches!(self.infcx.shallow_resolve(found).kind(), TyKind::Never);
-        if never {
-            self.demand_coerce(arg, found, wanted);
-        } else if self.infcx.commit_if_ok(|| self.infcx.unify(wanted, found)).is_err() && !self.references_error(wanted) && !self.references_error(found) {
-            let (wanted, found) = (self.ty_str(wanted), self.ty_str(found));
-            self.err(arg.span, "the errors in a `try` have different types")
-                .with_code(ErrCode(308))
-                .with_span_label(arg.span, format!("this error is a `{found}`, and an earlier one is a `{wanted}`"))
-                .with_help("name a type that both convert to with `From`: `try raises E { … }`")
-                .emit();
-        }
+        self.demand_coerce(arg, found, wanted);
         sig.output()
     }
 
-    /// A body with `raises` whose value isn't its success type.
-    fn report_success_mismatch(&self, value: &hir::Expr, wanted: Ty<'tcx>, found: Ty<'tcx>) {
+    /// The body of a function that returns an `error`, whose value isn't its
+    /// success type.
+    fn report_success_mismatch(&self, value: &hir::Expr, wanted: Ty<'tcx>, found: Ty<'tcx>, error: Option<Ty<'tcx>>) {
         let tcx = self.tcx;
         if self.references_error(wanted) || self.references_error(found) {
             return;
@@ -167,19 +153,28 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         }
         let found_ty = self.infcx.shallow_resolve(found);
         if !matches!(*found_ty.kind(), TyKind::Adt(adt, _) if tcx.is_lang_item(adt.did(), LangItem::Result)) {
+            if error.is_some_and(|e| self.infcx.shallow_resolve(e) == found_ty) {
+                let (wanted, found) = (self.ty_str(wanted), self.ty_str(found));
+                self.err(written.span, "mismatched types")
+                    .with_code(ErrCode(308))
+                    .with_span_label(written.span, format!("expected `{wanted}`, found `{found}`"))
+                    .with_help("to fail, write `return (nil, err)`")
+                    .emit();
+                return;
+            }
             self.report_mismatch(written.span, wanted, found);
             return;
         }
         let (wanted, found) = (self.ty_str(wanted), self.ty_str(found));
         let help = match self.written_result_ctor(written) {
-            Some(LangItem::ResultErr) => "use `raise err` instead of `Err(err)`",
-            Some(_) => "`raises` already wraps the value: leave out the `Ok(…)`",
+            Some(LangItem::ResultErr) => "to fail, write `return (nil, err)` instead of `Err(err)`",
+            Some(_) => "a value on its own is a success: leave out the `Ok(…)`",
             None => "add `?` to take the value and pass the error up",
         };
         self.err(written.span, "mismatched types")
             .with_code(ErrCode(308))
             .with_span_label(written.span, format!("expected `{wanted}`, found `{found}`"))
-            .with_note("with `raises`, a function's value is its success value")
+            .with_note("a function that returns an `error` succeeds with its value")
             .with_help(help)
             .emit();
     }
@@ -221,7 +216,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
         let expects_unit = expected.only_has_type().is_some_and(|t| self.infcx.shallow_resolve(t) == tcx.types.unit);
         let ty = match &b.expr {
             // Exception 10: a block expected to be `()` discards its value. A
-            // last `if`, `try`, `match` with blocks for arms or other block
+            // last `if`, `match` with blocks for arms or other block
             // is then a statement like those before it, so its branches
             // discard their values too and needn't agree on a type.
             Some(tail) if expects_unit && is_statement_like(tail) => {

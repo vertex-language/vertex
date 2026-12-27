@@ -342,7 +342,7 @@ internal func encodeAddress(addr: &SocketAddress) -> RawAddress {
 }
 
 /// The address in a `sockaddr` the OS filled in.
-internal func decodeAddress(raw: &RawAddress) raises Error -> SocketAddress {
+internal func decodeAddress(raw: &RawAddress) -> (SocketAddress, error<Error>) {
     let b = &raw.bytes
     let family = getFamily(b)
     if family == AF_INET && raw.len >= 16 {
@@ -358,7 +358,7 @@ internal func decodeAddress(raw: &RawAddress) raises Error -> SocketAddress {
         let ip = Ipv6Address.from(o)
         SocketAddress.V6(SocketAddressV6.new(ip, getUint16Be(b, 2), getUint32Le(b, 4), getUint32Le(b, 24)))
     } else {
-        raise Error.fromStatic(ErrorKind.InvalidInput, "invalid argument")
+        return (nil, Error.fromStatic(ErrorKind.InvalidInput, "invalid argument"))
     }
 }
 
@@ -369,12 +369,12 @@ func family(addr: &SocketAddress) -> c_int {
     }
 }
 
-func check(rc: c_int) raises Error -> c_int {
-    if rc < 0 { raise Error.lastOsError() } else { rc }
+func check(rc: c_int) -> (c_int, error<Error>) {
+    if rc < 0 { return (nil, Error.lastOsError()) } else { rc }
 }
 
-func checkSize(rc: int) raises Error -> uint {
-    if rc < 0 { raise Error.lastOsError() } else { rc as uint }
+func checkSize(rc: int) -> (uint, error<Error>) {
+    if rc < 0 { return (nil, Error.lastOsError()) } else { rc as uint }
 }
 
 func isWouldBlock(r: &Result<uint>) -> bool {
@@ -385,7 +385,7 @@ func isWouldBlock(r: &Result<uint>) -> bool {
 }
 
 /// Waits until `fd` has one of `events`, or `timeout` passes (`false`).
-internal func waitFd(fd: c_int, events: int16, timeout: Option<Duration>) raises Error -> bool {
+internal func waitFd(fd: c_int, events: int16, timeout: Option<Duration>) -> (bool, error<Error>) {
     let start = Instant.now()
     var pfd = PollFd { fd: pollTarget(fd), events, revents: 0 }
     loop {
@@ -409,7 +409,7 @@ internal func waitFd(fd: c_int, events: int16, timeout: Option<Duration>) raises
         if n < 0 {
             let e = Error.lastOsError()
             if e.kind() != ErrorKind.Interrupted {
-                raise e
+                return (nil, e)
             }
         }
     }
@@ -449,7 +449,7 @@ implement Drop for Socket {
 // Close-on-exec and non-blocking, and on Darwin no SIGPIPE from writes to
 // a closed peer (Linux passes MSG_NOSIGNAL to each send instead).
 @cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
-func prepare(fd: c_int) raises Error {
+func prepare(fd: c_int) -> error<Error> {
     check(unsafe { fcntl(fd, F_SETFD, FD_CLOEXEC) })?;
     let flags = check(unsafe { fcntl(fd, F_GETFL) })?
     check(unsafe { fcntl(fd, F_SETFL, flags | O_NONBLOCK) })?;
@@ -459,12 +459,12 @@ func prepare(fd: c_int) raises Error {
 
 // `socket` and `accept4` already set both flags.
 @cfg(any(target_os = "linux", target_os = "android"))
-func prepare(fd: c_int) raises Error {}
+func prepare(fd: c_int) -> error<Error> {}
 
 // Non-blocking, and not inherited by child processes. Windows has no
 // SIGPIPE to turn off.
 @cfg(target_os = "windows")
-func prepare(fd: c_int) raises Error {
+func prepare(fd: c_int) -> error<Error> {
     var on: uint32 = 1
     check(unsafe { sys.ioctlsocket(fd as uint64, sys.FIONBIO, &mut on as *mut uint32) })?;
     // HANDLE_FLAG_INHERIT
@@ -520,7 +520,7 @@ implement Socket {
     }
 
     /// A new socket of `ty` (`SOCK_STREAM` or `SOCK_DGRAM`) for `addr`'s family.
-    internal func new(addr: &SocketAddress, ty: c_int) raises Error -> Socket {
+    internal func new(addr: &SocketAddress, ty: c_int) -> (Socket, error<Error>) {
         netInit()
         let fd = check(unsafe { socket(family(addr), ty | SOCK_CLOEXEC | SOCK_NONBLOCK, 0) })?
         let s = Socket.wrap(fd)
@@ -531,7 +531,7 @@ implement Socket {
     internal func fd(&self) -> c_int { self.fd }
 
     /// This socket's reactor registration, made on first use.
-    internal func readiness(&self) raises Error -> &Readiness {
+    internal func readiness(&self) -> (&Readiness, error<Error>) {
         loop {
             let p = self.readiness.load(Ordering.Acquire)
             if p > REGISTERING {
@@ -549,7 +549,7 @@ implement Socket {
                     }
                     CoreResult.Err(e) => {
                         self.readiness.store(0, Ordering.Release)
-                        raise e
+                        return (nil, e)
                     }
                 }
             }
@@ -560,16 +560,16 @@ implement Socket {
     // `poll(2)` for `events` up to `timeout` between tries. Rust's blocking
     // semantics: a timeout fails with `WouldBlock` (EAGAIN), and in
     // non-blocking mode the first `WouldBlock` is returned as it is.
-    func blocking<T, F: FnMut() raises Error -> T>(&self, events: int16, timeoutNanos: uint, var op: F) raises Error -> T {
+    func blocking<T, F: FnMut() -> (T, error<Error>)>(&self, events: int16, timeoutNanos: uint, var op: F) -> (T, error<Error>) {
         let timeout = nanosDuration(timeoutNanos)
         loop {
             match op() {
                 CoreResult.Err(e) if e.kind() == ErrorKind.WouldBlock => {
                     if self.userNonBlocking.load(Ordering.Relaxed) != 0 {
-                        raise e
+                        return (nil, e)
                     }
                     if !waitFd(self.fd, events, timeout)? {
-                        raise Error.fromRawOsError(EAGAIN)
+                        return (nil, Error.fromRawOsError(EAGAIN))
                     }
                 }
                 result => return result?
@@ -577,18 +577,18 @@ implement Socket {
         }
     }
 
-    internal func bind(&self, addr: &SocketAddress) raises Error {
+    internal func bind(&self, addr: &SocketAddress) -> error<Error> {
         let raw = encodeAddress(addr)
         check(unsafe { bind(self.fd, raw.bytes.asPtr(), raw.len) })?;
     }
 
-    internal func listen(&self, backlog: c_int) raises Error {
+    internal func listen(&self, backlog: c_int) -> error<Error> {
         check(unsafe { listen(self.fd, backlog) })?;
     }
 
     /// Starts a connect: `true` if it finished at once, `false` if
     /// it's in progress, retrying on `EINTR`.
-    internal func startConnect(&self, addr: &SocketAddress) raises Error -> bool {
+    internal func startConnect(&self, addr: &SocketAddress) -> (bool, error<Error>) {
         let raw = encodeAddress(addr)
         loop {
             if unsafe { connect(self.fd, raw.bytes.asPtr(), raw.len) } == 0 {
@@ -599,16 +599,16 @@ implement Socket {
                 Option.Some(c) if c == EINTR => continue
                 Option.Some(c) if c == EINPROGRESS => return false
                 Option.Some(c) if c == EISCONN => return true
-                _ => raise e
+                _ => return (nil, e)
             }
         }
     }
 
-    /// Whether an in-progress connect has finished: returns once it has, raises
+    /// Whether an in-progress connect has finished: returns once it has, fails with
     /// `WouldBlock` while it hasn't, or the error it failed with.
-    internal func connectResult(&self) raises Error {
+    internal func connectResult(&self) -> error<Error> {
         match self.takeError()? {
-            Option.Some(e) => raise e
+            Option.Some(e) => return e
             Option.None => {}
         }
         if isConnected(self)? {
@@ -618,18 +618,18 @@ implement Socket {
         // The connect may have failed since `SO_ERROR` was read: Darwin
         // then fails `getpeername` with `EINVAL`, so look again.
         match self.takeError()? {
-            Option.Some(failed) => raise failed
+            Option.Some(failed) => return failed
             Option.None => {}
         }
         if e.kind() == ErrorKind.NotConnected {
-            raise Error.fromRawOsError(EAGAIN)
+            return Error.fromRawOsError(EAGAIN)
         } else {
-            raise e
+            return e
         }
     }
 
     /// `connect`, waiting for it to finish (Rust's blocking `connect`).
-    internal func connect(&self, addr: &SocketAddress) raises Error {
+    internal func connect(&self, addr: &SocketAddress) -> error<Error> {
         if self.startConnect(addr)? {
             return
         }
@@ -638,9 +638,9 @@ implement Socket {
 
     /// `connect`, failing with `TimedOut` after `timeout` (Rust's
     /// `connect_timeout`). A zero timeout is an `InvalidInput` error.
-    internal func connectTimeout(&self, addr: &SocketAddress, timeout: Duration) raises Error {
+    internal func connectTimeout(&self, addr: &SocketAddress, timeout: Duration) -> error<Error> {
         if timeout.isZero() {
-            raise zeroTimeout()
+            return zeroTimeout()
         }
         if self.startConnect(addr)? {
             return
@@ -648,14 +648,14 @@ implement Socket {
         self.finishConnect(Option.Some(timeout))?
     }
 
-    func finishConnect(&self, timeout: Option<Duration>) raises Error {
+    func finishConnect(&self, timeout: Option<Duration>) -> error<Error> {
         let start = Instant.now()
         loop {
             let left = match timeout {
                 Option.Some(t) => {
                     let elapsed = start.elapsed()
                     if elapsed >= t {
-                        raise Error.fromStatic(ErrorKind.TimedOut, "connection timed out")
+                        return Error.fromStatic(ErrorKind.TimedOut, "connection timed out")
                     }
                     Option.Some(t.saturatingSub(elapsed))
                 }
@@ -666,14 +666,17 @@ implement Socket {
             if waitFd(self.fd, POLLOUT, left)? {
                 match self.connectResult() {
                     CoreResult.Err(e) if e.kind() == ErrorKind.WouldBlock => {}
-                    result => return result?
+                    result => {
+                        result?
+                        return
+                    }
                 }
             }
         }
     }
 
     /// One `accept` attempt, retried on `EINTR`; `WouldBlock` if nothing waits.
-    internal func tryAccept(&self) raises Error -> (Socket, SocketAddress) {
+    internal func tryAccept(&self) -> (Socket, SocketAddress, error<Error>) {
         loop {
             var raw = RawAddress.empty()
             let fd = acceptRaw(self.fd, &mut raw)
@@ -685,97 +688,97 @@ implement Socket {
             }
             let e = Error.lastOsError()
             if e.kind() != ErrorKind.Interrupted {
-                raise e
+                return (nil, nil, e)
             }
         }
     }
 
-    internal func accept(&self) raises Error -> (Socket, SocketAddress) {
-        self.blocking(POLLIN, 0, func() raises Error -> (Socket, SocketAddress) { self.tryAccept()? })?
+    internal func accept(&self) -> (Socket, SocketAddress, error<Error>) {
+        self.blocking(POLLIN, 0, func() -> (Socket, SocketAddress, error<Error>) { self.tryAccept()? })?
     }
 
-    internal func tryRecv(&self, buf: &mut [uint8], flags: c_int) raises Error -> uint {
+    internal func tryRecv(&self, buf: &mut [uint8], flags: c_int) -> (uint, error<Error>) {
         checkSize(unsafe { recv(self.fd, buf.asMutPtr(), buf.len(), flags) })?
     }
 
-    internal func tryRecvFrom(&self, buf: &mut [uint8], flags: c_int) raises Error -> (uint, SocketAddress) {
+    internal func tryRecvFrom(&self, buf: &mut [uint8], flags: c_int) -> (uint, SocketAddress, error<Error>) {
         var raw = RawAddress.empty()
         let n = checkSize(unsafe { recvfrom(self.fd, buf.asMutPtr(), buf.len(), flags, raw.bytes.asMutPtr(), &mut raw.len) })?
         (n, decodeAddress(&raw)?)
     }
 
-    internal func trySend(&self, buf: &[uint8]) raises Error -> uint {
+    internal func trySend(&self, buf: &[uint8]) -> (uint, error<Error>) {
         checkSize(unsafe { send(self.fd, buf.asPtr(), buf.len(), MSG_NOSIGNAL) })?
     }
 
-    internal func trySendTo(&self, buf: &[uint8], addr: &SocketAddress) raises Error -> uint {
+    internal func trySendTo(&self, buf: &[uint8], addr: &SocketAddress) -> (uint, error<Error>) {
         let raw = encodeAddress(addr)
         checkSize(unsafe { sendto(self.fd, buf.asPtr(), buf.len(), MSG_NOSIGNAL, raw.bytes.asPtr(), raw.len) })?
     }
 
     /// Up to `IOV_MAX` buffers in one `writev`. `io.Slice` has `iovec`'s
     /// layout; the process ignores `SIGPIPE`, so a closed peer is `EPIPE`.
-    internal func tryWritev(&self, bufs: &[Slice]) raises Error -> uint {
+    internal func tryWritev(&self, bufs: &[Slice]) -> (uint, error<Error>) {
         let count = if bufs.len() > 1024 { 1024 } else { bufs.len() }
         checkSize(unsafe { writev(self.fd, bufs.asPtr(), count as c_int) })?
     }
 
     // The async forms, waiting in the reactor.
 
-    internal async func recvAsync(&self, buf: &mut [uint8], flags: c_int) raises Error -> uint {
-        self.readiness()?.io(Interest.Read, func() raises Error -> uint { self.tryRecv(buf, flags)? }).await?
+    internal async func recvAsync(&self, buf: &mut [uint8], flags: c_int) -> (uint, error<Error>) {
+        self.readiness()?.io(Interest.Read, func() -> (uint, error<Error>) { self.tryRecv(buf, flags)? }).await?
     }
 
-    internal async func sendAsync(&self, buf: &[uint8]) raises Error -> uint {
-        self.readiness()?.io(Interest.Write, func() raises Error -> uint { self.trySend(buf)? }).await?
+    internal async func sendAsync(&self, buf: &[uint8]) -> (uint, error<Error>) {
+        self.readiness()?.io(Interest.Write, func() -> (uint, error<Error>) { self.trySend(buf)? }).await?
     }
 
-    internal async func writevAsync(&self, bufs: &[Slice]) raises Error -> uint {
-        self.readiness()?.io(Interest.Write, func() raises Error -> uint { self.tryWritev(bufs)? }).await?
+    internal async func writevAsync(&self, bufs: &[Slice]) -> (uint, error<Error>) {
+        self.readiness()?.io(Interest.Write, func() -> (uint, error<Error>) { self.tryWritev(bufs)? }).await?
     }
 
-    internal func recv(&self, buf: &mut [uint8], flags: c_int) raises Error -> uint {
+    internal func recv(&self, buf: &mut [uint8], flags: c_int) -> (uint, error<Error>) {
         let t = self.readTimeout.load(Ordering.Relaxed)
-        self.blocking(POLLIN, t, func() raises Error -> uint { self.tryRecv(buf, flags)? })?
+        self.blocking(POLLIN, t, func() -> (uint, error<Error>) { self.tryRecv(buf, flags)? })?
     }
 
-    internal func recvFrom(&self, buf: &mut [uint8], flags: c_int) raises Error -> (uint, SocketAddress) {
+    internal func recvFrom(&self, buf: &mut [uint8], flags: c_int) -> (uint, SocketAddress, error<Error>) {
         let t = self.readTimeout.load(Ordering.Relaxed)
-        self.blocking(POLLIN, t, func() raises Error -> (uint, SocketAddress) { self.tryRecvFrom(buf, flags)? })?
+        self.blocking(POLLIN, t, func() -> (uint, SocketAddress, error<Error>) { self.tryRecvFrom(buf, flags)? })?
     }
 
-    internal func send(&self, buf: &[uint8]) raises Error -> uint {
+    internal func send(&self, buf: &[uint8]) -> (uint, error<Error>) {
         let t = self.writeTimeout.load(Ordering.Relaxed)
-        self.blocking(POLLOUT, t, func() raises Error -> uint { self.trySend(buf)? })?
+        self.blocking(POLLOUT, t, func() -> (uint, error<Error>) { self.trySend(buf)? })?
     }
 
-    internal func sendTo(&self, buf: &[uint8], addr: &SocketAddress) raises Error -> uint {
+    internal func sendTo(&self, buf: &[uint8], addr: &SocketAddress) -> (uint, error<Error>) {
         let t = self.writeTimeout.load(Ordering.Relaxed)
-        self.blocking(POLLOUT, t, func() raises Error -> uint { self.trySendTo(buf, addr)? })?
+        self.blocking(POLLOUT, t, func() -> (uint, error<Error>) { self.trySendTo(buf, addr)? })?
     }
 
-    internal func shutdown(&self, how: c_int) raises Error {
+    internal func shutdown(&self, how: c_int) -> error<Error> {
         check(unsafe { shutdown(self.fd, how) })?;
     }
 
-    internal func localAddress(&self) raises Error -> SocketAddress {
+    internal func localAddress(&self) -> (SocketAddress, error<Error>) {
         var raw = RawAddress.empty()
         check(unsafe { getsockname(self.fd, raw.bytes.asMutPtr(), &mut raw.len) })?;
         decodeAddress(&raw)?
     }
 
-    internal func remoteAddress(&self) raises Error -> SocketAddress {
+    internal func remoteAddress(&self) -> (SocketAddress, error<Error>) {
         var raw = RawAddress.empty()
         check(unsafe { getpeername(self.fd, raw.bytes.asMutPtr(), &mut raw.len) })?;
         decodeAddress(&raw)?
     }
 
-    internal func setOption<T>(&self, level: c_int, name: c_int, value: T) raises Error {
+    internal func setOption<T>(&self, level: c_int, name: c_int, value: T) -> error<Error> {
         let p = &value as *const T as *const uint8
         check(unsafe { setsockopt(self.fd, level, name, p, sizeOf<T>() as uint32) })?;
     }
 
-    internal func option<T>(&self, level: c_int, name: c_int, initial: T) raises Error -> T {
+    internal func option<T>(&self, level: c_int, name: c_int, initial: T) -> (T, error<Error>) {
         var value = initial
         var len = sizeOf<T>() as uint32
         let p = &mut value as *mut T as *mut uint8
@@ -783,20 +786,20 @@ implement Socket {
         value
     }
 
-    internal func setFlag(&self, level: c_int, name: c_int, on: bool) raises Error {
+    internal func setFlag(&self, level: c_int, name: c_int, on: bool) -> error<Error> {
         self.setOption(level, name, if on { 1 as c_int } else { 0 as c_int })?
     }
 
-    internal func flag(&self, level: c_int, name: c_int) raises Error -> bool {
+    internal func flag(&self, level: c_int, name: c_int) -> (bool, error<Error>) {
         self.option(level, name, 0 as c_int)? != 0
     }
 
     /// How long blocking reads wait; `None` waits forever.
-    internal func setReadTimeout(&self, timeout: Option<Duration>) raises Error {
+    internal func setReadTimeout(&self, timeout: Option<Duration>) -> error<Error> {
         self.readTimeout.store(timeoutNanos(timeout)?, Ordering.Relaxed)
     }
 
-    internal func setWriteTimeout(&self, timeout: Option<Duration>) raises Error {
+    internal func setWriteTimeout(&self, timeout: Option<Duration>) -> error<Error> {
         self.writeTimeout.store(timeoutNanos(timeout)?, Ordering.Relaxed)
     }
 
@@ -805,12 +808,12 @@ implement Socket {
 
     /// Rust's `set_nonblocking` for the blocking calls; async calls never
     /// block either way.
-    internal func setNonBlocking(&self, on: bool) raises Error {
+    internal func setNonBlocking(&self, on: bool) -> error<Error> {
         self.userNonBlocking.store(if on { 1 } else { 0 }, Ordering.Relaxed)
     }
 
     /// The pending `SO_ERROR`, which reading clears.
-    internal func takeError(&self) raises Error -> Option<Error> {
+    internal func takeError(&self) -> (Option<Error>, error<Error>) {
         let code = self.option(SOL_SOCKET, SO_ERROR, 0 as c_int)?
         if code == 0 {
             Option.None
@@ -821,7 +824,7 @@ implement Socket {
 
     /// A second handle to the same socket, close-on-exec, with the same
     /// timeouts and mode.
-    internal func tryClone(&self) raises Error -> Socket {
+    internal func tryClone(&self) -> (Socket, error<Error>) {
         let fd = dupSocket(self.fd)?
         let s = Socket.wrap(fd)
         s.userNonBlocking.store(self.userNonBlocking.load(Ordering.Relaxed), Ordering.Relaxed)
@@ -831,11 +834,11 @@ implement Socket {
     }
 }
 
-func timeoutNanos(timeout: Option<Duration>) raises Error -> uint {
+func timeoutNanos(timeout: Option<Duration>) -> (uint, error<Error>) {
     match timeout {
         Option.Some(d) => {
             if d.isZero() {
-                raise zeroTimeout()
+                return (nil, zeroTimeout())
             }
             durationNanos(d)
         }
@@ -889,14 +892,14 @@ internal func netInit() {
 
 /// A second descriptor for the socket `fd`, close-on-exec.
 @cfg(not(target_os = "windows"))
-func dupSocket(fd: c_int) raises Error -> c_int {
+func dupSocket(fd: c_int) -> (c_int, error<Error>) {
     check(unsafe { fcntl(fd, F_DUPFD_CLOEXEC, 0) })?
 }
 
 /// Windows: the socket's protocol info, then a socket made from it, not
 /// inherited, non-blocking (as Rust's `try_clone`).
 @cfg(target_os = "windows")
-func dupSocket(fd: c_int) raises Error -> c_int {
+func dupSocket(fd: c_int) -> (c_int, error<Error>) {
     // WSAPROTOCOL_INFOW
     var info: [uint8; 628] = [0; 628]
     check(unsafe { sys.WSADuplicateSocketW(fd as uint64, sys.GetCurrentProcessId(), info.asMutPtr()) })?;
@@ -907,7 +910,7 @@ func dupSocket(fd: c_int) raises Error -> c_int {
     if unsafe { sys.ioctlsocket(s, sys.FIONBIO, &mut on as *mut uint32) } != 0 {
         let e = Error.lastOsError()
         let _ = unsafe { sys.closesocket(s) }
-        raise e
+        return (nil, e)
     }
     fd2
 }
@@ -1110,7 +1113,7 @@ internal const POLLHUP: int16 = 0x2
 /// Whether a connect has finished: `getpeername` works only then (and
 /// fails with `ENOTCONN` before, which the caller reads).
 @cfg(not(target_os = "windows"))
-func isConnected(socket: &Socket) raises Error -> bool {
+func isConnected(socket: &Socket) -> (bool, error<Error>) {
     var raw = RawAddress.empty()
     let r = unsafe { getpeername(socket.fd, raw.bytes.asMutPtr(), &mut raw.len) }
     r == 0
@@ -1122,7 +1125,7 @@ func isConnected(socket: &Socket) raises Error -> bool {
 /// yet connected sets `WSAENOTCONN` as the last error, as `getpeername`
 /// would.
 @cfg(target_os = "windows")
-func isConnected(socket: &Socket) raises Error -> bool {
+func isConnected(socket: &Socket) -> (bool, error<Error>) {
     // SO_CONNECT_TIME
     let secs = socket.option(SOL_SOCKET, 0x700C, 0 as uint32)?
     if secs != 0xFFFF_FFFF {

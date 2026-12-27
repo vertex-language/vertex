@@ -1,0 +1,51 @@
+error: `error` goes last
+ --> $DIR/types.vs:7:18
+  |
+7 | func first() -> (error, int) { 1 } //~ ERROR `error` goes last
+  |                  ^^^^^ this has to come after the values
+  |
+  = help: write `(T, error)`; to hold an error like any other value, use `AnyError`
+
+error: `error` goes last
+ --> $DIR/types.vs:8:24
+  |
+8 | func middle() -> (int, error, int) { 1 } //~ ERROR `error` goes last
+  |                        ^^^^^ this has to come after the values
+  |
+  = help: write `(T, error)`; to hold an error like any other value, use `AnyError`
+
+error: `error` goes last
+ --> $DIR/types.vs:9:23
+  |
+9 | func twice() -> (int, error, error) { 1 } //~ ERROR `error` goes last
+  |                       ^^^^^ this has to come after the values
+  |
+  = help: write `(T, error)`; to hold an error like any other value, use `AnyError`
+
+error: `error` goes last
+  --> $DIR/types.vs:10:21
+   |
+10 | func inType(v: Vec<(error, int)>) { } //~ ERROR `error` goes last
+   |                     ^^^^^ this has to come after the values
+   |
+   = help: write `(T, error)`; to hold an error like any other value, use `AnyError`
+
+error: a `kernel func` can't return an `error`
+  --> $DIR/types.vs:12:43
+   |
+12 | kernel func failing(out: &mut [int32]) -> error { } //~ ERROR a `kernel func` can't return an `error`
+   |                                           ^^^^^
+   |
+   = note: a launch has nowhere to put an error from each thread
+   = help: handle errors in the kernel: `let (x, err) = f()`, then `if err != nil { … }`
+
+error: `error<…>` isn't the type of a value
+  --> $DIR/types.vs:11:19
+   |
+11 | func parameter(e: error<io.Error>) { } //~ ERROR `error<…>` isn't the type of a value
+   |                   ^^^^^^^^^^^^^^^ it says how a function fails, at the end of what it returns
+   |
+   = help: for the error itself, write its type without `error<…>`
+
+error: aborting due to 6 previous errors
+

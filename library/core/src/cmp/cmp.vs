@@ -24,7 +24,7 @@ implement Clone for Ordering {
 }
 
 implement Debug for Ordering {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         match self {
             Ordering.Less => f.writeStr("Less")?
             Ordering.Equal => f.writeStr("Equal")?

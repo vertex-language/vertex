@@ -990,7 +990,7 @@ func decodeEvent(events: &[uint8; 4096], i: uint) -> (uint64, uint) {
 ///
 /// ```
 /// let ready = Readiness.register(fd)?
-/// let n = ready.io(Interest.Read, func() raises io.Error -> uint { readSome(fd, &mut buf)? }).await?
+/// let n = ready.io(Interest.Read, func() -> (uint, error<io.Error>) { readSome(fd, &mut buf)? }).await?
 /// ```
 public struct Readiness {
     entry: Arc<IoEntry>
@@ -1004,7 +1004,7 @@ implement Readiness {
     /// Registers `fd`, which must be in non-blocking mode, on the current
     /// thread-local reactor (when inside `task.runLocal`) or on std's
     /// process-wide reactor.
-    public func register(fd: c_int) raises Error -> Readiness {
+    public func register(fd: c_int) -> (Readiness, error<Error>) {
         let localPtr = unsafe { LOCAL_REACTOR }
         let localReactor: Option<Arc<Reactor>> = if localPtr != 0 {
             unsafe { Arc<Reactor>.incrementStrongOpaque(localPtr as *const ()) }
@@ -1042,7 +1042,7 @@ implement Readiness {
         if addRc < 0 {
             let e = Error.lastOsError()
             let _reclaim: Arc<IoEntry> = unsafe { Arc.fromRawOpaque(reactorRaw as *const ()) }
-            raise e
+            return (nil, e)
         }
         Readiness { entry, reactorRaw, localReactor }
     }
@@ -1060,7 +1060,7 @@ implement Readiness {
     /// Runs `op` until it doesn't fail with `WouldBlock`, waiting for
     /// `interest` between attempts. `Pending` means the reactor will wake
     /// this task when `op` may succeed.
-    public func pollIo<T, F: FnMut() raises Error -> T>(&self, interest: Interest, cx: &mut Context, var op: F) -> Poll<Result<T>> {
+    public func pollIo<T, F: FnMut() -> (T, error<Error>)>(&self, interest: Interest, cx: &mut Context, var op: F) -> Poll<Result<T>> {
         let want = bit(interest)
         let e = &self.entry
         loop {
@@ -1092,7 +1092,7 @@ implement Readiness {
     }
 
     /// `pollIo` as a future: `ready.io(Interest.Read, op).await`.
-    public func io<a, T, F: FnMut() raises Error -> T>(&a self, interest: Interest, op: F) -> IoFuture<a, T, F> {
+    public func io<a, T, F: FnMut() -> (T, error<Error>)>(&a self, interest: Interest, op: F) -> IoFuture<a, T, F> {
         IoFuture { readiness: self, interest, op }
     }
 }
@@ -1112,7 +1112,7 @@ implement Drop for Readiness {
 }
 
 implement Debug for Readiness {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         let fd = self.entry.fd
         f.debugStruct("Readiness").field("fd", &fd).finish()?
     }
@@ -1127,12 +1127,12 @@ public struct IoFuture<a, T, F> {
 
 implement<a, T, F> Unpin for IoFuture<a, T, F> {}
 
-implement<a, T, F: FnMut() raises Error -> T> Future for IoFuture<a, T, F> {
+implement<a, T, F: FnMut() -> (T, error<Error>)> Future for IoFuture<a, T, F> {
     type Output = Result<T>
 
     func poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Result<T>> {
         let this = unsafe { self.getUncheckedMut() }
         let op = &mut this.op
-        this.readiness.pollIo(this.interest, cx, func() raises Error -> T { op()? })
+        this.readiness.pollIo(this.interest, cx, func() -> (T, error<Error>) { op()? })
     }
 }

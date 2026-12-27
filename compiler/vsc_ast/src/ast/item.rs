@@ -236,12 +236,22 @@ impl Default for FnHeader {
     }
 }
 
+/// The `error` or `error<E>` at the end of what a function returns.
+#[derive(Clone, Debug)]
+pub struct FnError {
+    /// `E`, or `TyKind::Error(None)` for a plain `error`.
+    pub ty: P<Ty>,
+    /// How many values come before it: none in `-> error`, two in
+    /// `-> (A, B, error)`. A failed `return` has a `nil` for each.
+    pub values: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct FnDecl {
     pub inputs: Vec<Param>,
-    /// `raises E`: the function returns `Result<output, E>`, and its body
-    /// evaluates to the success value.
-    pub raises: Option<P<Ty>>,
+    /// The `error` in `-> (T, error)`: the function returns
+    /// `Result<output, E>`, and its body evaluates to the success value.
+    pub error: Option<FnError>,
     pub output: FnRetTy,
 }
 

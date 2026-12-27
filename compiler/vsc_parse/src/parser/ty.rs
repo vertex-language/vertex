@@ -2,7 +2,7 @@
 
 use vsc_ast::token::{Delimiter, Fragment, TokenKind};
 use vsc_ast::{
-    AnonConst, DUMMY_NODE_ID, Extern, FnDecl, FnPtrTy, FnRetTy, FuncValueTy, GenericBound, GenericParam, MutTy,
+    AnonConst, DUMMY_NODE_ID, Extern, FnDecl, FnError, FnPtrTy, FnRetTy, FuncValueTy, GenericBound, GenericParam, MutTy,
     Mutability, Lifetime, MacCallIn, P, Param, Pat, PatKind, Safety, Ty, TyKind,
 };
 use vsc_errors::Applicability;
@@ -75,6 +75,8 @@ impl<'a> Parser<'a> {
         } else if self.token.is_keyword(sym::never) && self.look_ahead(1).kind != TokenKind::Dot {
             self.bump();
             TyKind::Never
+        } else if self.token.is_keyword(sym::error) && self.look_ahead(1).kind != TokenKind::Dot {
+            self.parse_error_ty()?
         } else if self.check(TokenKind::OpenInvisible(Fragment::Ty)) {
             let t = self.parse_invisible(Fragment::Ty, |this| this.parse_ty())?;
             TyKind::Paren(t)
@@ -146,11 +148,64 @@ impl<'a> Parser<'a> {
                 self.dcx().struct_span_err(span, "trait objects must be written with `dyn`").emit();
             }
             TyKind::Paren(inner)
+        } else if tys.len() > 1 && tys.iter().any(|t| matches!(t.kind, TyKind::Error(_))) {
+            self.fallible_ty(tys, span)
         } else {
             TyKind::Tup(tys)
         };
         Ok(self.mk_ty(kind, span))
     }
+
+    /// `error`, `error<E>`.
+    fn parse_error_ty(&mut self) -> PResult<'a, TyKind> {
+        self.bump(); // `error`
+        if self.token.line_break_before || !self.break_and_eat(TokenKind::Lt) {
+            return Ok(TyKind::Error(None));
+        }
+        let ty = self.with_nl(false, |this| -> PResult<'a, _> {
+            let ty = this.parse_ty()?;
+            this.expect_gt()?;
+            Ok(ty)
+        })?;
+        Ok(TyKind::Error(Some(ty)))
+    }
+
+    /// `(A, B, error)`: `A` and `B`, or an error. `tys` has an `error`, which
+    /// must be the last.
+    fn fallible_ty(&mut self, mut tys: Vec<P<Ty>>, span: Span) -> TyKind {
+        let last = tys.pop().expect("more than one type");
+        let misplaced = tys.iter().find(|t| matches!(t.kind, TyKind::Error(_)));
+        if let Some(t) = misplaced {
+            let mut err = self.dcx().struct_span_err(t.span, "`error` goes last");
+            err.span_label(t.span, "this has to come after the values");
+            err.help("write `(T, error)`; to hold an error like any other value, use `AnyError`");
+            err.emit();
+            return TyKind::Err;
+        }
+        let values = tys.len();
+        let ok = if values == 1 { tys.pop().unwrap() } else { self.mk_ty(TyKind::Tup(tys), span) };
+        TyKind::Fallible(ok, FnError { ty: error_ty(last), values })
+    }
+
+    /// What a function returns, with the `error` it may end in split off:
+    /// `(T, error)` is `T` and an error, and `error` is `()` and an error.
+    pub(super) fn split_fn_error(&self, output: FnRetTy) -> (Option<FnError>, FnRetTy) {
+        let FnRetTy::Ty(mut ty) = output else { return (None, output) };
+        // `-> $t`, in a macro.
+        while let TyKind::Paren(inner) = ty.kind {
+            ty = inner;
+        }
+        let span = ty.span;
+        match ty.kind {
+            TyKind::Fallible(ok, error) => (Some(error), FnRetTy::Ty(ok)),
+            TyKind::Error(_) => {
+                let unit = self.mk_ty(TyKind::Tup(Vec::new()), span);
+                (Some(FnError { ty: error_ty(ty), values: 0 }), FnRetTy::Ty(unit))
+            }
+            _ => (None, FnRetTy::Ty(ty)),
+        }
+    }
+
 
     fn parse_ty_ptr(&mut self) -> PResult<'a, TyKind> {
         self.bump(); // `*`
@@ -289,46 +344,20 @@ impl<'a> Parser<'a> {
             self.expect_keyword(kw::Func)?;
         }
         let (inputs, _) = self.parse_delim_comma_seq(Delimiter::Parenthesis, |p| p.parse_maybe_named_param())?;
-        let raises = self.parse_opt_raises()?;
         let output = if self.eat(TokenKind::RArrow) {
             FnRetTy::Ty(self.parse_ty_no_plus()?)
         } else {
             FnRetTy::Default(self.prev_token.span.shrink_to_hi())
         };
         let decl_span = lo.to(self.prev_token.span);
-        let decl = P::new(FnDecl { inputs, raises, output });
+        let (error, output) = self.split_fn_error(output);
+        let decl = P::new(FnDecl { inputs, error, output });
         let is_value = matches!(safety, Safety::Default) && matches!(ext, Extern::None);
         Ok(if is_value {
             TyKind::FuncValue(P::new(FuncValueTy { generic_params, decl, decl_span }))
         } else {
             TyKind::FnPtr(P::new(FnPtrTy { safety, ext, generic_params, decl, decl_span }))
         })
-    }
-
-    /// `raises E` after a parameter list, if there is one. It belongs to the
-    /// parameter list right before it.
-    pub(super) fn parse_opt_raises(&mut self) -> PResult<'a, Option<P<Ty>>> {
-        if !self.eat_keyword(kw::Raises) {
-            return Ok(None);
-        }
-        let raises_span = self.prev_token.span;
-        if !self.token.can_begin_type() {
-            self.dcx()
-                .struct_span_err(raises_span, "`raises` needs the type of the error")
-                .with_span_label(raises_span.shrink_to_hi(), "expected a type after `raises`")
-                .with_help("write `raises E`, where `E` is the error's type")
-                .emit();
-            return Ok(Some(self.mk_ty(TyKind::Err, raises_span)));
-        }
-        let ty = self.parse_ty_no_plus()?;
-        if ends_in_function_type(&ty) {
-            self.dcx()
-                .struct_span_err(ty.span, "a function type used as an error type needs parentheses")
-                .with_note("without them, a `->` could belong to either function")
-                .with_span_suggestion(ty.span.shrink_to_lo(), "add `(` here, and `)` after the error type", "(", Applicability::MaybeIncorrect)
-                .emit();
-        }
-        Ok(Some(ty))
     }
 
     /// A parameter of a function type: `T`, `name: T`, `_: T`, or `...`.
@@ -367,19 +396,10 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// Does a `->` right after `ty` continue it? That's so for a function type,
-/// a reference or pointer to one, and a bound like `Fn(A)`.
-fn ends_in_function_type(ty: &Ty) -> bool {
-    let path_ends = |p: &vsc_ast::Path| {
-        p.segments.last().and_then(|s| s.args.as_deref()).is_some_and(|a| matches!(a, vsc_ast::GenericArgs::Parenthesized(_)))
-    };
-    match &ty.kind {
-        TyKind::FuncValue(_) | TyKind::FnPtr(_) => true,
-        TyKind::Ref(_, mt) | TyKind::Ptr(mt) => ends_in_function_type(&mt.ty),
-        TyKind::Path(_, p) => path_ends(p),
-        TyKind::TraitObject(bounds) | TyKind::ImplTrait(_, bounds) => {
-            matches!(bounds.last(), Some(GenericBound::Trait(t)) if path_ends(&t.trait_ref.path))
-        }
-        _ => false,
+/// The type of the errors in an `error` or `error<E>`: `E`, or itself.
+fn error_ty(t: P<Ty>) -> P<Ty> {
+    match t.kind {
+        TyKind::Error(Some(e)) => e,
+        _ => t,
     }
 }

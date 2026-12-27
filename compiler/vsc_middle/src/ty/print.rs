@@ -135,6 +135,10 @@ impl<'tcx> TyCtxt<'tcx> {
         b.pop();
     }
 
+    fn is_any_error(self, a: GenericArg<'tcx>) -> bool {
+        matches!(a, GenericArg::Type(t) if matches!(*t.kind(), TyKind::Adt(def, _) if self.is_lang_item(def.did(), LangItem::AnyError)))
+    }
+
     fn write_ty(self, s: &mut String, ty: Ty<'tcx>, b: &mut Binders<'tcx>) {
         match *ty.kind() {
             TyKind::Bool => s.push_str("bool"),
@@ -148,6 +152,24 @@ impl<'tcx> TyCtxt<'tcx> {
                 match li.from_def_id(def.did()) {
                     Some(LangItem::String) => s.push_str("string"),
                     Some(LangItem::CString) => s.push_str("cstring"),
+                    Some(LangItem::AnyError) => s.push_str("error"),
+                    // `Result<T, AnyError>` is `(T, error)`.
+                    Some(LangItem::Result) if args.len() == 2 && self.is_any_error(args[1]) => {
+                        s.push('(');
+                        match *args[0].expect_ty().kind() {
+                            TyKind::Tuple(tys) if tys.len() > 1 => {
+                                for t in tys.iter() {
+                                    self.write_ty(s, *t, b);
+                                    s.push_str(", ");
+                                }
+                            }
+                            _ => {
+                                self.write_ty(s, args[0].expect_ty(), b);
+                                s.push_str(", ");
+                            }
+                        }
+                        s.push_str("error)");
+                    }
                     // `Class<T>` is how a use of class `T` is typed
                     // (exception 3); it prints as the class.
                     Some(LangItem::Class) if args.len() == 1 => self.write_ty(s, args[0].expect_ty(), b),

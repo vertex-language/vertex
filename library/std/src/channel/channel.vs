@@ -9,6 +9,7 @@ import { Clone } from "core/clone"
 import { Drop } from "core/ops"
 import { Iterator } from "core/iter"
 import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
+import { Error } from "core/error"
 import { Deque } from "alloc/collections"
 import { Arc } from "alloc/sync"
 import { Mutex, Condition } from "std/sync"
@@ -20,8 +21,10 @@ public struct SendError<T> {
     public value: T
 }
 
+implement<T: Debug> Error for SendError<T> {}
+
 implement<T: Debug> Debug for SendError<T> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("SendError(")?;
         Debug.fmt(&self.value, f)?;
         f.writeChar(')')?
@@ -29,7 +32,7 @@ implement<T: Debug> Debug for SendError<T> {
 }
 
 implement<T> Display for SendError<T> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("sending on a closed channel")?
     }
 }
@@ -40,15 +43,40 @@ public enum TrySendError<T> {
     Disconnected(T)
 }
 
+implement<T: Debug> Error for TrySendError<T> {}
+
+implement<T: Debug> Debug for TrySendError<T> {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
+        let (name, value) = match self {
+            TrySendError.Full(value) => ("Full(", value)
+            TrySendError.Disconnected(value) => ("Disconnected(", value)
+        }
+        f.writeStr(name)?
+        Debug.fmt(value, f)?
+        f.writeChar(')')?
+    }
+}
+
+implement<T> Display for TrySendError<T> {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
+        match self {
+            TrySendError.Full(_) => f.writeStr("sending on a full channel")?
+            TrySendError.Disconnected(_) => f.writeStr("sending on a closed channel")?
+        }
+    }
+}
+
 /// Error returned by `Receiver.recvBlocking` when all senders have been dropped.
 public struct RecvError
 
+implement Error for RecvError {}
+
 implement Debug for RecvError {
-    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("RecvError")? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { f.writeStr("RecvError")? }
 }
 
 implement Display for RecvError {
-    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("receiving on an empty and closed channel")? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { f.writeStr("receiving on an empty and closed channel")? }
 }
 
 /// Error returned by `Receiver.tryRecv`.
@@ -57,8 +85,19 @@ public enum TryRecvError {
     Disconnected
 }
 
+implement Error for TryRecvError {}
+
+implement Display for TryRecvError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
+        match *self {
+            TryRecvError.Empty => f.writeStr("receiving on an empty channel")?
+            TryRecvError.Disconnected => f.writeStr("receiving on an empty and closed channel")?
+        }
+    }
+}
+
 implement Debug for TryRecvError {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         match *self {
             TryRecvError.Empty => f.writeStr("Empty")?
             TryRecvError.Disconnected => f.writeStr("Disconnected")?
@@ -135,11 +174,11 @@ public func bounded<T>(capacity: uint) -> (Sender<T>, Receiver<T>) {
 
 implement<T> Sender<T> {
     /// Sends a value on this channel, blocking if a bounded channel is full.
-    public func sendBlocking(&self, value: T) raises SendError<T> {
+    public func sendBlocking(&self, value: T) -> error<SendError<T>> {
         var guard = self.shared.state.lock()
         loop {
             if guard.receivers == 0 {
-                raise SendError { value }
+                return SendError { value }
             }
             match guard.cap {
                 Option.Some(limit) => {
@@ -158,15 +197,15 @@ implement<T> Sender<T> {
     }
 
     /// Attempts to send a value without blocking.
-    public func trySend(&self, value: T) raises TrySendError<T> {
+    public func trySend(&self, value: T) -> error<TrySendError<T>> {
         var guard = self.shared.state.lock()
         if guard.receivers == 0 {
-            raise TrySendError.Disconnected(value)
+            return TrySendError.Disconnected(value)
         }
         match guard.cap {
             Option.Some(limit) => {
                 if guard.queue.len() >= limit {
-                    raise TrySendError.Full(value)
+                    return TrySendError.Full(value)
                 }
             }
             Option.None => {}
@@ -202,7 +241,7 @@ implement<T> Drop for Sender<T> {
 
 implement<T> Receiver<T> {
     /// Receives a value from this channel, blocking until one is available or all senders disconnect.
-    public func recvBlocking(&self) raises RecvError -> T {
+    public func recvBlocking(&self) -> (T, error<RecvError>) {
         var guard = self.shared.state.lock()
         loop {
             match guard.queue.popFront() {
@@ -213,7 +252,7 @@ implement<T> Receiver<T> {
                 }
                 Option.None => {
                     if guard.senders == 0 {
-                        raise RecvError
+                        return (nil, RecvError)
                     }
                     guard = self.shared.notEmpty.wait(guard)
                 }
@@ -222,7 +261,7 @@ implement<T> Receiver<T> {
     }
 
     /// Attempts to receive a value without blocking.
-    public func tryRecv(&self) raises TryRecvError -> T {
+    public func tryRecv(&self) -> (T, error<TryRecvError>) {
         var guard = self.shared.state.lock()
         match guard.queue.popFront() {
             Option.Some(v) => {
@@ -232,9 +271,9 @@ implement<T> Receiver<T> {
             }
             Option.None => {
                 if guard.senders == 0 {
-                    raise TryRecvError.Disconnected
+                    return (nil, TryRecvError.Disconnected)
                 } else {
-                    raise TryRecvError.Empty
+                    return (nil, TryRecvError.Empty)
                 }
             }
         }

@@ -63,7 +63,7 @@ implement PartialEq<Grid> for Grid {
 implement Eq for Grid {}
 
 implement Debug for Grid {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         if self.explicitGroups {
             write(f, "Grid.groups({:?}, {:?})", self.groups, self.groupSize)?
         } else {

@@ -1,10 +1,10 @@
 # Vertex usage
 
 Vertex is **Rust with fourteen exceptions**. Programs are written, checked and compiled
-with Rust's meaning: ownership, borrowing, traits, generics, `Result` and `?`, async. The
-fourteen exceptions change how some of it is spelled, using syntax taken from Go, Swift,
-TypeScript and Scala. Functions that can fail also have their own spelling, `raises`, for
-the same `Result` (see [Errors](#errors)).
+with Rust's meaning: ownership, borrowing, traits, generics, errors as values and `?`,
+async. The fourteen exceptions change how some of it is spelled, using syntax taken from
+Go, Swift, TypeScript and Scala. Functions that can fail are spelled as in Go,
+`-> (T, error)`, and checked as in Rust (see [Errors](#errors)).
 
 This guide shows each feature as a pair: the Rust code first, then the same code in
 Vertex. It covers `.vs` source files. The formal grammar is
@@ -965,7 +965,7 @@ implement Add for Point {
 }
 
 implement fmt.Display for Point {
-    func fmt(&self, f: &mut fmt.Formatter) raises fmt.Error {
+    func fmt(&self, f: &mut fmt.Formatter) -> error<fmt.Error> {
         write(f, "({}, {})", self.x, self.y)?
     }
 }
@@ -1143,19 +1143,75 @@ Lifetimes are `camelCase` (`a`, `src`), while type parameters are `PascalCase` (
 
 ## Errors
 
-Errors are values, as in Rust. A function that can fail says so with `raises E`, before the
-`->`:
+Errors are values. A function that can fail says so at the end of what it returns, as in Go:
+
+```vertex
+// Vertex
+package main
+
+import "fs"
+
+func readPort(path: &string) -> (uint16, error) {
+    let text = fs.readTextBlocking(path)?
+    if text.isEmpty() {
+        return (nil, error("{path} is empty"))
+    }
+    text.trim().parse<uint16>()?
+}
+
+func main() -> error {
+    let (port, err) = readPort("port.txt")
+    if err != nil {
+        println("using 8080: {err}")
+        return
+    }
+    println("listening on {port}")
+
+    let other = readPort("other.txt").context("reading the other port")?
+    println("and on {other}")
+}
+```
 
 | Vertex | Meaning |
 | --- | --- |
-| `func f() raises E -> T` | `func f() -> Result<T, E>`; the body's value is the success |
-| `func f() raises E` | `func f() -> Result<(), E>`; no `Ok(())` at the end |
-| `raise e` | fail with `e`, converted with `From` |
-| `f()?` | pass an error up, converted with `From` |
-| `try { … } except e { … }` | handle every error of a block here |
+| `func f() -> (T, error)` | returns a `T`, or an error |
+| `func f() -> (A, B, error)` | returns an `A` and a `B`, or an error |
+| `func f() -> error` | returns nothing, or an error |
+| `func f() -> (T, error<E>)` | the same, where every error is an `E` |
+| `value`, `return value` | succeed; in an `-> error`, reach the end or `return` |
+| `return (nil, err)` | fail, with a `nil` for each value |
+| `return err` | fail, in an `-> error` |
+| `f()?` | take the value, or pass the error up |
+| `let (x, err) = f()`, then `if err != nil { … }` | take the value, or handle the error here |
+| `let err = f()`, then `if err != nil { … }` | the same, when there's no value |
+| `error("no port in {path}")` | an error with a message, written like `println` |
+| `f().context("loading the config")?` | say what was being done |
 
-They are the same type, so a `raises` function can be called from Rust-style code, and the
-other way round. `raises` is the preferred spelling.
+`error` is any error: `?` and `return (nil, err)` turn every type that implements `Error`
+into one, whether it comes from `io`, `num` or your own code. `error` goes last.
+
+**Checking an error.** `if err != nil` goes on the line right after the call. `err` exists
+only in its block, and `x` only where there was no error, so leaving the block out, or
+carrying on after it as if `x` were there, doesn't compile. If the block doesn't leave, use
+`x` in an `else`:
+
+```vertex
+let (port, err) = readPort("port.txt")
+if err != nil {
+    println("no port: {err}")
+} else {
+    println("port {port}")
+}
+```
+
+**Ignoring an error** has to be on purpose. `f()` on its own and `let (x, _) = f()` are
+compile errors; `let _ = f()` isn't.
+
+**`nil`** isn't a value, and is written only in `err != nil` and `return (nil, err)`. A
+value that may be missing is an `Option`, and its `None`.
+
+**An error type of your own.** When callers need to tell errors apart, name the type:
+`error<ConfigError>`. `?` converts to it with `From`, as in Rust.
 
 ```rust
 // Rust
@@ -1178,10 +1234,9 @@ impl From<ParseIntError> for ConfigError {
 
 fn read_port(path: &str) -> Result<u16, ConfigError> {
     let text = fs::read_to_string(path)?;
-    let line = text
-        .lines()
-        .find(|l| l.starts_with("port="))
-        .ok_or(ConfigError::Missing("port".to_string()))?;
+    let Some(line) = text.lines().find(|l| l.starts_with("port=")) else {
+        return Err(ConfigError::Missing("port".to_string()));
+    };
     let port: u16 = line["port=".len()..].trim().parse()?;
     Ok(port)
 }
@@ -1224,66 +1279,45 @@ implement From<ParseIntError> for ConfigError {
     func from(e: ParseIntError) -> Self { ConfigError.Parse(e) }
 }
 
-func readPort(path: &string) raises ConfigError -> uint16 {
+func readPort(path: &string) -> (uint16, error<ConfigError>) {
     let text = fs.readTextBlocking(path)?
-    let line = text
-        .lines()
-        .find(func(l) { l.startsWith("port=") })
-        .okOr(ConfigError.Missing("port".toString()))?
-    let port: uint16 = line["port=".len()..].trim().parse()?
-    port
+    let Some(line) = text.lines().find(func(l) { l.startsWith("port=") }) else {
+        return (nil, ConfigError.Missing("port".toString()))
+    }
+    line["port=".len()..].trim().parse<uint16>()?
 }
 
-func main() raises ConfigError {
+func main() -> error<ConfigError> {
     let port = readPort("app.conf")?
     println("listening on {port}")
 
     let fallback = readPort("other.conf").unwrapOr(8080)
     let maybe = readPort("missing.conf").ok()
-    try {
-        println("{}", readPort("bad.conf")?)
-    } except e {
-        match e {
+    let (bad, err) = readPort("bad.conf")
+    if err != nil {
+        match err {
             ConfigError.Missing(key) => println("missing {key}")
-            _ => raise e
+            _ => return err
         }
+    } else {
+        println("{bad}")
     }
 }
 ```
 
-**`try … except`** is an expression, like `if … else`. A `?` or `raise` in the `try` block
-goes to `except`, which has the error under the name you give it. There's one `except`, and
-it catches every error; `match` on it to tell them apart. `return`, `break` and `continue`
-work in both blocks:
+An `error<E>` whose `E` implements `Error` still passes up with `?` as a plain `error`. To
+find out what a plain `error` is, ask it: `err.is<io.Error>()`, or
+`err.downcastRef<io.Error>()`, which gives an `Option`. Both look under any `.context(…)`.
 
-```vertex
-func portOr(path: &string, fallback: uint16) -> uint16 {
-    try { readPort(path)? } except { fallback }
-}
-```
+**`(T, error<E>)` is Rust's `Result<T, E>`**, wherever a type is written, and `error` alone
+is the type `AnyError`. So a call without `?` has the methods of a `Result`: `unwrapOr`,
+`mapErr`, `ok`. It can also be stored, as in a `Vec<(uint16, error)>`, or matched on with
+`Ok` and `Err`. A function declared `-> Result<T, E>` returns its `Ok(…)` or `Err(…)` itself.
 
-All errors in a `try` have the same type. When they differ, name the type to convert them
-to:
+**Function types** are written the same way: `func(&string) -> (uint16, error)`,
+`F: Fn(int) -> error`. So are function literals and methods, in traits and outside.
 
-```vertex
-let port = try raises ConfigError {
-    let text = fs.readTextBlocking("port.txt")?
-    text.trim().parse<uint16>()?
-} except e {
-    println("using 8080: {e:?}")
-    8080
-}
-```
-
-**Keeping the `Result`.** Without `?`, a call gives you the `Result`, so `unwrapOr`,
-`mapErr`, `match` and storing it in a `Vec` all still work. A `Result` you neither use nor
-pass on is a compile error in a function with `raises` and in a `try`, since a `?` was
-probably forgotten; `let _ = f()` ignores it on purpose.
-
-**Function types** take `raises` too: `func(&string) raises ConfigError -> uint16`,
-`F: Fn(int) raises E -> T`. So do function literals and methods, in traits and outside.
-
-A `kernel func` can't raise: a GPU thread has no caller to return an error to.
+A `kernel func` can't return an `error`: a GPU thread has no caller to return it to.
 
 `?` works on `Option` too, in a function that returns `Option`:
 
@@ -1916,12 +1950,12 @@ package main
 import "http"
 import "task"
 
-async func fetchLen(url: &string) raises http.Error -> uint {
+async func fetchLen(url: &string) -> (uint, error<http.Error>) {
     let body = http.get(url).await?.text().await?
     body.len()
 }
 
-async func main() raises http.Error {
+async func main() -> error {
     let (a, b) = task.join(
         fetchLen("https://example.com/a"),
         fetchLen("https://example.com/b"),
@@ -1978,7 +2012,7 @@ async fn relay<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(r: &mut R, w: &mut W
 import { Reader, Writer } from "io"
 import "io"
 
-async func relay<R: Reader, W: Writer>(r: &mut R, w: &mut W) raises io.Error -> uint64 {
+async func relay<R: Reader, W: Writer>(r: &mut R, w: &mut W) -> (uint64, error<io.Error>) {
     let n = io.copy(r, w).await?
     w.close().await?
     n
@@ -2166,7 +2200,7 @@ import "io"
 import { BlockingReader, BlockingWriter } from "io"
 import "thread"
 
-func main() raises io.Error {
+func main() -> error {
     let listener = TcpListener.bindBlocking("127.0.0.1:0")?
     let addr = listener.localAddress()?
     thread.spawn(func() {
@@ -2190,7 +2224,7 @@ func main() raises io.Error {
 `net` is Rust's `std::net`, with the names spelled out (`IpAddress`,
 `SocketAddress`, `localAddress`, `remoteAddress`) and a `Blocking` suffix on
 calls that wait, as in `fs`. Addresses parse and print exactly as Rust's do,
-and every socket is close-on-exec and never raises `SIGPIPE`.
+and every socket is close-on-exec and never causes a `SIGPIPE`.
 
 | Rust | Vertex |
 | --- | --- |
@@ -2214,7 +2248,7 @@ Android) instead of blocking a thread.
 
 ```vertex
 // Vertex
-async func main() raises io.Error {
+async func main() -> error {
     let listener = TcpListener.bind("127.0.0.1:8080").await?
     loop {
         let (stream, _) = listener.accept().await?
@@ -2282,7 +2316,7 @@ kernel func saxpy(a: float32, x: &[float32], y: &mut [float32]) {
     }
 }
 
-func main() raises gpu.Error {
+func main() -> error {
     let x: Vec<float32> = vec[1.0; 1_000_000]
     var y: Vec<float32> = vec[2.0; 1_000_000]
     saxpy.launchBlocking(y.len(), (2.0, &x, &mut y))?
@@ -2539,7 +2573,7 @@ union Number { i: int64; f: float64 }
 @unsafe(exportName = "vx_add")
 public extern "C" func add(a: c_int, b: c_int) -> c_int { a + b }
 
-func main() raises ffi.NulError {
+func main() -> error {
     println("{}", abs(-5))
     let n = unsafe { strlen(c"hello".asPtr()) }
     unsafe { printf(c"%d apples\n".asPtr(), 3) }
@@ -2590,7 +2624,7 @@ public func distance(a: &Point, b: &Point) -> float64 {
     ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt()
 }
 
-public func parse(text: &string) raises ParseError -> Vec<Point> { … }
+public func parse(text: &string) -> (Vec<Point>, error<ParseError>) { … }
 ```
 
 ```rust
@@ -2602,7 +2636,7 @@ fn main() -> Result<(), geo::ParseError> {
 }
 ```
 
-`&Point` stays `&Point`, `raises ParseError -> Vec<Point>` is
+`&Point` stays `&Point`, `-> (Vec<Point>, error<ParseError>)` is
 `Result<Vec<Point>, ParseError>`, and `?` works on both sides.
 
 ---
@@ -2964,7 +2998,7 @@ implement From<http.Error> for StoreError {
     func from(e: http.Error) -> Self { StoreError.Http(e) }
 }
 
-func parseLine(line: &string, n: int64) raises StoreError -> Task {
+func parseLine(line: &string, n: int64) -> (Task, error<StoreError>) {
     let (rawId, title) = line.splitOnce('|').okOr(StoreError.Parse {
         line: n,
         message: "expected id|title".toString(),
@@ -2981,7 +3015,7 @@ class Store {
 }
 
 implement Store {
-    public func open(path: &string) raises StoreError -> Store {
+    public func open(path: &string) -> (Store, error<StoreError>) {
         let text = fs.readTextBlocking(path)?
         var tasks = HashMap.new()
         for (i, line) in text.lines().enumerate() {
@@ -3000,7 +3034,7 @@ public func (s: &Store) add(title: string) -> int64 {
     id
 }
 
-public func (s: &Store) advance(id: int64) raises StoreError {
+public func (s: &Store) advance(id: int64) -> error<StoreError> {
     let task = s.tasks.getMut(&id).okOr(StoreError.NotFound(id))?
     task.advance()
 }
@@ -3024,7 +3058,7 @@ func longestTitle<a>(a: &a Task, b: &a Task) -> &a string {
     if a.title.len() >= b.title.len() { &a.title } else { &b.title }
 }
 
-async func syncRemote(store: &Store, url: &string) raises StoreError -> uint {
+async func syncRemote(store: &Store, url: &string) -> (uint, error<StoreError>) {
     let body = http.get(url).await?.text().await?
     var added = 0
     for line in body.lines() {
@@ -3034,7 +3068,7 @@ async func syncRemote(store: &Store, url: &string) raises StoreError -> uint {
     added
 }
 
-async func main() raises StoreError {
+async func main() -> error<StoreError> {
     let store = Store.open("tasks.txt")?
     let id = store.add("write the usage guide".toString())
     store.advance(id)?
@@ -3055,10 +3089,12 @@ async func main() raises StoreError {
         println("longest title: {}", longestTitle(first, second))
     }
 
-    match store.advance(999) {
-        Ok(()) => println("advanced")
-        Err(StoreError.NotFound(id)) => println("no task #{id}")
-        Err(e) => raise e
+    let err = store.advance(999)
+    if err != nil {
+        match err {
+            StoreError.NotFound(id) => println("no task #{id}")
+            _ => return err
+        }
     }
 }
 ```
@@ -3097,6 +3133,10 @@ async func main() raises StoreError {
 | `struct P { x: f64, y: f64 }` | `struct P { x: float64; y: float64 }` |
 | `enum E { A, B(i32) }` | `enum E { A; B(int32) }` |
 | `A => 1,` | `A => 1` |
+| `fn f() -> Result<T, E>` | `func f() -> (T, error<E>)`, or `(T, error)` for any error |
+| `fn f() -> Result<(), E>` | `func f() -> error<E>`, or `error` |
+| `Ok(x)`, `return Err(e)` | `x`, `return (nil, e)` |
+| `match f() { Ok(x) => …, Err(e) => … }` | `let (x, err) = f()`, then `if err != nil { … }` |
 | `println!`, `format!`, `vec![…]` | `println`, `format`, `vec[…]` |
 | `macro_rules! m { ($x:expr) => { … }; }` | `macro m($x:expr) { … }`, or arms on their own lines |
 | `#[macro_export]` | `public macro` |

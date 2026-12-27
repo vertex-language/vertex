@@ -208,7 +208,7 @@ implement<T: Default> Default for Mutex<T> {
 }
 
 implement<T: Debug> Debug for Mutex<T> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("Mutex { data: ")?;
         let guard = self.lock()
         Debug.fmt(guard.deref(), f)?;

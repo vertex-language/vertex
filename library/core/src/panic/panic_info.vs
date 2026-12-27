@@ -30,7 +30,7 @@ implement PanicInfo {
 /// `panicked at file:line:column:` and the message on the next line, as
 /// Rust's `PanicInfo` displays.
 implement Display for PanicInfo {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         f.writeStr("panicked at ")?
         Display.fmt(self.location, f)?
         f.writeStr(":\n")?

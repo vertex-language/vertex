@@ -177,13 +177,13 @@ implement<T: Hash> Hash for Arc<T> {
 }
 
 implement<T: Display> Display for Arc<T> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         Display.fmt(self.deref(), f)?
     }
 }
 
 implement<T: Debug> Debug for Arc<T> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         Debug.fmt(self.deref(), f)?
     }
 }

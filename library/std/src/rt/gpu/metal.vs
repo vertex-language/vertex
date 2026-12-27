@@ -215,20 +215,20 @@ implement Metal {
         }
     }
 
-    unsafe func library(&mut self, metallib: &[uint8]) raises Error -> Id {
+    unsafe func library(&mut self, metallib: &[uint8]) -> (Id, error<Error>) {
         unsafe {
             if self.library != nullMut<c_void>() && self.libraryFrom == metallib.asPtr() {
                 return self.library
             }
             if metallib.isEmpty() {
-                raise Error.Unsupported("the program has no kernels built for Metal")
+                return (nil, Error.Unsupported("the program has no kernels built for Metal"))
             }
             let data = dispatch_data_create(metallib.asPtr() as *const c_void, metallib.len(), nullMut<c_void>(), nullMut<c_void>())
             var err: Id = nullMut<c_void>()
             let lib = transmute<Id, Send1Err>(self.msgSend)(self.device, self.sel("newLibraryWithData:error:\0"), data, &mut err)
             self.release(data)
             if lib == nullMut<c_void>() {
-                raise Error.Driver("loading the kernels (newLibraryWithData)")
+                return (nil, Error.Driver("loading the kernels (newLibraryWithData)"))
             }
             self.release(self.library)
             self.library = lib
@@ -238,7 +238,7 @@ implement Metal {
         }
     }
 
-    unsafe func pipeline(&mut self, kernel: &KernelInfo) raises Error -> Id {
+    unsafe func pipeline(&mut self, kernel: &KernelInfo) -> (Id, error<Error>) {
         unsafe {
             let lib = self.library(kernel.metal)?
             for (name, p) in self.pipelines.iter() {
@@ -253,13 +253,13 @@ implement Metal {
             let function = transmute<Id, Send1>(self.msgSend)(lib, self.sel("newFunctionWithName:\0"), nsName)
             self.release(nsName)
             if function == nullMut<c_void>() {
-                raise Error.Driver("finding the kernel in the library (newFunctionWithName)")
+                return (nil, Error.Driver("finding the kernel in the library (newFunctionWithName)"))
             }
             var err: Id = nullMut<c_void>()
             let p = transmute<Id, Send1Err>(self.msgSend)(self.device, self.sel("newComputePipelineStateWithFunction:error:\0"), function, &mut err)
             self.release(function)
             if p == nullMut<c_void>() {
-                raise Error.Driver("making the pipeline (newComputePipelineStateWithFunction)")
+                return (nil, Error.Driver("making the pipeline (newComputePipelineStateWithFunction)"))
             }
             self.pipelines.push((kernel.name, p))
             p
@@ -268,27 +268,27 @@ implement Metal {
 
     /// A shared buffer holding a copy of `size` bytes at `data` (at least
     /// one byte: Metal makes no empty buffers).
-    unsafe func bufferWithBytes(&self, data: *const uint8, size: uint) raises Error -> Id {
+    unsafe func bufferWithBytes(&self, data: *const uint8, size: uint) -> (Id, error<Error>) {
         unsafe {
             let shared: uint = 0
             let one: uint8 = 0
             let (src, n) = if size == 0 { (&one as *const uint8, 1) } else { (data, size) }
             let b = transmute<Id, SendBytes>(self.msgSend)(self.device, self.sel("newBufferWithBytes:length:options:\0"), src as *const c_void, n, shared)
             if b == nullMut<c_void>() {
-                raise Error.OutOfMemory
+                return (nil, Error.OutOfMemory)
             }
             b
         }
     }
 
     /// A zeroed shared buffer of `size` bytes (at least one byte).
-    unsafe func zeroBuffer(&self, size: uint) raises Error -> Id {
+    unsafe func zeroBuffer(&self, size: uint) -> (Id, error<Error>) {
         unsafe {
             let shared: uint = 0
             let n = if size == 0 { 1 } else { size }
             let b = transmute<Id, SendLenOpts>(self.msgSend)(self.device, self.sel("newBufferWithLength:options:\0"), n, shared)
             if b == nullMut<c_void>() {
-                raise Error.OutOfMemory
+                return (nil, Error.OutOfMemory)
             }
             let ptr = self.send0(b, "contents\0") as *mut uint8
             if ptr != nullMut<uint8>() {
@@ -307,7 +307,7 @@ implement Metal {
         queueHandle: uint64,
         grid: &Grid,
         ps: &Vec<Param>,
-    ) raises Error -> (Id, Id, Vec<(uint64, uint64, uint)>, Vec<uint64>, Vec<uint64>) {
+    ) -> (Id, Id, Vec<(uint64, uint64, uint)>, Vec<uint64>, Vec<uint64>, error<Error>) {
         unsafe {
             let pipeline = self.pipeline(kernel)?
             var staging: Vec<(uint, Id)> = Vec.new()
@@ -354,7 +354,7 @@ implement Metal {
                 for b in tempBufs.iter() {
                     self.release(*b as Id)
                 }
-                raise e
+                return (nil, nil, nil, nil, nil, e)
             }
 
             let q = if queueHandle == 0 { self.queue } else { queueHandle as Id }
@@ -364,7 +364,7 @@ implement Metal {
                 for b in tempBufs.iter() {
                     self.release(*b as Id)
                 }
-                raise Error.Driver("starting a command buffer")
+                return (nil, nil, nil, nil, nil, Error.Driver("starting a command buffer"))
             }
             transmute<Id, SendVoid1>(self.msgSend)(enc, self.sel("setComputePipelineState:\0"), pipeline)
             let setBuffer = transmute<Id, SendSetBuffer>(self.msgSend)
@@ -406,7 +406,7 @@ implement Metal {
                     for b in tempBufs.iter() {
                         self.release(*b as Id)
                     }
-                    raise Error.Unsupported("the grid's group size is larger than this GPU runs the kernel with")
+                    return (nil, nil, nil, nil, nil, Error.Unsupported("the grid's group size is larger than this GPU runs the kernel with"))
                 }
                 let groups = MTLSize { width: grid.groups.x, height: grid.groups.y, depth: grid.groups.z }
                 let size = MTLSize { width: grid.groupSize.x, height: grid.groupSize.y, depth: grid.groupSize.z }
@@ -419,7 +419,7 @@ implement Metal {
                         for b in tempBufs.iter() {
                             self.release(*b as Id)
                         }
-                        raise e
+                        return (nil, nil, nil, nil, nil, e)
                     }
                 }
                 let threads = MTLSize { width: grid.threads.x, height: grid.threads.y, depth: grid.threads.z }
@@ -459,8 +459,8 @@ func metalPollToken(_deviceIndex: uint, token: uint64) -> bool {
 }
 
 @cfg(any(target_os = "macos", target_os = "ios"))
-func metalFinish(entry: &PendingLaunch, copyBack: bool) raises Error {
-    let Some(fns) = METAL_FNS.get() else { raise Error.NoDevice }
+func metalFinish(entry: &PendingLaunch, copyBack: bool) -> error<Error> {
+    let Some(fns) = METAL_FNS.get() else { return Error.NoDevice }
     unsafe {
         let cb = entry.token as Id
         let status = transmute<Id, SendUint0>(fns.msgSend)(cb, (fns.selRegister)("status\0".asPtr()))
@@ -493,7 +493,7 @@ func metalFinish(entry: &PendingLaunch, copyBack: bool) raises Error {
 }
 
 @cfg(any(target_os = "macos", target_os = "ios"))
-func metalSubmit(kernel: &KernelInfo, queueHandle: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) raises Error -> Arc<PendingLaunch> {
+func metalSubmit(kernel: &KernelInfo, queueHandle: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> (Arc<PendingLaunch>, error<Error>) {
     let lock = metalState()
     var guard = lock.lock()
     match &mut *guard {
@@ -528,12 +528,12 @@ func metalSubmit(kernel: &KernelInfo, queueHandle: uint64, grid: &Grid, args: *c
                 cond: Condition.new(),
             })
         }
-        None => raise Error.NoDevice
+        None => return (nil, Error.NoDevice)
     }
 }
 
 @cfg(any(target_os = "macos", target_os = "ios"))
-func metalLaunch(kernel: &KernelInfo, queueHandle: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) raises Error {
+func metalLaunch(kernel: &KernelInfo, queueHandle: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> error<Error> {
     if gridIsEmpty(grid) {
         return
     }
@@ -552,12 +552,12 @@ func metalDevices() -> Vec<DeviceDesc> {
 }
 
 @cfg(any(target_os = "macos", target_os = "ios"))
-func metalDefaultDevice() raises Error -> DeviceDesc {
+func metalDefaultDevice() -> (DeviceDesc, error<Error>) {
     let lock = metalState()
     let guard = lock.lock()
     match &*guard {
         Some(m) => unsafe { m.deviceDesc() }
-        None => raise Error.NoDevice
+        None => return (nil, Error.NoDevice)
     }
 }
 
@@ -565,18 +565,18 @@ func metalDefaultDevice() raises Error -> DeviceDesc {
 func metalDefaultQueueHandle(_deviceIndex: uint) -> uint64 { 0 }
 
 @cfg(any(target_os = "macos", target_os = "ios"))
-func metalCreateQueue(_deviceIndex: uint) raises Error -> uint64 {
+func metalCreateQueue(_deviceIndex: uint) -> (uint64, error<Error>) {
     let lock = metalState()
     let guard = lock.lock()
     match &*guard {
         Some(m) => unsafe {
             let q = m.send0(m.device, "newCommandQueue\0")
             if q == nullMut<c_void>() {
-                raise Error.Driver("creating a Metal command queue (newCommandQueue)")
+                return (nil, Error.Driver("creating a Metal command queue (newCommandQueue)"))
             }
             q as uint64
         }
-        None => raise Error.NoDevice
+        None => return (nil, Error.NoDevice)
     }
 }
 
@@ -591,7 +591,7 @@ func metalDestroyQueue(queueHandle: uint64) {
 }
 
 @cfg(any(target_os = "macos", target_os = "ios"))
-func metalSyncQueue(queueHandle: uint64) raises Error {
+func metalSyncQueue(queueHandle: uint64) -> error<Error> {
     let cb: Id = {
         let lock = metalState()
         let guard = lock.lock()
@@ -602,14 +602,14 @@ func metalSyncQueue(queueHandle: uint64) raises Error {
                 let c = m.send0(q, "commandBuffer\0")
                 if c == nullMut<c_void>() {
                     (m.poolPop)(pool)
-                    raise Error.Driver("syncing a Metal command queue")
+                    return Error.Driver("syncing a Metal command queue")
                 }
                 let _ = m.retain(c)
                 transmute<Id, SendVoid0>(m.msgSend)(c, m.sel("commit\0"))
                 (m.poolPop)(pool)
                 c
             }
-            None => raise Error.NoDevice
+            None => return Error.NoDevice
         }
     }
     metalWaitToken(0, cb as uint64)
@@ -619,7 +619,7 @@ func metalSyncQueue(queueHandle: uint64) raises Error {
 }
 
 @cfg(any(target_os = "macos", target_os = "ios"))
-func metalAllocBuffer(_deviceIndex: uint, byteLen: uint, initData: *const uint8) raises Error -> (uint64, uint64) {
+func metalAllocBuffer(_deviceIndex: uint, byteLen: uint, initData: *const uint8) -> (uint64, uint64, error<Error>) {
     let lock = metalState()
     let guard = lock.lock()
     match &*guard {
@@ -631,7 +631,7 @@ func metalAllocBuffer(_deviceIndex: uint, byteLen: uint, initData: *const uint8)
             }
             (b as uint64, freshId())
         }
-        None => raise Error.NoDevice
+        None => return (nil, nil, Error.NoDevice)
     }
 }
 
@@ -644,41 +644,41 @@ func metalFreeBuffer(_deviceIndex: uint, handle: uint64) {
 }
 
 @cfg(any(target_os = "macos", target_os = "ios"))
-func metalUploadBuffer(_deviceIndex: uint, handle: uint64, src: *const uint8, byteLen: uint) raises Error {
+func metalUploadBuffer(_deviceIndex: uint, handle: uint64, src: *const uint8, byteLen: uint) -> error<Error> {
     if byteLen == 0 { return }
-    let Some(fns) = METAL_FNS.get() else { raise Error.NoDevice }
+    let Some(fns) = METAL_FNS.get() else { return Error.NoDevice }
     unsafe {
         let dst = transmute<Id, Send0>(fns.msgSend)(handle as Id, (fns.selRegister)("contents\0".asPtr())) as *mut uint8
         if dst == nullMut<uint8>() {
-            raise Error.Driver("mapping a Metal buffer for upload")
+            return Error.Driver("mapping a Metal buffer for upload")
         }
         copyNonoverlapping(src, dst, byteLen)
     }
 }
 
 @cfg(any(target_os = "macos", target_os = "ios"))
-func metalDownloadBuffer(_deviceIndex: uint, handle: uint64, dst: *mut uint8, byteLen: uint) raises Error {
+func metalDownloadBuffer(_deviceIndex: uint, handle: uint64, dst: *mut uint8, byteLen: uint) -> error<Error> {
     if byteLen == 0 { return }
-    let Some(fns) = METAL_FNS.get() else { raise Error.NoDevice }
+    let Some(fns) = METAL_FNS.get() else { return Error.NoDevice }
     unsafe {
         let src = transmute<Id, Send0>(fns.msgSend)(handle as Id, (fns.selRegister)("contents\0".asPtr())) as *const uint8
         if src == null<uint8>() {
-            raise Error.Driver("mapping a Metal buffer for download")
+            return Error.Driver("mapping a Metal buffer for download")
         }
         copyNonoverlapping(src, dst, byteLen)
     }
 }
 
 @cfg(any(target_os = "macos", target_os = "ios"))
-func metalCopyBuffer(_deviceIndex: uint, dstHandle: uint64, srcHandle: uint64, byteLen: uint) raises Error {
+func metalCopyBuffer(_deviceIndex: uint, dstHandle: uint64, srcHandle: uint64, byteLen: uint) -> error<Error> {
     if byteLen == 0 { return }
-    let Some(fns) = METAL_FNS.get() else { raise Error.NoDevice }
+    let Some(fns) = METAL_FNS.get() else { return Error.NoDevice }
     unsafe {
         let sel = (fns.selRegister)("contents\0".asPtr())
         let src = transmute<Id, Send0>(fns.msgSend)(srcHandle as Id, sel) as *const uint8
         let dst = transmute<Id, Send0>(fns.msgSend)(dstHandle as Id, sel) as *mut uint8
         if src == null<uint8>() || dst == nullMut<uint8>() {
-            raise Error.Driver("copying a Metal buffer")
+            return Error.Driver("copying a Metal buffer")
         }
         copyNonoverlapping(src, dst, byteLen)
     }
@@ -696,7 +696,7 @@ func metalBufferContents(_deviceIndex: uint, handle: uint64) -> *mut uint8 {
 }
 
 @cfg(any(target_os = "macos", target_os = "ios"))
-func metalRecordEvent(queueHandle: uint64) raises Error -> uint64 {
+func metalRecordEvent(queueHandle: uint64) -> (uint64, error<Error>) {
     let lock = metalState()
     var guard = lock.lock()
     match &mut *guard {
@@ -706,7 +706,7 @@ func metalRecordEvent(queueHandle: uint64) raises Error -> uint64 {
             let cb = m.send0(q, "commandBuffer\0")
             if cb == nullMut<c_void>() {
                 (m.poolPop)(pool)
-                raise Error.Driver("recording a Metal event")
+                return (nil, Error.Driver("recording a Metal event"))
             }
             m.nextEventVal += 1
             let val = m.nextEventVal
@@ -719,12 +719,12 @@ func metalRecordEvent(queueHandle: uint64) raises Error -> uint64 {
             let ev = Box.new(MetalEvent { cb: cb, value: val })
             Box.intoRaw(ev) as uint64
         }
-        None => raise Error.NoDevice
+        None => return (nil, Error.NoDevice)
     }
 }
 
 @cfg(any(target_os = "macos", target_os = "ios"))
-func metalQueueWaitEvent(queueHandle: uint64, eventHandle: uint64) raises Error {
+func metalQueueWaitEvent(queueHandle: uint64, eventHandle: uint64) -> error<Error> {
     if eventHandle == 0 { return }
     let val = unsafe { (*(eventHandle as *const MetalEvent)).value }
     let lock = metalState()
@@ -739,18 +739,18 @@ func metalQueueWaitEvent(queueHandle: uint64, eventHandle: uint64) raises Error 
             let cb = m.send0(q, "commandBuffer\0")
             if cb == nullMut<c_void>() {
                 (m.poolPop)(pool)
-                raise Error.Driver("waiting for a Metal event on a queue")
+                return Error.Driver("waiting for a Metal event on a queue")
             }
             transmute<Id, SendEventVal>(m.msgSend)(cb, m.sel("encodeWaitForEvent:value:\0"), m.sharedEvent, val)
             transmute<Id, SendVoid0>(m.msgSend)(cb, m.sel("commit\0"))
             (m.poolPop)(pool)
         }
-        None => raise Error.NoDevice
+        None => return Error.NoDevice
     }
 }
 
 @cfg(any(target_os = "macos", target_os = "ios"))
-func metalEventWait(eventHandle: uint64) raises Error {
+func metalEventWait(eventHandle: uint64) -> error<Error> {
     if eventHandle == 0 { return }
     let cb = unsafe { (*(eventHandle as *const MetalEvent)).cb }
     metalWaitToken(0, cb as uint64)
@@ -764,9 +764,9 @@ func metalEventReady(eventHandle: uint64) -> bool {
 }
 
 @cfg(any(target_os = "macos", target_os = "ios"))
-func metalEventElapsedNanos(startHandle: uint64, endHandle: uint64) raises Error -> uint64 {
+func metalEventElapsedNanos(startHandle: uint64, endHandle: uint64) -> (uint64, error<Error>) {
     if startHandle == 0 || endHandle == 0 { return 0 }
-    let Some(fns) = METAL_FNS.get() else { raise Error.NoDevice }
+    let Some(fns) = METAL_FNS.get() else { return (nil, Error.NoDevice) }
     let cb0 = unsafe { (*(startHandle as *const MetalEvent)).cb }
     let cb1 = unsafe { (*(endHandle as *const MetalEvent)).cb }
     metalWaitToken(0, cb0 as uint64)

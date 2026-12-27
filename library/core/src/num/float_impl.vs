@@ -55,7 +55,7 @@ implement PartialEq for FpCategory {
 implement Eq for FpCategory {}
 
 implement Debug for FpCategory {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr(match *self {
             FpCategory.Nan => "Nan"
             FpCategory.Infinite => "Infinite"

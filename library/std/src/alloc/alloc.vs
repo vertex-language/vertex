@@ -177,7 +177,7 @@ implement Default for System {
     func default() -> System { System }
 }
 implement Debug for System {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("System")?
     }
 }

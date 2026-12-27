@@ -495,17 +495,17 @@ implement<T> [T] {
     }
 
     /// Returns mutable references to many distinct indices at once.
-    public func getDisjointMut<a, const N: uint>(&a mut self, indices: [uint; N]) raises GetDisjointMutError -> [&a mut T; N] {
+    public func getDisjointMut<a, const N: uint>(&a mut self, indices: [uint; N]) -> ([&a mut T; N], error<GetDisjointMutError>) {
         let len = sliceLen(self)
         var i: uint = 0
         while i < N {
             if indices[i] >= len {
-                raise GetDisjointMutError.IndexOutOfBounds
+                return (nil, GetDisjointMutError.IndexOutOfBounds)
             }
             var j: uint = 0
             while j < i {
                 if indices[j] == indices[i] {
-                    raise GetDisjointMutError.OverlappingIndices
+                    return (nil, GetDisjointMutError.OverlappingIndices)
                 }
                 j += 1
             }

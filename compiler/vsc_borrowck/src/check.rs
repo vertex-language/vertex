@@ -2,7 +2,8 @@
 
 use vsc_data_structures::{FxHashMap, FxHashSet};
 use vsc_errors::ErrCode;
-use vsc_hir::LangItem;
+use vsc_hir::intravisit::{self, Visitor};
+use vsc_hir::{self as hir, LangItem};
 use vsc_hir::def::DefKind;
 use vsc_index::{DenseBitSet, Idx, IndexVec};
 use vsc_middle::mir::*;
@@ -341,12 +342,26 @@ impl<'mir, 'tcx> BorrowckCtxt<'mir, 'tcx> {
                 Some("value used here after move".to_string()),
             );
         } else {
-            self.emit_code(
-                span,
-                381,
-                format!("used binding `{name}` is possibly-uninitialized"),
-                None,
-            );
+            match error_check_of(self.tcx, self.body.source, self.body.local_decls[place.local].span) {
+                Some(check) if self.reported.insert((381, span.lo().0)) => {
+                    let mut diag = self.tcx.dcx().struct_span_err(span, format!("`{name}` has no value if there was an error"));
+                    diag.code(ErrCode(381));
+                    if check.contains(span) {
+                        diag.help(format!("use `{name}` after this block, or in its `else`"));
+                    } else {
+                        diag.span_label(check, "this carries on after an error");
+                        diag.help(format!("end it with `return`, `break`, `continue` or `panic`, or use `{name}` in its `else`"));
+                    }
+                    diag.emit();
+                }
+                Some(_) => {}
+                None => self.emit_code(
+                    span,
+                    381,
+                    format!("used binding `{name}` is possibly-uninitialized"),
+                    None,
+                ),
+            }
         }
         false
     }
@@ -984,4 +999,36 @@ fn has_interior_mutability<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> bool {
         }
     }
     visit(tcx, ty, &mut FxHashSet::default())
+}
+
+/// If the variable declared at `var` is an `x` in `let (x, err) = f()`, the
+/// block of the `if err != nil` after it.
+fn error_check_of(tcx: TyCtxt<'_>, body: DefId, var: Span) -> Option<Span> {
+    struct Find<'h> {
+        krate: &'h hir::Crate,
+        var: Span,
+        found: Option<Span>,
+    }
+    impl<'h> Visitor<'h> for Find<'h> {
+        fn krate(&self) -> Option<&'h hir::Crate> {
+            Some(self.krate)
+        }
+
+        fn visit_expr(&mut self, e: &'h hir::Expr) {
+            if let hir::ExprKind::Match(_, arms, hir::MatchSource::ErrorCheck) = &e.kind
+                && let [failed, worked] = &arms[..]
+                && let hir::ExprKind::Block(b, _) = &worked.body.kind
+                // `x = value`, which lowering gave the span of the name.
+                && b.stmts.iter().any(|s| s.span == self.var)
+            {
+                self.found = Some(failed.body.span);
+            }
+            intravisit::walk_expr(self, e);
+        }
+    }
+    // A function literal's body is in its function's.
+    let body = tcx.body_owned_by(tcx.typeck_root_def_id(body).as_local()?)?;
+    let mut find = Find { krate: tcx.hir_crate, var, found: None };
+    find.visit_body(tcx.hir_crate.body(body));
+    find.found
 }

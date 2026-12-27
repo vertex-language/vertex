@@ -288,7 +288,7 @@ implement<T: Hash> Hash for Deque<T> {
 }
 
 implement<T: Debug> Debug for Deque<T> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         var list = f.debugList()
         for x in self.iter() {
             list.entry(x)

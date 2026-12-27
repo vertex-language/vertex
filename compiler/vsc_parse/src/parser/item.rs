@@ -257,11 +257,11 @@ impl<'a> Parser<'a> {
             }
             return match self.parse_fn(true)? {
                 (mut f, None) if is_kernel => {
-                    if let Some(err) = f.sig.decl.raises.take() {
+                    if let Some(err) = f.sig.decl.error.take() {
                         self.dcx()
-                            .struct_span_err(err.span, "a `kernel func` can't have `raises`")
+                            .struct_span_err(err.ty.span, "a `kernel func` can't return an `error`")
                             .with_note("a launch has nowhere to put an error from each thread")
-                            .with_help("handle errors in the kernel with `try { … } except { … }`")
+                            .with_help("handle errors in the kernel: `let (x, err) = f()`, then `if err != nil { … }`")
                             .emit();
                     }
                     Ok((ItemKind::Fn(P::new(f)), attrs, vis))
@@ -483,22 +483,13 @@ impl<'a> Parser<'a> {
             let is_first = std::mem::replace(&mut first, false);
             p.parse_param(is_first && allow_self)
         })?;
-        let mut raises = self.parse_opt_raises()?;
         let output = if self.eat(TokenKind::RArrow) {
             FnRetTy::Ty(self.parse_ty()?)
         } else {
             FnRetTy::Default(self.prev_token.span.shrink_to_hi())
         };
-        // `-> T raises E`
-        if raises.is_none() && self.check_keyword(kw::Raises) {
-            let raises_span = self.token.span;
-            raises = self.parse_opt_raises()?;
-            self.dcx()
-                .struct_span_err(raises_span, "`raises` goes before the `->`")
-                .with_help("write `raises E -> T`")
-                .emit();
-        }
-        Ok(P::new(FnDecl { inputs, raises, output }))
+        let (error, output) = self.split_fn_error(output);
+        Ok(P::new(FnDecl { inputs, error, output }))
     }
 
     fn parse_param(&mut self, allow_self: bool) -> PResult<'a, Param> {

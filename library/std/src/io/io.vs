@@ -82,7 +82,7 @@ implement StreamWriter {
 }
 
 implement Write for StreamWriter {
-    func writeStr(&mut self, s: &string) raises FmtError {
+    func writeStr(&mut self, s: &string) -> error<FmtError> {
         let bytes = s.asBytes()
         if self.len + bytes.len() > 1024 {
             self.flush()
@@ -99,7 +99,7 @@ implement Write for StreamWriter {
             }
             self.len += bytes.len()
         }
-        if self.failed { raise FmtError }
+        if self.failed { return FmtError }
     }
 }
 

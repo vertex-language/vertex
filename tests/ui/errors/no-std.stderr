@@ -1,0 +1,10 @@
+error: a plain `error` needs the standard library
+ --> $DIR/no-std.vs:6:27
+  |
+6 | func any(n: int) -> (int, error) { n } //~ ERROR a plain `error` needs the standard library
+  |                           ^^^^^
+  |
+  = help: without it, name the type of the error: `error<E>`
+
+error: aborting due to 1 previous error
+

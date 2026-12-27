@@ -295,7 +295,7 @@ implement Default for ByteBuffer {
 }
 
 implement Debug for ByteBuffer {
-    func fmt(&self, f: &mut Formatter) raises FmtError { debugBytes(self.asSlice(), f)? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { debugBytes(self.asSlice(), f)? }
 }
 
 implement Hash for ByteBuffer {

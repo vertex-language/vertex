@@ -207,7 +207,7 @@ impl Printer {
         self.w("(");
         self.comma_sep(rest, |p, param| p.param(param));
         self.w(")");
-        self.ret_ty(f.sig.decl.raises.as_deref(), &f.sig.decl.output);
+        self.ret_ty(f.sig.decl.error.as_ref(), &f.sig.decl.output);
         self.where_clause(&f.generics.where_clause);
         if let Some(body) = &f.body {
             self.w(" ");
@@ -273,16 +273,45 @@ impl Printer {
         }
     }
 
-    /// `raises E -> T`, either part of which may be missing.
-    pub(super) fn ret_ty(&mut self, raises: Option<&Ty>, r: &FnRetTy) {
-        if let Some(t) = raises {
-            self.w(" raises ");
-            self.ty(t);
+    /// `-> T`, `-> (T, error)`, `-> error` or nothing.
+    pub(super) fn ret_ty(&mut self, error: Option<&FnError>, r: &FnRetTy) {
+        match (error, r) {
+            (None, FnRetTy::Default(_)) => {}
+            (None, FnRetTy::Ty(t)) => {
+                self.w(" -> ");
+                self.ty(t);
+            }
+            (Some(e), FnRetTy::Ty(t)) if e.values > 0 => {
+                self.w(" -> ");
+                self.fallible(t, e);
+            }
+            (Some(e), _) => {
+                self.w(" -> ");
+                self.error_ty(&e.ty);
+            }
         }
-        if let FnRetTy::Ty(t) = r {
-            self.w(" -> ");
-            self.ty(t);
+    }
+
+    /// `(T, error)`, `(A, B, error<E>)`.
+    pub(super) fn fallible(&mut self, ok: &Ty, e: &FnError) {
+        self.w("(");
+        match &ok.kind {
+            TyKind::Tup(tys) if e.values > 1 => self.comma_sep(tys, |p, t| p.ty(t)),
+            _ => self.ty(ok),
         }
+        self.w(", ");
+        self.error_ty(&e.ty);
+        self.w(")");
+    }
+
+    /// `error`, `error<E>`.
+    fn error_ty(&mut self, t: &Ty) {
+        if let TyKind::Error(None) = t.kind {
+            return self.w("error");
+        }
+        self.w("error<");
+        self.ty(t);
+        self.w(">");
     }
 
     pub(super) fn struct_like(&mut self, keyword: &str, ident: Ident, generics: &Generics, data: &VariantData) {

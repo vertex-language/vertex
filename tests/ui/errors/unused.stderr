@@ -1,194 +1,114 @@
-error: unused `Result`, which may hold an error
-  --> $DIR/unused.vs:10:5
+error: this drops an error
+ --> $DIR/unused.vs:9:5
+  |
+9 |     g() //~ ERROR this drops an error
+  |     ^^^
+  |
+  = help: to ignore it on purpose, write `let _ = …`
+help: add `?` to pass the error on
+  |
+9 |     g()? //~ ERROR this drops an error
+  |        +
+
+error: this drops an error
+  --> $DIR/unused.vs:14:5
    |
-10 |     g() //~ ERROR unused `Result`
+14 |     g() //~ ERROR this drops an error
    |     ^^^
    |
    = help: to ignore it on purpose, write `let _ = …`
 help: add `?` to pass the error on
    |
-10 |     g()? //~ ERROR unused `Result`
+14 |     g()? //~ ERROR this drops an error
    |        +
 
-error: unused `Result`, which may hold an error
-  --> $DIR/unused.vs:15:5
+error: this drops an error
+  --> $DIR/unused.vs:18:12
    |
-15 |     g() //~ ERROR unused `Result`
-   |     ^^^
-   |
-   = help: to ignore it on purpose, write `let _ = …`
-help: add `?` to pass the error on
-   |
-15 |     g()? //~ ERROR unused `Result`
-   |        +
-
-error: unused `Result`, which may hold an error
-  --> $DIR/unused.vs:19:12
-   |
-19 |     if b { g() } else { n() } //~ ERROR unused `Result`
+18 |     if b { g() } else { n() } //~ ERROR this drops an error
    |            ^^^
    |
    = help: to ignore it on purpose, write `let _ = …`
 help: add `?` to pass the error on
    |
-19 |     if b { g()? } else { n() } //~ ERROR unused `Result`
+18 |     if b { g()? } else { n() } //~ ERROR this drops an error
    |               +
 
-error: unused `Result`, which may hold an error
-  --> $DIR/unused.vs:19:25
+error: this drops an error
+  --> $DIR/unused.vs:18:25
    |
-19 |     if b { g() } else { n() } //~ ERROR unused `Result`
+18 |     if b { g() } else { n() } //~ ERROR this drops an error
    |                         ^^^
    |
    = help: to ignore it on purpose, write `let _ = …`
 help: add `?` to pass the error on
    |
-19 |     if b { g() } else { n()? } //~ ERROR unused `Result`
+18 |     if b { g() } else { n()? } //~ ERROR this drops an error
    |                            +
 
-error: unused `Result`, which may hold an error
+error: this drops an error
   --> $DIR/unused.vs:25:9
    |
-25 |         n() //~ ERROR unused `Result`
+25 |         n() //~ ERROR this drops an error
    |         ^^^
    |
    = help: to ignore it on purpose, write `let _ = …`
 help: add `?` to pass the error on
    |
-25 |         n()? //~ ERROR unused `Result`
+25 |         n()? //~ ERROR this drops an error
    |            +
 
-error: unused `Result`, which may hold an error
-  --> $DIR/unused.vs:26:9
+error: this drops an error
+  --> $DIR/unused.vs:30:28
    |
-26 |         g() //~ ERROR unused `Result`
-   |         ^^^
-   |
-   = help: to ignore it on purpose, write `let _ = …`
-help: add `?` to pass the error on
-   |
-26 |         g()? //~ ERROR unused `Result`
-   |            +
-
-warning: unused `Result` that must be used
-  --> $DIR/unused.vs:28:16
-   |
-28 |     } except { g() } //~ WARN unused `Result`
-   |                ^^^
-   |
-   = note: this `Result` may be an `Err` variant, which should be handled
-help: use `let _ = ...` to ignore the resulting value
-   |
-28 |     } except { let _ = g() } //~ WARN unused `Result`
-   |                ++++++++
-
-warning: unused `Result` that must be used
-  --> $DIR/unused.vs:33:28
-   |
-33 |     let a = func() -> () { g() } //~ WARN unused `Result`
+30 |     let a = func() -> () { g() } //~ ERROR this drops an error
    |                            ^^^
    |
-   = note: this `Result` may be an `Err` variant, which should be handled
-help: use `let _ = ...` to ignore the resulting value
+   = help: to ignore it on purpose, write `let _ = …`
+help: add `?` to pass the error on
    |
-33 |     let a = func() -> () { let _ = g() } //~ WARN unused `Result`
-   |                            ++++++++
+30 |     let a = func() -> () { g()? } //~ ERROR this drops an error
+   |                               +
 
-error: unused `Result`, which may hold an error
-  --> $DIR/unused.vs:34:42
+error: this drops an error
+  --> $DIR/unused.vs:31:39
    |
-34 |     let b = func() raises string -> () { g() } //~ ERROR unused `Result`
-   |                                          ^^^
+31 |     let b = func() -> error<string> { g() } //~ ERROR this drops an error
+   |                                       ^^^
    |
    = help: to ignore it on purpose, write `let _ = …`
 help: add `?` to pass the error on
    |
-34 |     let b = func() raises string -> () { g()? } //~ ERROR unused `Result`
-   |                                             +
+31 |     let b = func() -> error<string> { g()? } //~ ERROR this drops an error
+   |                                          +
 
-warning: unused `Result` that must be used
-  --> $DIR/unused.vs:37:21
+error: this drops an error
+  --> $DIR/unused.vs:32:21
    |
-37 |     let d = async { g(); 1 } //~ WARN unused `Result`
+32 |     let d = async { g(); 1 } //~ ERROR this drops an error
    |                     ^^^
    |
-   = note: this `Result` may be an `Err` variant, which should be handled
-help: use `let _ = ...` to ignore the resulting value
-   |
-37 |     let d = async { let _ = g(); 1 } //~ WARN unused `Result`
-   |                     ++++++++
-
-error: unused `Result`, which may hold an error
-  --> $DIR/unused.vs:40:5
-   |
-40 |     c()? //~ ERROR unused `Result`
-   |     ^^^^
-   |
    = help: to ignore it on purpose, write `let _ = …`
 help: add `?` to pass the error on
    |
-40 |     c()?? //~ ERROR unused `Result`
-   |         +
+32 |     let d = async { g()?; 1 } //~ ERROR this drops an error
+   |                        +
 
-error: unused `Result`, which may hold an error
-  --> $DIR/unused.vs:45:5
+error: this drops an error
+  --> $DIR/unused.vs:36:5
    |
-45 |     Err("no".toString()) //~ ERROR unused `Result`
+36 |     Err("no".toString()) //~ ERROR this drops an error
    |     ^^^^^^^^^^^^^^^^^^^^
    |
-   = help: use `raise err` instead of `Err(err)`
+   = help: to fail, write `return (nil, err)`, or `return err` if there is no value
 
-error: unused `Result`, which may hold an error
-  --> $DIR/unused.vs:51:5
+error: this drops an error
+  --> $DIR/unused.vs:42:5
    |
-51 |     Ok(()) //~ ERROR unused `Result`
+42 |     Ok(()) //~ ERROR this drops an error
    |     ^^^^^^
    |
-   = help: remove it: code that finishes without a `raise` has succeeded
+   = help: remove it: a function that reaches its end has succeeded
 
-error: unused `Result`, which may hold an error
-  --> $DIR/unused.vs:55:12
-   |
-55 |     if b { Err("no".toString()) } //~ ERROR unused `Result`
-   |            ^^^^^^^^^^^^^^^^^^^^
-   |
-   = help: use `raise err` instead of `Err(err)`
-
-warning: unused `Result` that must be used
-  --> $DIR/unused.vs:63:17
-   |
-63 | func warned() { g() } //~ WARN unused `Result`
-   |                 ^^^
-   |
-   = note: this `Result` may be an `Err` variant, which should be handled
-help: use `let _ = ...` to ignore the resulting value
-   |
-63 | func warned() { let _ = g() } //~ WARN unused `Result`
-   |                 ++++++++
-
-warning: unused `Result` that must be used
-  --> $DIR/unused.vs:66:12
-   |
-66 |     if b { n() } //~ WARN unused `Result`
-   |            ^^^
-   |
-   = note: this `Result` may be an `Err` variant, which should be handled
-help: use `let _ = ...` to ignore the resulting value
-   |
-66 |     if b { let _ = n() } //~ WARN unused `Result`
-   |            ++++++++
-
-warning: unused `Result` that must be used
-  --> $DIR/unused.vs:67:5
-   |
-67 |     g() //~ WARN unused `Result`
-   |     ^^^
-   |
-   = note: this `Result` may be an `Err` variant, which should be handled
-help: use `let _ = ...` to ignore the resulting value
-   |
-67 |     let _ = g() //~ WARN unused `Result`
-   |     ++++++++
-
-error: aborting due to 11 previous errors; 6 warnings emitted
+error: aborting due to 10 previous errors
 

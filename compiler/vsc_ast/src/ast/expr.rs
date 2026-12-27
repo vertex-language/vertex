@@ -95,10 +95,8 @@ pub enum ExprKind {
     Paren(P<Expr>),
     /// `x?`
     Try(P<Expr>),
-    /// `raise err`
-    Raise(P<Expr>),
-    /// `try { … } except err { … }`
-    TryExcept(P<TryExcept>),
+    /// `nil`, in `return (nil, err)` and `err != nil`. It isn't a value.
+    Nil,
     /// `name(…)`, `name[…]` or `name {…}`, until expansion settles whether
     /// `name` is a macro.
     MacCall(P<MacCall>),
@@ -154,22 +152,9 @@ impl Expr {
                 | ExprKind::ForLoop { .. }
                 | ExprKind::Loop(..)
                 | ExprKind::Match(..)
-                | ExprKind::TryExcept(..)
                 | ExprKind::ConstBlock(..)
         )
     }
-}
-
-/// `try raises E { body } except err { handler }`.
-#[derive(Clone, Debug)]
-pub struct TryExcept {
-    /// The type every error in `body` converts to. Without it, they all have
-    /// the same type already.
-    pub raises: Option<P<Ty>>,
-    pub body: P<Block>,
-    /// The name the error is bound to in `handler`: always a plain binding.
-    pub err: Option<P<Pat>>,
-    pub handler: P<Block>,
 }
 
 #[derive(Clone, Debug)]
@@ -358,6 +343,8 @@ pub enum BuiltinKind {
     Print { newline: bool, stderr: bool, args: P<FormatArgs> },
     /// `format(…)`: a `string`.
     Format(P<FormatArgs>),
+    /// `error("…")`: an `error` with a formatted message.
+    Error(P<FormatArgs>),
     /// `write(dest, "…", …)`, or `writeln` when `newline`: `dest.writeFmt(…)`.
     Write { dest: P<Expr>, newline: bool, args: P<FormatArgs> },
     Panic(Option<P<FormatArgs>>),
@@ -376,6 +363,7 @@ impl BuiltinKind {
             BuiltinKind::Print { newline: false, stderr: true, .. } => "eprint",
             BuiltinKind::Print { newline: true, stderr: true, .. } => "eprintln",
             BuiltinKind::Format(_) => "format",
+            BuiltinKind::Error(_) => "error",
             BuiltinKind::Write { newline: false, .. } => "write",
             BuiltinKind::Write { newline: true, .. } => "writeln",
             BuiltinKind::Panic(_) => "panic",

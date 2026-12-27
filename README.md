@@ -194,10 +194,10 @@ work over any type that has it. `dyn` picks the implementation at run time.
 
 ### Handle errors
 
-Failures are values. A function says what it `raises`, `?` passes an error up,
-and `try … except` handles it.
+Failures are values. A function that can fail returns an `error` last, `?`
+passes it up, and `if err != nil` handles it. Forgetting to is a compile error.
 
-<img src="docs/assets/snippets/errors.png" alt="A parsePort function that raises ParseIntError, handled with try and except, with unwrapOr for a fallback of 80" width="100%">
+<img src="docs/assets/snippets/errors.png" alt="A parsePort function that returns a port or an error, handled with if err != nil, with unwrapOr for a fallback of 80" width="100%">
 
 ### Own and borrow memory
 

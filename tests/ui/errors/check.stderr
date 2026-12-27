@@ -1,0 +1,59 @@
+error[E0308]: `err` has to be checked right after this
+  --> $DIR/check.vs:13:9
+   |
+13 |     let (x, err) = f() //~ ERROR `err` has to be checked right after this
+   |         ^^^^^^^^ this may hold an error
+   |
+   = help: handle it on the next line: `if err != nil { … }`
+   = help: or pass it up: `let x = f()?`
+
+error[E0308]: this drops an error
+  --> $DIR/check.vs:18:9
+   |
+18 |     let (x, _) = f() //~ ERROR this drops an error
+   |         ^^^^^^ an error can't be ignored
+   |
+   = help: give it a name and check it, or write `f()?` or `f().unwrapOr(…)`
+
+error[E0308]: `err != nil` checks a call that can fail
+  --> $DIR/check.vs:23:20
+   |
+23 |     let (x, err) = pair() //~ ERROR `err != nil` checks a call that can fail
+   |                    ^^^^^^ this is a `(int, int)`, which has no `error`
+
+error[E0308]: `err != nil` checks a call that can fail
+  --> $DIR/check.vs:29:15
+   |
+29 |     let err = plain() //~ ERROR `err != nil` checks a call that can fail
+   |               ^^^^^^^ this is a `int`, which has no `error`
+
+error[E0308]: `err != nil` checks a call that can fail
+  --> $DIR/check.vs:34:20
+   |
+34 |     let (x, err) = maybe() //~ ERROR `err != nil` checks a call that can fail
+   |                    ^^^^^^^ this is a `core.option.Option<int>`, which has no `error`
+   |
+   = help: for a value that may be missing, write `let Some(x) = … else { … }`
+
+error[E0308]: this call also returns a `int`
+  --> $DIR/check.vs:40:15
+   |
+40 |     let err = f() //~ ERROR this call also returns a `int`
+   |               ^^^
+   |
+   = help: name the value before the error: `let (x, err) = …`
+
+error[E0308]: mismatched types
+  --> $DIR/check.vs:47:18
+   |
+47 |     let n: int = x //~ ERROR mismatched types
+   |                  ^ expected `int`, found `(int, string)`
+
+error[E0308]: mismatched types
+  --> $DIR/check.vs:51:9
+   |
+51 |     let (a, b, err) = f() //~ ERROR mismatched types
+   |         ^^^^^^^^^^^ expected `int`, found `(_, _)`
+
+error: aborting due to 8 previous errors
+

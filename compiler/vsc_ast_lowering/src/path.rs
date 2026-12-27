@@ -119,7 +119,17 @@ impl LoweringContext<'_> {
     ) -> (hir::QPath, usize) {
         let segs = &path.segments;
         let n = segs.len();
-        let pr = self.partial_res(id);
+        let mut pr = self.partial_res(id);
+        if let Res::Local(local) = pr.base_res
+            && self.closed_errors.contains(&local)
+        {
+            let name = segs[0].ident;
+            self.dcx()
+                .struct_span_err(name.span, format!("`{name}` only exists inside its `if {name} != nil {{ … }}`"))
+                .with_span_label(name.span, "there is no error here")
+                .emit();
+            pr = PartialRes::new(Res::Err);
+        }
 
         if let Some(q) = qself {
             let qself_ty = self.lower_ty(&q.ty);

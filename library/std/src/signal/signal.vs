@@ -96,7 +96,7 @@ implement PartialEq for Signal {
 }
 implement Eq for Signal {}
 implement Debug for Signal {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         match self {
             Signal.Interrupt => f.writeStr("Signal.Interrupt")?
             Signal.Terminate => f.writeStr("Signal.Terminate")?
@@ -178,7 +178,7 @@ func configurePipeFd(fd: c_int) {
     }
 }
 
-func ensureInstalled(sig: Signal) raises Error -> c_int {
+func ensureInstalled(sig: Signal) -> (c_int, error<Error>) {
     let (readSlot, writeSlot) = slotsFor(sig)
     let existing = readSlot.load(Ordering.Acquire)
     if existing >= 0 {
@@ -205,19 +205,19 @@ func ensureInstalled(sig: Signal) raises Error -> c_int {
 }
 
 /// Waits asynchronously for the next delivery of `sig`.
-public async func on(sig: Signal) raises Error {
+public async func on(sig: Signal) -> error<Error> {
     let rfd = ensureInstalled(sig)?
     let ready = Readiness.register(rfd)?
-    ready.io(Interest.Read, func() raises Error {
+    ready.io(Interest.Read, func() -> error<Error> {
         var b: [uint8; 1] = [0]
         let n = unsafe { cRead(rfd, b.asMutPtr(), 1) }
-        if n == 0 { raise Error.fromKind(ErrorKind.UnexpectedEof) }
-        if n < 0 { raise Error.lastOsError() }
+        if n == 0 { return Error.fromKind(ErrorKind.UnexpectedEof) }
+        if n < 0 { return Error.lastOsError() }
     }).await?
 }
 
 /// Blocks the current thread until the next delivery of `sig`.
-public func onBlocking(sig: Signal) raises Error {
+public func onBlocking(sig: Signal) -> error<Error> {
     let rfd = ensureInstalled(sig)?
     var b: [uint8; 1] = [0]
     loop {
@@ -227,25 +227,25 @@ public func onBlocking(sig: Signal) raises Error {
         }
         let err = Error.lastOsError()
         if err.kind() != ErrorKind.WouldBlock && err.kind() != ErrorKind.Interrupted {
-            raise err
+            return err
         }
         let prc = waitReadable(rfd)
         if prc < 0 {
             let pe = Error.lastOsError()
             if pe.kind() != ErrorKind.Interrupted {
-                raise pe
+                return pe
             }
         }
     }
 }
 
 /// Waits asynchronously for `SIGINT` (Ctrl-C).
-public async func ctrlC() raises Error {
+public async func ctrlC() -> error<Error> {
     on(Signal.Interrupt).await?
 }
 
 /// Blocks the current thread until `SIGINT` (Ctrl-C) is delivered.
-public func ctrlCBlocking() raises Error {
+public func ctrlCBlocking() -> error<Error> {
     onBlocking(Signal.Interrupt)?
 }
 
@@ -256,10 +256,10 @@ public func ctrlCBlocking() raises Error {
 // ---------------------------------------------------------------------------
 
 @cfg(not(target_os = "windows"))
-func makeChannel() raises Error -> [c_int; 2] {
+func makeChannel() -> ([c_int; 2], error<Error>) {
     var fds: [c_int; 2] = [-1, -1]
     if unsafe { cPipe(fds.asMutPtr()) } < 0 {
-        raise Error.lastOsError()
+        return (nil, Error.lastOsError())
     }
     configurePipeFd(fds[0])
     configurePipeFd(fds[1])
@@ -273,11 +273,11 @@ func closeChannel(fds: [c_int; 2]) {
 }
 
 @cfg(not(target_os = "windows"))
-func installHandler(sig: Signal) raises Error {
+func installHandler(sig: Signal) -> error<Error> {
     let prev = unsafe { cSignal(signalNumber(sig), signalHandler) }
     // SIG_ERR is (void*)-1.
     if prev == uint.MAX {
-        raise Error.lastOsError()
+        return Error.lastOsError()
     }
 }
 
@@ -297,12 +297,12 @@ const SIGBREAK: c_int = 21
 static HANDLER_SET: AtomicBool = AtomicBool.new(false)
 
 @cfg(target_os = "windows")
-func makeChannel() raises Error -> [c_int; 2] {
+func makeChannel() -> ([c_int; 2], error<Error>) {
     sys.wsaInit()
     // AF_INET, SOCK_DGRAM, IPPROTO_UDP
     let sock = unsafe { sys.socket(2, 2, 17) }
     if sock == sys.INVALID_SOCKET {
-        raise Error.lastOsError()
+        return (nil, Error.lastOsError())
     }
     var addr: [uint8; 16] = [2, 0, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
     var len: c_int = 16
@@ -314,7 +314,7 @@ func makeChannel() raises Error -> [c_int; 2] {
     if !ok {
         let e = Error.lastOsError()
         let _ = unsafe { sys.closesocket(sock) }
-        raise e
+        return (nil, e)
     }
     [sock as c_int, sock as c_int]
 }
@@ -325,14 +325,14 @@ func closeChannel(fds: [c_int; 2]) {
 }
 
 @cfg(target_os = "windows")
-func installHandler(sig: Signal) raises Error {
+func installHandler(sig: Signal) -> error<Error> {
     match sig {
         Signal.Interrupt | Signal.Quit | Signal.Hangup => {}
-        _ => raise Error.fromStatic(ErrorKind.Unsupported, "Windows has no such signal")
+        _ => return Error.fromStatic(ErrorKind.Unsupported, "Windows has no such signal")
     }
     if !HANDLER_SET.swap(true, Ordering.AcqRel) {
         if unsafe { sys.SetConsoleCtrlHandler(consoleHandler, 1) } == 0 {
-            raise Error.lastOsError()
+            return Error.lastOsError()
         }
     }
 }

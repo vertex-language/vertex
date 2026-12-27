@@ -417,7 +417,7 @@ implement Escape {
         self.back - self.front == 1 && self.chars[self.front] == c
     }
 
-    internal func writeTo(&self, f: &mut Formatter) raises FmtError {
+    internal func writeTo(&self, f: &mut Formatter) -> error<FmtError> {
         var i = self.front
         while i < self.back {
             f.writeChar(self.chars[i])?
@@ -461,7 +461,7 @@ implement CaseMappingIter {
         self.back - self.front
     }
 
-    func writeTo(&self, f: &mut Formatter) raises FmtError {
+    func writeTo(&self, f: &mut Formatter) -> error<FmtError> {
         var i = self.front
         while i < self.back {
             f.writeChar(self.chars[i])?

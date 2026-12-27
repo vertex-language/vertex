@@ -63,16 +63,16 @@ implement<T: Plain> Buffer<T> {
     }
 
     /// Overwrites this buffer with `data` (lengths must match).
-    public func upload(&mut self, data: &[T]) raises Error {
+    public func upload(&mut self, data: &[T]) -> error<Error> {
         if data.len() != self.len {
-            raise Error.Unsupported("upload slice length does not match buffer length")
+            return Error.Unsupported("upload slice length does not match buffer length")
         }
         rtUploadBuffer(self.device.index, self.handle, self.id, data.asPtr() as *const uint8, self.len * sizeOf<T>())?
     }
 
     /// Copies this buffer back to a host `Vec<T>`, waiting for any pending GPU
     /// work on it first.
-    public func downloadBlocking(&self) raises Error -> Vec<T> {
+    public func downloadBlocking(&self) -> (Vec<T>, error<Error>) {
         var out: Vec<T> = Vec.withCapacity(self.len)
         let bytes = self.len * sizeOf<T>()
         if bytes > 0 {
@@ -88,9 +88,9 @@ implement<T: Plain> Buffer<T> {
     }
 
     /// Copies elements on the GPU from `src` into `self` (lengths must match).
-    public func copyFrom(&mut self, src: &Buffer<T>) raises Error {
+    public func copyFrom(&mut self, src: &Buffer<T>) -> error<Error> {
         if src.len != self.len {
-            raise Error.Unsupported("copyFrom buffer lengths do not match")
+            return Error.Unsupported("copyFrom buffer lengths do not match")
         }
         rtCopyBuffer(self.device.index, self.handle, self.id, src.handle, src.id, self.len * sizeOf<T>())?
     }

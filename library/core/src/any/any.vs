@@ -54,7 +54,7 @@ implement Hash for TypeId {
     }
 }
 implement Debug for TypeId {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         write(f, "TypeId({:#034x})", self.t)?
     }
 }
@@ -109,7 +109,7 @@ implement dyn Any {
 }
 
 implement Debug for dyn Any {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("Any { .. }")?
     }
 }

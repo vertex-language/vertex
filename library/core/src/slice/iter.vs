@@ -40,7 +40,7 @@ implement PartialEq for GetDisjointMutError {
 implement Eq for GetDisjointMutError {}
 
 implement Debug for GetDisjointMutError {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         match self {
             GetDisjointMutError.IndexOutOfBounds => f.writeStr("IndexOutOfBounds")?
             GetDisjointMutError.OverlappingIndices => f.writeStr("OverlappingIndices")?
@@ -49,7 +49,7 @@ implement Debug for GetDisjointMutError {
 }
 
 implement Display for GetDisjointMutError {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         match self {
             GetDisjointMutError.IndexOutOfBounds => f.writeStr("an index is out of bounds")?
             GetDisjointMutError.OverlappingIndices => f.writeStr("two indices are overlapping")?

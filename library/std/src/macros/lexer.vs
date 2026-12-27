@@ -25,7 +25,7 @@ struct Open {
 
 func lexError(message: &string) -> LexError { LexError { message: String.from(message) } }
 
-internal func lex(src: &string) raises LexError -> TokenStream {
+internal func lex(src: &string) -> (TokenStream, error<LexError>) {
     var lx = Lexer { src: src.asBytes(), pos: 0, lineBreak: false }
     var stack: Vec<Open> = Vec.new()
     var trees: Vec<TokenTree> = Vec.new()
@@ -49,20 +49,20 @@ internal func lex(src: &string) raises LexError -> TokenStream {
             match stack.pop() {
                 Option.Some(open) => {
                     if open.open != want {
-                        raise lexError("mismatched closing delimiter")
+                        return (nil, lexError("mismatched closing delimiter"))
                     }
                     let inner = TokenStream { trees: replace(&mut trees, open.trees) }
                     let g = Group.withSpans(open.delimiter, inner, Span.callSite(), Span.callSite(), Span.callSite(), open.startsLine, startsLine)
                     trees.push(TokenTree.Group(g))
                 }
-                Option.None => raise lexError("unexpected closing delimiter")
+                Option.None => return (nil, lexError("unexpected closing delimiter"))
             }
             continue
         }
         lx.token(startsLine, &mut trees)?
     }
     if !stack.isEmpty() {
-        raise lexError("unclosed delimiter")
+        return (nil, lexError("unclosed delimiter"))
     }
     TokenStream { trees }
 }
@@ -78,7 +78,7 @@ implement<a> Lexer<a> {
 
     /// Skips whitespace and comments, noting line breaks. Doc comments are
     /// left for `token`.
-    func skipTrivia(&mut self) raises LexError {
+    func skipTrivia(&mut self) -> error<LexError> {
         loop {
             if self.pos >= self.src.len() {
                 return
@@ -109,12 +109,12 @@ implement<a> Lexer<a> {
     }
 
     /// Past a `/* … */`, which nests. A line feed in it counts as a break.
-    func blockComment(&mut self) raises LexError {
+    func blockComment(&mut self) -> error<LexError> {
         self.pos += 2
         var depth = 1
         while depth > 0 {
             if self.pos >= self.src.len() {
-                raise lexError("unterminated block comment")
+                return lexError("unterminated block comment")
             }
             let b = self.src[self.pos]
             if b == 10 {
@@ -132,7 +132,7 @@ implement<a> Lexer<a> {
         }
     }
 
-    func token(&mut self, startsLine: bool, trees: &mut Vec<TokenTree>) raises LexError {
+    func token(&mut self, startsLine: bool, trees: &mut Vec<TokenTree>) -> error<LexError> {
         let start = self.pos
         let b = self.src[self.pos]
         // Doc comments become `@doc = "…"`, as Rust's become `#[doc = "…"]`.
@@ -227,7 +227,7 @@ implement<a> Lexer<a> {
             trees.push(TokenTree.Punct(Punct.withSpan(b as char, spacing, Span.callSite(), startsLine)))
             return
         }
-        raise lexError("unexpected character")
+        return lexError("unexpected character")
     }
 
     func literal(&self, start: uint, startsLine: bool) -> TokenTree {
@@ -264,11 +264,11 @@ implement<a> Lexer<a> {
     }
 
     /// From the opening quote to past the closing one, skipping escapes.
-    func quoted(&mut self, quote: uint8) raises LexError {
+    func quoted(&mut self, quote: uint8) -> error<LexError> {
         self.pos += 1
         loop {
             if self.pos >= self.src.len() {
-                raise lexError(if quote == 34 { "unterminated string" } else { "unterminated character literal" })
+                return lexError(if quote == 34 { "unterminated string" } else { "unterminated character literal" })
             }
             let b = self.src[self.pos]
             if b == 92 {
@@ -283,19 +283,19 @@ implement<a> Lexer<a> {
     }
 
     /// `#…#"…"#…#`, from the first `#` or quote.
-    func rawString(&mut self) raises LexError {
+    func rawString(&mut self) -> error<LexError> {
         var hashes: uint = 0
         while self.peek(0) == 35 {
             hashes += 1
             self.pos += 1
         }
         if self.peek(0) != 34 {
-            raise lexError("expected `\"` in a raw string")
+            return lexError("expected `\"` in a raw string")
         }
         self.pos += 1
         loop {
             if self.pos >= self.src.len() {
-                raise lexError("unterminated raw string")
+                return lexError("unterminated raw string")
             }
             if self.src[self.pos] == 34 {
                 var n: uint = 0

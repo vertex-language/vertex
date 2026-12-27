@@ -101,7 +101,7 @@ implement PartialEq for MainThread {
 implement Eq for MainThread {}
 
 implement Debug for MainThread {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("MainThread")?
     }
 }

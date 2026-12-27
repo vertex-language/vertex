@@ -139,7 +139,6 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                 }
             }
             hir::ExprKind::Match(scrutinee, arms, source) => self.check_match(scrutinee, arms, *source, expected),
-            hir::ExprKind::TryExcept(t) => self.check_try_except(t, expected),
             hir::ExprKind::Closure(c) => self.check_closure(e, c, expected),
             hir::ExprKind::Block(b, label) => {
                 if label.is_some() {

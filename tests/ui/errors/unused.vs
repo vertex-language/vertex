@@ -1,69 +1,48 @@
-// An unused `Result` is an error where errors are raised, and a warning
-// elsewhere, including as a discarded last line.
+// An unused `Result` is an error, wherever it is.
 
 package main
 
-func g() raises string { }
-func n() raises string -> int { 1 }
+func g() -> error<string> { }
+func n() -> (int, error) { 1 }
 
-func middle() raises string {
-    g() //~ ERROR unused `Result`
+func middle() -> error<string> {
+    g() //~ ERROR this drops an error
     g()?
 }
 
-func lastLine() raises string {
-    g() //~ ERROR unused `Result`
+func lastLine() -> error<string> {
+    g() //~ ERROR this drops an error
 }
 
-func branches(b: bool) raises string {
-    if b { g() } else { n() } //~ ERROR unused `Result`
-    //~^ ERROR unused `Result`
+func branches(b: bool) {
+    if b { g() } else { n() } //~ ERROR this drops an error
+    //~^ ERROR this drops an error
 }
 
-func inTry() {
-    try {
-        n() //~ ERROR unused `Result`
-        g() //~ ERROR unused `Result`
-        g()?
-    } except { g() } //~ WARN unused `Result`
+func afterCheck() {
+    let err = g()
+    if err != nil {
+        n() //~ ERROR this drops an error
+    }
 }
 
-// Each function literal and `async` block goes by its own signature.
-func literals() raises string {
-    let a = func() -> () { g() } //~ WARN unused `Result`
-    let b = func() raises string -> () { g() } //~ ERROR unused `Result`
-    // Without `->`, a literal's success type is inferred: here, a `Result`.
-    let c = func() raises string { g() }
-    let d = async { g(); 1 } //~ WARN unused `Result`
-    a()
-    b()?
-    c()? //~ ERROR unused `Result`
-    c()??
+func literals() {
+    let a = func() -> () { g() } //~ ERROR this drops an error
+    let b = func() -> error<string> { g() } //~ ERROR this drops an error
+    let d = async { g(); 1 } //~ ERROR this drops an error
 }
 
-func writtenErr() raises string {
-    Err("no".toString()) //~ ERROR unused `Result`
+func writtenErr() -> error<string> {
+    Err("no".toString()) //~ ERROR this drops an error
     g()?
 }
 
-func writtenOk() raises string {
+func writtenOk() -> error<string> {
     g()?
-    Ok(()) //~ ERROR unused `Result`
+    Ok(()) //~ ERROR this drops an error
 }
 
-func writtenInBranch(b: bool) raises string {
-    if b { Err("no".toString()) } //~ ERROR unused `Result`
-}
-
-func ignored() raises string {
+func ignored() {
     let _ = g()
     _ = n()
-}
-
-func warned() { g() } //~ WARN unused `Result`
-
-func warnedV1(b: bool) -> Result<(), string> {
-    if b { n() } //~ WARN unused `Result`
-    g() //~ WARN unused `Result`
-    Ok(())
 }

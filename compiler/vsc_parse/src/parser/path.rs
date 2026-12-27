@@ -199,7 +199,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 TokenKind::Ident(name, _) => {
-                    let ok_keyword = [kw::Mut, kw::Const, kw::Dyn, kw::Impl, kw::Func, kw::Raises, kw::As, kw::SelfUpper, kw::Underscore, kw::For, kw::Unsafe, kw::Extern, kw::Static];
+                    let ok_keyword = [kw::Mut, kw::Const, kw::Dyn, kw::Impl, kw::Func, kw::As, kw::SelfUpper, kw::Underscore, kw::For, kw::Unsafe, kw::Extern, kw::Static];
                     if !t.is_non_keyword_ident() && !ok_keyword.contains(name) {
                         return false;
                     }
@@ -390,13 +390,13 @@ impl<'a> Parser<'a> {
         let lo = self.token.span;
         let (inputs, _) = self.parse_delim_comma_seq(vsc_ast::token::Delimiter::Parenthesis, |p| p.parse_ty())?;
         let inputs_span = lo.to(self.prev_token.span);
-        let raises = self.parse_opt_raises()?;
         let output = if self.eat(TokenKind::RArrow) {
             FnRetTy::Ty(self.parse_ty_no_plus()?)
         } else {
             FnRetTy::Default(self.prev_token.span.shrink_to_hi())
         };
-        Ok(ParenthesizedArgs { span: lo.to(self.prev_token.span), inputs, inputs_span, raises, output })
+        let (error, output) = self.split_fn_error(output);
+        Ok(ParenthesizedArgs { span: lo.to(self.prev_token.span), inputs, inputs_span, error, output })
     }
 }
 
@@ -434,6 +434,7 @@ fn starts_type(t: &vsc_ast::token::Token, next: Option<&vsc_ast::token::Token>) 
                 || builtin_ty.contains(name)
                 || simd_shape
                 || name.is_builtin_name()
+                || *name == sym::error
                 // A type in a package: `collections.HashMap<K, V>`.
                 || next.is_some_and(|n| n.kind == TokenKind::Dot && n.span.lo() == t.span.hi())
         }

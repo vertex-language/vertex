@@ -66,7 +66,7 @@ func show(res: gpu.Result<()>) {
     }
 }
 
-func main() raises gpu.Error {
+func main() -> error<gpu.Error> {
     let xs: Vec<int32> = vec[1, 2, 3, 4]
     var out: Vec<int32> = vec[99, 99, 99, 99]
 

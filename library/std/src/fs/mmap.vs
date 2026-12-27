@@ -50,14 +50,14 @@ implement Mmap {
     ///
     /// For empty (0-byte) files, returns an empty mapping without invoking the
     /// OS mapper.
-    public func openBlocking(file: &File) raises Error -> Mmap {
+    public func openBlocking(file: &File) -> (Mmap, error<Error>) {
         let meta = file.metadataBlocking()?
         let fileSize = meta.len()
         if fileSize == 0 {
             return Mmap { ptr: null<uint8>(), len: 0 }
         }
         if fileSize > (uint.MAX as uint64) {
-            raise Error.new(ErrorKind.InvalidInput, "file too large to memory-map")
+            return (nil, Error.new(ErrorKind.InvalidInput, "file too large to memory-map"))
         }
         let mapLen = fileSize as uint
         mmapFd(file.asRawFd(), mapLen)?
@@ -65,16 +65,16 @@ implement Mmap {
 
     /// Opens `path` read-only and memory-maps its entire contents, blocking
     /// the current thread.
-    public func openPathBlocking(path: &string) raises Error -> Mmap {
+    public func openPathBlocking(path: &string) -> (Mmap, error<Error>) {
         let file = File.openBlocking(path)?
         Mmap.openBlocking(&file)?
     }
 
     /// Opens `path` read-only and memory-maps its entire contents on the
     /// blocking pool.
-    public async func openPath(path: &string) raises Error -> Mmap {
+    public async func openPath(path: &string) -> (Mmap, error<Error>) {
         let owned = String.from(path)
-        spawnBlocking(func() raises Error -> Mmap {
+        spawnBlocking(func() -> (Mmap, error<Error>) {
             Mmap.openPathBlocking(owned.asStr())?
         }).await?
     }
@@ -105,17 +105,17 @@ implement Drop for Mmap {
 }
 
 implement Debug for Mmap {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         write(f, "Mmap {{ len: {} }}", self.len)?
     }
 }
 
 @cfg(not(target_os = "windows"))
-func mmapFd(fd: c_int, mapLen: uint) raises Error -> Mmap {
+func mmapFd(fd: c_int, mapLen: uint) -> (Mmap, error<Error>) {
     let raw = unsafe { mmap(nullMut<uint8>(), mapLen, PROT_READ, MAP_PRIVATE, fd, 0) }
     let failed: uint = (0 as uint).wrappingSub(1)
     if (raw as uint) == failed {
-        raise Error.lastOsError()
+        return (nil, Error.lastOsError())
     }
     Mmap { ptr: raw as *const uint8, len: mapLen }
 }
@@ -126,17 +126,17 @@ func munmapPtr(ptr: *const uint8, len: uint) {
 }
 
 @cfg(target_os = "windows")
-func mmapFd(fd: c_int, mapLen: uint) raises Error -> Mmap {
+func mmapFd(fd: c_int, mapLen: uint) -> (Mmap, error<Error>) {
     let mapping = unsafe {
         sys.CreateFileMappingW(fd as sys.Handle, null<uint8>(), PAGE_READONLY, 0, 0, null<uint16>())
     }
     if mapping == 0 {
-        raise Error.lastOsError()
+        return (nil, Error.lastOsError())
     }
     let raw = unsafe { sys.MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, mapLen) }
     let _ = unsafe { sys.CloseHandle(mapping) }
     if raw.isNull() {
-        raise Error.lastOsError()
+        return (nil, Error.lastOsError())
     }
     Mmap { ptr: raw as *const uint8, len: mapLen }
 }

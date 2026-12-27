@@ -13,7 +13,7 @@ struct Alert {
 }
 
 implement Display for Alert {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("handshake failure")?
     }
 }

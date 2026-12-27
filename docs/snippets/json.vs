@@ -11,7 +11,7 @@ struct Release {
     targets: Vec<string>
 }
 
-func main() raises json.Error {
+func main() -> error {
     let raw = r#"{"name":"vertex","version":"0.3.0","targets":["macos","linux"]}"#
     let rel: Release = fromStr(raw)?
     println("{}", toStringPretty(&rel)?)

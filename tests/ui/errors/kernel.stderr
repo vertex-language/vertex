@@ -1,11 +1,11 @@
 error: a `kernel func` can't return a `Result`
  --> $DIR/kernel.vs:9:42
   |
-9 | kernel func direct(out: &mut [int32]) -> Result<(), int32> { Ok(()) } //~ ERROR a `kernel func` can't return a `Result`
+9 | kernel func result(out: &mut [int32]) -> Result<(), int32> { Ok(()) } //~ ERROR a `kernel func` can't return a `Result`
   |                                          ^^^^^^^^^^^^^^^^^
   |
   = note: a launch has nowhere to put an error from each thread, so it would be lost
-  = help: handle errors in the kernel with `try { … } except { … }`
+  = help: handle errors in the kernel: `let (x, err) = f()`, then `if err != nil { … }`
 
 error: a `kernel func` can't return a `Result`
   --> $DIR/kernel.vs:11:41
@@ -14,7 +14,7 @@ error: a `kernel func` can't return a `Result`
    |                                         ^^^^^^^
    |
    = note: a launch has nowhere to put an error from each thread, so it would be lost
-   = help: handle errors in the kernel with `try { … } except { … }`
+   = help: handle errors in the kernel: `let (x, err) = f()`, then `if err != nil { … }`
 
 error: aborting due to 2 previous errors
 

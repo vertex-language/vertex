@@ -1,0 +1,118 @@
+error[E0308]: mismatched types
+  --> $DIR/return.vs:10:44
+   |
+10 | func errorAlone() -> (int, error) { return error("no") } //~ ERROR mismatched types
+   |                                            ^^^^^^^^^^^ expected `int`, found `error`
+   |
+   = help: to fail, write `return (nil, err)`
+
+error[E0277]: `return` with a value fails here, and this has no error
+  --> $DIR/return.vs:11:28
+   |
+11 | func passesOn() -> error { return none()? } //~ ERROR `return` with a value fails here
+   |                            ^^^^^^^^^^^^^^ a function that returns only an `error` succeeds with a bare `return`
+   |
+   = help: put the call on its own line, then `return`
+
+error[E0277]: this error, a `{integer}`, can't be converted to `error`
+  --> $DIR/return.vs:12:37
+   |
+12 | func notAnError() -> (int, error) { return (nil, 1) } //~ ERROR can't be converted to `error`
+   |                                     ^^^^^^^^^^^^^^^ `error` doesn't implement `From<{integer}>`
+   |
+   = help: implement it, or convert the error first with `.mapErr(…)`
+
+error[E0277]: this error, a `error`, can't be converted to `std.io.Error`
+  --> $DIR/return.vs:13:47
+   |
+13 | func wrongError() -> (int, error<io.Error>) { return (nil, error("no")) } //~ ERROR can't be converted to `std.io.Error`
+   |                                               ^^^^^^^^^^^^^^^^^^^^^^^^^ `std.io.Error` doesn't implement `From<error>`
+   |
+   = help: implement it, or convert the error first with `.mapErr(…)`
+
+error[E0308]: mismatched types
+  --> $DIR/return.vs:15:35
+   |
+15 | func forwards() -> (int, error) { one() } //~ ERROR mismatched types
+   |                                   ^^^^^ expected `int`, found `(int, error)`
+   |
+   = note: a function that returns an `error` succeeds with its value
+   = help: add `?` to take the value and pass the error up
+
+error[E0308]: mismatched types
+  --> $DIR/return.vs:16:48
+   |
+16 | func returnsForward() -> (int, error) { return one() } //~ ERROR mismatched types
+   |                                                ^^^^^ expected `int`, found `(int, error)`
+   |
+   = note: a function that returns an `error` succeeds with its value
+   = help: add `?` to take the value and pass the error up
+
+error[E0308]: mismatched types
+  --> $DIR/return.vs:17:35
+   |
+17 | func endsInOk() -> (int, error) { Ok(1) } //~ ERROR mismatched types
+   |                                   ^^^^^ expected `int`, found `core.result.Result<{integer}, _>`
+   |
+   = note: a function that returns an `error` succeeds with its value
+   = help: a value on its own is a success: leave out the `Ok(…)`
+
+error[E0308]: mismatched types
+  --> $DIR/return.vs:18:44
+   |
+18 | func returnsErr() -> (int, error) { return Err(error("no")) } //~ ERROR mismatched types
+   |                                            ^^^^^^^^^^^^^^^^ expected `int`, found `(_, error)`
+   |
+   = note: a function that returns an `error` succeeds with its value
+   = help: to fail, write `return (nil, err)` instead of `Err(err)`
+
+error[E0308]: mismatched types
+  --> $DIR/return.vs:19:36
+   |
+19 | func wrongType() -> (int, error) { "one" } //~ ERROR mismatched types
+   |                                    ^^^^^ expected `int`, found `&string`
+
+error[E0308]: mismatched types
+  --> $DIR/return.vs:20:32
+   |
+20 | func noValue() -> (int, error) { } //~ ERROR mismatched types
+   |                                ^^^ expected `int`, found `()`
+
+error[E0308]: mismatched types
+  --> $DIR/return.vs:21:37
+   |
+21 | func bareReturn() -> (int, error) { return } //~ ERROR mismatched types
+   |                                     ^^^^^^ expected `int`, found `()`
+
+error[E0277]: an error can't be passed up from a function that returns `()`
+  --> $DIR/return.vs:23:31
+   |
+23 | func questionOutside() { one()? } //~ ERROR an error can't be passed up from a function that returns `()`
+   |                               ^ there is nowhere for the error to go
+   |
+   = help: end what the function returns with `error`, or handle the error here: `let (x, err) = f()`, then `if err != nil { … }`
+
+error[E0277]: an error can't be passed up from a function that returns an `Option`
+  --> $DIR/return.vs:24:52
+   |
+24 | func questionInOption() -> Option<int> { Some(one()?) } //~ ERROR an error can't be passed up from a function that returns an `Option`
+   |                                                    ^ this function returns `core.option.Option<int>`
+   |
+   = help: to drop the error, write `.ok()?`
+
+error[E0277]: `?` can't be used on an `Option` in a function that returns a `Result`
+  --> $DIR/return.vs:25:56
+   |
+25 | func optionInResult(v: Option<int>) -> (int, error) { v? } //~ ERROR `?` can't be used on an `Option`
+   |                                                        ^ a `None` has no error to pass up
+   |
+   = help: name the error: `.okOr(err)?`
+
+error[E0308]: mismatched types
+  --> $DIR/return.vs:28:38
+   |
+28 | func result() -> Result<int, string> { 1 } //~ ERROR mismatched types
+   |                                      ^^^^^ expected `core.result.Result<int, string>`, found `{integer}`
+
+error: aborting due to 15 previous errors
+

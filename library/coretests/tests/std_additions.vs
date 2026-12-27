@@ -141,13 +141,13 @@ struct AppInnerErr {
 }
 
 implement Debug for AppInnerErr {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         write(f, "AppInnerErr({})", self.code)?
     }
 }
 
 implement Display for AppInnerErr {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         write(f, "inner {}", self.code)?
     }
 }
@@ -159,13 +159,13 @@ struct AppOuterErr {
 }
 
 implement Debug for AppOuterErr {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("AppOuterErr")?
     }
 }
 
 implement Display for AppOuterErr {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("outer failed")?
     }
 }
@@ -177,12 +177,12 @@ implement Error for AppOuterErr {
     }
 }
 
-func fallibleHelper(flag: bool) raises AnyError -> int32 {
+func fallibleHelper(flag: bool) -> (int32, error) {
     if flag {
         let _ = fs.readTextBlocking("/nonexistent_vertex_std_test_file_xyz")?
         1
     } else {
-        raise AnyError.new(AppOuterErr { cause: AppInnerErr { code: 42 } })
+        return (nil, AnyError.new(AppOuterErr { cause: AppInnerErr { code: 42 } }))
     }
 }
 
@@ -199,13 +199,13 @@ func any_error_prelude_downcast_and_send() {
     assert(dbgStr.asStr().contains("outer failed"))
     assert(dbgStr.asStr().contains("inner 42"))
 
-    let msgErr = AnyError.msg("custom failure")
+    let msgErr = error("custom failure")
     assertEq(format("{}", msgErr), String.from("custom failure"))
 
     // Verify Send across task.spawn
     let got = task.blockOn(async {
         let h = task.spawn(async {
-            let err = AnyError.msg("from task")
+            let err = error("from task")
             format("{}", err)
         })
         h.await

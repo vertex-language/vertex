@@ -38,13 +38,13 @@ public trait MainLoop: Sync {
 public struct AlreadySet
 
 implement Debug for AlreadySet {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("AlreadySet")?
     }
 }
 
 implement Display for AlreadySet {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("a main loop is already installed")?
     }
 }
@@ -128,13 +128,13 @@ func leaveMainReactor() {
 
 /// Installs the host loop that owns the main thread. `window` calls this
 /// once, the first time it is used. Fails if a loop is already installed.
-public func setMainLoop(host: &static dyn MainLoop) raises AlreadySet {
+public func setMainLoop(host: &static dyn MainLoop) -> error<AlreadySet> {
     match MAIN_LOOP.set(host) {
         Result.Ok(_) => {
             // The main thread may be asleep on its parker; move it to the host.
             mainState().parker.unpark()
         }
-        Result.Err(_) => raise AlreadySet
+        Result.Err(_) => return AlreadySet
     }
 }
 

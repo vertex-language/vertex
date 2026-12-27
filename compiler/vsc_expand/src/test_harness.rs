@@ -265,7 +265,7 @@ fn collect_tests(pkg: &mut Package, path: &mut Vec<String>, out: &mut Vec<TestFn
                     } else {
                         format!("{}.{fn_name}", path.join("."))
                     };
-                    let returns_value = f.sig.decl.raises.is_some()
+                    let returns_value = f.sig.decl.error.is_some()
                         || match &f.sig.decl.output {
                             FnRetTy::Default(_) => false,
                             FnRetTy::Ty(ty) => !matches!(&ty.kind, TyKind::Tup(elems) if elems.is_empty()),

@@ -112,7 +112,7 @@ func lookupError(code: c_int) -> Error {
 
 /// The addresses `host` names, in the order the OS prefers. An IP address
 /// in text form is returned as it is, without asking the resolver.
-public func lookupBlocking(host: &string) raises Error -> Vec<IpAddress> {
+public func lookupBlocking(host: &string) -> (Vec<IpAddress>, error<Error>) {
     netInit()
     match host.parse<IpAddress>() {
         CoreResult.Ok(ip) => {
@@ -128,7 +128,7 @@ public func lookupBlocking(host: &string) raises Error -> Vec<IpAddress> {
     var res: *mut uint8 = 0 as *mut uint8
     let rc = unsafe { getaddrinfo(node.asPtr(), 0 as *const uint8, hints.asPtr(), &mut res) }
     if rc != 0 {
-        raise lookupError(rc)
+        return (nil, lookupError(rc))
     }
     var out: Vec<IpAddress> = Vec.new()
     var p = res as *const uint8
@@ -159,34 +159,34 @@ public func lookupBlocking(host: &string) raises Error -> Vec<IpAddress> {
 }
 
 /// The addresses `host` names, looked up on the blocking pool.
-public async func lookup(host: &string) raises Error -> Vec<IpAddress> {
+public async func lookup(host: &string) -> (Vec<IpAddress>, error<Error>) {
     let owned = String.from(host)
-    spawnBlocking(func() raises Error -> Vec<IpAddress> { lookupBlocking(owned.asStr())? }).await?
+    spawnBlocking(func() -> (Vec<IpAddress>, error<Error>) { lookupBlocking(owned.asStr())? }).await?
 }
 
 /// The name `ip` belongs to (a reverse lookup with `getnameinfo`). An
 /// address with no name is an error of kind `HostNotFound`.
-public func lookupNameBlocking(ip: IpAddress) raises Error -> string {
+public func lookupNameBlocking(ip: IpAddress) -> (string, error<Error>) {
     netInit()
     let raw = encodeAddress(&SocketAddress.new(ip, 0))
     var host: [uint8; 1025] = [0; 1025]
     let rc = unsafe { getnameinfo(raw.bytes.asPtr(), raw.len, host.asMutPtr(), 1025, 0 as *mut uint8, 0, NI_NAMEREQD) }
     if rc != 0 {
-        raise lookupError(rc)
+        return (nil, lookupError(rc))
     }
     unsafe { cStrToString(host.asPtr()) }
 }
 
 /// The name `ip` belongs to, looked up on the blocking pool.
-public async func lookupName(ip: IpAddress) raises Error -> string {
-    spawnBlocking(func() raises Error -> string { lookupNameBlocking(ip)? }).await?
+public async func lookupName(ip: IpAddress) -> (string, error<Error>) {
+    spawnBlocking(func() -> (string, error<Error>) { lookupNameBlocking(ip)? }).await?
 }
 
 /// This machine's host name (`gethostname`).
-public func hostname() raises Error -> string {
+public func hostname() -> (string, error<Error>) {
     var buf: [uint8; 256] = [0; 256]
     if unsafe { gethostname(buf.asMutPtr(), 255) } != 0 {
-        raise Error.lastOsError()
+        return (nil, Error.lastOsError())
     }
     unsafe { cStrToString(buf.asPtr()) }
 }

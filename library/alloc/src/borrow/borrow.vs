@@ -161,13 +161,13 @@ implement<a, B: ?Sized + ToOwned + Hash> Hash for Cow<a, B> {
 }
 
 implement<a, B: ?Sized + ToOwned + Debug> Debug for Cow<a, B> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         Debug.fmt(&**self, f)?
     }
 }
 
 implement<a, B: ?Sized + ToOwned + Display> Display for Cow<a, B> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         Display.fmt(&**self, f)?
     }
 }

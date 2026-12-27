@@ -64,7 +64,6 @@ symbols! {
         Dyn: "dyn",
         Else: "else",
         Enum: "enum",
-        Except: "except",
         Extern: "extern",
         False: "false",
         For: "for",
@@ -79,10 +78,9 @@ symbols! {
         Loop: "loop",
         Match: "match",
         Mut: "mut",
+        Nil: "nil",
         Package: "package",
         Public: "public",
-        Raise: "raise",
-        Raises: "raises",
         Ref: "ref",
         Return: "return",
         SelfLower: "self",
@@ -91,7 +89,6 @@ symbols! {
         Struct: "struct",
         Trait: "trait",
         True: "true",
-        Try: "try",
         Type: "type",
         Unsafe: "unsafe",
         Use: "use",
@@ -196,6 +193,10 @@ symbols! {
         float32,
         float64,
         string,
+
+        // `error`, a type and a built-in call. It isn't in the group of
+        // built-in names: a variable or a package can be called `error`.
+        error,
 
         // Inline assembly.
         att_syntax: "attSyntax",
@@ -460,8 +461,11 @@ mod tests {
     fn keyword_classes() {
         assert!(kw::Func.is_strict_keyword());
         assert!(kw::While.is_strict_keyword());
-        for k in [kw::Raises, kw::Raise, kw::Try, kw::Except] {
-            assert!(k.is_strict_keyword());
+        assert!(kw::Nil.is_strict_keyword());
+        // `error` is a type and a built-in call, and an ordinary name.
+        for name in ["error", "raises", "raise", "try", "except"] {
+            let name = Symbol::intern(name);
+            assert!(!name.is_used_or_reserved_keyword() && !name.is_builtin_name());
         }
         assert!(!kw::Fn.is_strict_keyword());
         assert!(kw::Fn.is_reserved_keyword());

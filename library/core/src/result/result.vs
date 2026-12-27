@@ -1,8 +1,9 @@
 /// Error handling with the `Result` type (`core/result`).
 ///
-/// `raises`, `raise` and `?` are written in terms of this type and its `Try`
-/// and `FromResidual` implementations, so the methods here make and match
-/// plain `Result` values instead of using them.
+/// `(T, error<E>)` is `Result<T, E>`, and `?`, `return (nil, err)` and
+/// `if err != nil` are written in terms of this type and its `Try` and
+/// `FromResidual` implementations, so the methods here make and match plain
+/// `Result` values instead of using them.
 package result
 
 import { Copy } from "core/marker"

@@ -135,6 +135,11 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
                 let elems: Vec<Ty<'tcx>> = match *t.kind() {
                     TyKind::Tuple(tys) => tys.to_vec(),
                     _ => {
+                        if self.report_unchecked_error(pat, pats, t) {
+                            let error = tcx.types.error;
+                            self.check_elements(pat.span, pats, *rest, &vec![error; pats.len()], def_bm, "tuple", "a tuple");
+                            return;
+                        }
                         // Unknown: a tuple of new variables, unified below.
                         let n = if rest.is_some() { pats.len() } else { pats.len() };
                         let tys: Vec<_> = (0..n).map(|_| self.infcx.next_ty_var()).collect();
@@ -258,6 +263,29 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
             };
             self.check_pat(p, elems[index], def_bm);
         }
+    }
+
+    /// `let (x, err) = f()` without an `if err != nil` right after it, and
+    /// `let (x, _) = f()`: a tuple pattern for a `Result`.
+    fn report_unchecked_error(&self, pat: &hir::Pat, pats: &[hir::Pat], found: Ty<'tcx>) -> bool {
+        if !matches!(*found.kind(), TyKind::Adt(adt, _) if self.tcx.is_lang_item(adt.did(), hir::LangItem::Result)) {
+            return false;
+        }
+        match pats.last().map(|p| (&p.kind, p.span)) {
+            Some((hir::PatKind::Binding(_, _, name, None), span)) => self
+                .err(pat.span, format!("`{name}` has to be checked right after this"))
+                .with_span_label(span, "this may hold an error")
+                .with_help(format!("handle it on the next line: `if {name} != nil {{ … }}`"))
+                .with_help("or pass it up: `let x = f()?`"),
+            Some((hir::PatKind::Wild, span)) => self
+                .err(pat.span, "this drops an error")
+                .with_span_label(span, "an error can't be ignored")
+                .with_help("give it a name and check it, or write `f()?` or `f().unwrapOr(…)`"),
+            _ => return false,
+        }
+        .with_code(ErrCode(308))
+        .emit();
+        true
     }
 
     fn check_pat_tuple_struct(

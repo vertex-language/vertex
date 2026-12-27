@@ -185,7 +185,7 @@ implement<Idx: Hash> Hash for Range<Idx> {
 }
 
 implement<Idx: Debug> Debug for Range<Idx> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         Debug.fmt(&self.start, f)?
         f.writeStr("..")?
         Debug.fmt(&self.end, f)?
@@ -205,7 +205,7 @@ implement<Idx: Hash> Hash for RangeFrom<Idx> {
 }
 
 implement<Idx: Debug> Debug for RangeFrom<Idx> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         Debug.fmt(&self.start, f)?
         f.writeStr("..")?
     }
@@ -224,7 +224,7 @@ implement<Idx: Hash> Hash for RangeTo<Idx> {
 }
 
 implement<Idx: Debug> Debug for RangeTo<Idx> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("..")?
         Debug.fmt(&self.end, f)?
     }
@@ -245,7 +245,7 @@ implement<Idx: Hash> Hash for RangeInclusive<Idx> {
 }
 
 implement<Idx: Debug> Debug for RangeInclusive<Idx> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         Debug.fmt(&self.start, f)?
         f.writeStr("..=")?
         Debug.fmt(&self.end, f)?
@@ -268,7 +268,7 @@ implement<Idx: Hash> Hash for RangeToInclusive<Idx> {
 }
 
 implement<Idx: Debug> Debug for RangeToInclusive<Idx> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("..=")?
         Debug.fmt(&self.end, f)?
     }
@@ -281,7 +281,7 @@ implement PartialEq for RangeFull {
 implement Eq for RangeFull {}
 
 implement Debug for RangeFull {
-    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("..")? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { f.writeStr("..")? }
 }
 
 implement<T: PartialEq> PartialEq for Bound<T> {
@@ -313,7 +313,7 @@ implement<T: Hash> Hash for Bound<T> {
 }
 
 implement<T: Debug> Debug for Bound<T> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         match self {
             Bound.Included(v) => f.debugTuple("Included").field(v).finish()?
             Bound.Excluded(v) => f.debugTuple("Excluded").field(v).finish()?

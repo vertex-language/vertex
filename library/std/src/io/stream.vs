@@ -25,25 +25,25 @@ public trait Reader {
     /// Reads some bytes into `buf`, waiting until at least one is available,
     /// and returns how many. 0 means the end of the stream (or an empty
     /// `buf`).
-    async func read(&mut self, buf: &mut [uint8]) raises Error -> uint
+    async func read(&mut self, buf: &mut [uint8]) -> (uint, error<Error>)
 
     /// Fills `buf` completely. Reaching the end first is an `UnexpectedEof`
     /// error, and what was read by then is lost.
-    async func readExact(&mut self, buf: &mut [uint8]) raises Error {
+    async func readExact(&mut self, buf: &mut [uint8]) -> error<Error> {
         var done: uint = 0
         while done < buf.len() {
             match self.read(&mut buf[done..]).await {
-                CoreResult.Ok(0) => raise Error.fromStatic(ErrorKind.UnexpectedEof, "failed to fill whole buffer")
+                CoreResult.Ok(0) => return Error.fromStatic(ErrorKind.UnexpectedEof, "failed to fill whole buffer")
                 CoreResult.Ok(n) => done += n
                 CoreResult.Err(e) if e.kind() == ErrorKind.Interrupted => {}
-                CoreResult.Err(e) => raise e
+                CoreResult.Err(e) => return e
             }
         }
     }
 
     /// Reads to the end of the stream, appending to `out`, and returns how
     /// many bytes it appended.
-    async func readToEnd(&mut self, out: &mut Vec<uint8>) raises Error -> uint {
+    async func readToEnd(&mut self, out: &mut Vec<uint8>) -> (uint, error<Error>) {
         var chunk: [uint8; 4096] = [0; 4096]
         var total: uint = 0
         loop {
@@ -54,7 +54,7 @@ public trait Reader {
                     total += n
                 }
                 CoreResult.Err(e) if e.kind() == ErrorKind.Interrupted => {}
-                CoreResult.Err(e) => raise e
+                CoreResult.Err(e) => return (nil, e)
             }
         }
     }
@@ -62,7 +62,7 @@ public trait Reader {
     /// Reads to the end of the stream as UTF-8 text, appending to `out`.
     /// Text that isn't UTF-8 is an `InvalidData` error, and `out` is left
     /// as it was.
-    async func readText(&mut self, out: &mut string) raises Error -> uint {
+    async func readText(&mut self, out: &mut string) -> (uint, error<Error>) {
         var bytes: Vec<uint8> = Vec.new()
         let n = self.readToEnd(&mut bytes).await?
         match fromUtf8(bytes.asSlice()) {
@@ -70,13 +70,13 @@ public trait Reader {
                 out.pushStr(s)
                 n
             }
-            CoreResult.Err(_) => raise Error.fromStatic(ErrorKind.InvalidData, "stream did not contain valid UTF-8")
+            CoreResult.Err(_) => return (nil, Error.fromStatic(ErrorKind.InvalidData, "stream did not contain valid UTF-8"))
         }
     }
 
     /// Reads some bytes onto the end of `buf` and returns how many (tokio's
     /// `read_buf`). A full `buf` grows first. 0 means the end of the stream.
-    async func readBuf(&mut self, buf: &mut ByteBuffer) raises Error -> uint {
+    async func readBuf(&mut self, buf: &mut ByteBuffer) -> (uint, error<Error>) {
         if buf.spareCapacity() == 0 {
             buf.reserve(READ_CHUNK)
         }
@@ -132,12 +132,12 @@ implement<a> Slice<a> {
 public trait Writer {
     /// Writes some of `buf`, waiting until there's room, and returns how
     /// many bytes it took.
-    async func write(&mut self, buf: &[uint8]) raises Error -> uint
+    async func write(&mut self, buf: &[uint8]) -> (uint, error<Error>)
 
     /// Writes from several buffers in one call where the OS allows (as
     /// `writev`), returning how many bytes it took across them. By default
     /// it writes the first non-empty buffer.
-    async func writeVectored(&mut self, bufs: &[Slice]) raises Error -> uint {
+    async func writeVectored(&mut self, bufs: &[Slice]) -> (uint, error<Error>) {
         for b in bufs.iter() {
             if !b.isEmpty() {
                 return self.write(b.asBytes()).await?
@@ -147,36 +147,36 @@ public trait Writer {
     }
 
     /// Sends anything buffered on to its destination.
-    async func flush(&mut self) raises Error
+    async func flush(&mut self) -> error<Error>
 
     /// Flushes, then ends the stream: a TCP stream sends FIN
     /// (`shutdown(Write)`), and TLS sends `close_notify`. Writing after
     /// `close` is an error. Dropping a writer doesn't close it this way,
     /// since `drop` can't wait.
-    async func close(&mut self) raises Error
+    async func close(&mut self) -> error<Error>
 
     /// Writes all of `buf`.
-    async func writeAll(&mut self, buf: &[uint8]) raises Error {
+    async func writeAll(&mut self, buf: &[uint8]) -> error<Error> {
         var done: uint = 0
         while done < buf.len() {
             match self.write(&buf[done..]).await {
-                CoreResult.Ok(0) => raise Error.fromStatic(ErrorKind.WriteZero, "failed to write whole buffer")
+                CoreResult.Ok(0) => return Error.fromStatic(ErrorKind.WriteZero, "failed to write whole buffer")
                 CoreResult.Ok(n) => done += n
                 CoreResult.Err(e) if e.kind() == ErrorKind.Interrupted => {}
-                CoreResult.Err(e) => raise e
+                CoreResult.Err(e) => return e
             }
         }
     }
 
     /// Writes all of `text` as UTF-8.
-    async func writeText(&mut self, text: &string) raises Error {
+    async func writeText(&mut self, text: &string) -> error<Error> {
         self.writeAll(text.asBytes()).await?
     }
 }
 
 /// Copies `reader` to `writer` until the reader ends, and returns how many
 /// bytes it copied. It doesn't flush or close `writer`.
-public async func copy<R: Reader + ?Sized, W: Writer + ?Sized>(reader: &mut R, writer: &mut W) raises Error -> uint64 {
+public async func copy<R: Reader + ?Sized, W: Writer + ?Sized>(reader: &mut R, writer: &mut W) -> (uint64, error<Error>) {
     var buf: [uint8; 8192] = [0; 8192]
     var total: uint64 = 0
     loop {
@@ -187,7 +187,7 @@ public async func copy<R: Reader + ?Sized, W: Writer + ?Sized>(reader: &mut R, w
                 total += n as uint64
             }
             CoreResult.Err(e) if e.kind() == ErrorKind.Interrupted => {}
-            CoreResult.Err(e) => raise e
+            CoreResult.Err(e) => return (nil, e)
         }
     }
 }
@@ -208,7 +208,7 @@ implement<R> Take<R> {
 }
 
 implement<R: Reader> Reader for Take<R> {
-    async func read(&mut self, buf: &mut [uint8]) raises Error -> uint {
+    async func read(&mut self, buf: &mut [uint8]) -> (uint, error<Error>) {
         if self.limit == 0 {
             return 0
         }
@@ -232,7 +232,7 @@ implement<A, B> Chain<A, B> {
 }
 
 implement<A: Reader, B: Reader> Reader for Chain<A, B> {
-    async func read(&mut self, buf: &mut [uint8]) raises Error -> uint {
+    async func read(&mut self, buf: &mut [uint8]) -> (uint, error<Error>) {
         if !self.firstDone {
             let n = self.first.read(buf).await?
             if n > 0 || buf.len() == 0 {
@@ -248,30 +248,30 @@ implement<A: Reader, B: Reader> Reader for Chain<A, B> {
 // `Box<dyn Reader>` goes wherever a `Reader` does.
 
 implement<a, R: Reader + ?Sized> Reader for &a mut R {
-    async func read(&mut self, buf: &mut [uint8]) raises Error -> uint { (**self).read(buf).await? }
+    async func read(&mut self, buf: &mut [uint8]) -> (uint, error<Error>) { (**self).read(buf).await? }
 }
 
 implement<R: Reader + ?Sized> Reader for Box<R> {
-    async func read(&mut self, buf: &mut [uint8]) raises Error -> uint { (**self).read(buf).await? }
+    async func read(&mut self, buf: &mut [uint8]) -> (uint, error<Error>) { (**self).read(buf).await? }
 }
 
 implement<a, W: Writer + ?Sized> Writer for &a mut W {
-    async func write(&mut self, buf: &[uint8]) raises Error -> uint { (**self).write(buf).await? }
-    async func writeVectored(&mut self, bufs: &[Slice]) raises Error -> uint { (**self).writeVectored(bufs).await? }
-    async func flush(&mut self) raises Error { (**self).flush().await? }
-    async func close(&mut self) raises Error { (**self).close().await? }
+    async func write(&mut self, buf: &[uint8]) -> (uint, error<Error>) { (**self).write(buf).await? }
+    async func writeVectored(&mut self, bufs: &[Slice]) -> (uint, error<Error>) { (**self).writeVectored(bufs).await? }
+    async func flush(&mut self) -> error<Error> { (**self).flush().await? }
+    async func close(&mut self) -> error<Error> { (**self).close().await? }
 }
 
 implement<W: Writer + ?Sized> Writer for Box<W> {
-    async func write(&mut self, buf: &[uint8]) raises Error -> uint { (**self).write(buf).await? }
-    async func writeVectored(&mut self, bufs: &[Slice]) raises Error -> uint { (**self).writeVectored(bufs).await? }
-    async func flush(&mut self) raises Error { (**self).flush().await? }
-    async func close(&mut self) raises Error { (**self).close().await? }
+    async func write(&mut self, buf: &[uint8]) -> (uint, error<Error>) { (**self).write(buf).await? }
+    async func writeVectored(&mut self, bufs: &[Slice]) -> (uint, error<Error>) { (**self).writeVectored(bufs).await? }
+    async func flush(&mut self) -> error<Error> { (**self).flush().await? }
+    async func close(&mut self) -> error<Error> { (**self).close().await? }
 }
 
 /// Reading a byte slice takes bytes off its front (Rust's `Read for &[u8]`).
 implement<a> Reader for &a [uint8] {
-    async func read(&mut self, buf: &mut [uint8]) raises Error -> uint {
+    async func read(&mut self, buf: &mut [uint8]) -> (uint, error<Error>) {
         let n = if buf.len() < self.len() { buf.len() } else { self.len() }
         buf[..n].copyFromSlice(&self[..n])
         *self = &self[n..]
@@ -281,12 +281,12 @@ implement<a> Reader for &a [uint8] {
 
 /// Writing to a `Vec` appends to it.
 implement Writer for Vec<uint8> {
-    async func write(&mut self, buf: &[uint8]) raises Error -> uint {
+    async func write(&mut self, buf: &[uint8]) -> (uint, error<Error>) {
         self.extendFromSlice(buf)
         buf.len()
     }
 
-    async func writeVectored(&mut self, bufs: &[Slice]) raises Error -> uint {
+    async func writeVectored(&mut self, bufs: &[Slice]) -> (uint, error<Error>) {
         var n: uint = 0
         for b in bufs.iter() {
             self.extendFromSlice(b.asBytes())
@@ -295,13 +295,13 @@ implement Writer for Vec<uint8> {
         n
     }
 
-    async func flush(&mut self) raises Error {}
-    async func close(&mut self) raises Error {}
+    async func flush(&mut self) -> error<Error> {}
+    async func close(&mut self) -> error<Error> {}
 }
 
 /// Reading `Bytes` takes bytes off its front.
 implement Reader for Bytes {
-    async func read(&mut self, buf: &mut [uint8]) raises Error -> uint {
+    async func read(&mut self, buf: &mut [uint8]) -> (uint, error<Error>) {
         let n = if buf.len() < self.len() { buf.len() } else { self.len() }
         buf[..n].copyFromSlice(&self.asSlice()[..n])
         self.advance(n)
@@ -311,12 +311,12 @@ implement Reader for Bytes {
 
 /// Writing to a `ByteBuffer` appends to it.
 implement Writer for ByteBuffer {
-    async func write(&mut self, buf: &[uint8]) raises Error -> uint {
+    async func write(&mut self, buf: &[uint8]) -> (uint, error<Error>) {
         self.extendFromSlice(buf)
         buf.len()
     }
 
-    async func writeVectored(&mut self, bufs: &[Slice]) raises Error -> uint {
+    async func writeVectored(&mut self, bufs: &[Slice]) -> (uint, error<Error>) {
         var n: uint = 0
         for b in bufs.iter() {
             self.extendFromSlice(b.asBytes())
@@ -325,15 +325,15 @@ implement Writer for ByteBuffer {
         n
     }
 
-    async func flush(&mut self) raises Error {}
-    async func close(&mut self) raises Error {}
+    async func flush(&mut self) -> error<Error> {}
+    async func close(&mut self) -> error<Error> {}
 }
 
 // The standard streams may be files or terminals, which the reactor can't
 // wait on, so their async forms run on the blocking pool (as tokio's do),
 // copying through an owned buffer.
 
-func readFd(fd: c_int, len: uint) raises Error -> Vec<uint8> {
+func readFd(fd: c_int, len: uint) -> (Vec<uint8>, error<Error>) {
     var v: Vec<uint8> = Vec.withCapacity(len)
     v.resize(len, 0)
     loop {
@@ -344,42 +344,42 @@ func readFd(fd: c_int, len: uint) raises Error -> Vec<uint8> {
         }
         let e = Error.lastOsError()
         if e.kind() != ErrorKind.Interrupted {
-            raise e
+            return (nil, e)
         }
     }
 }
 
-func writeFd(fd: c_int, bytes: Vec<uint8>) raises Error -> uint {
+func writeFd(fd: c_int, bytes: Vec<uint8>) -> (uint, error<Error>) {
     if writeAll(fd, bytes.asSlice()) {
         bytes.len()
     } else {
-        raise Error.lastOsError()
+        return (nil, Error.lastOsError())
     }
 }
 
 implement Reader for Stdin {
-    async func read(&mut self, buf: &mut [uint8]) raises Error -> uint {
+    async func read(&mut self, buf: &mut [uint8]) -> (uint, error<Error>) {
         let len = buf.len()
-        let data = spawnBlocking(func() raises Error -> Vec<uint8> { readFd(0, len)? }).await?
+        let data = spawnBlocking(func() -> (Vec<uint8>, error<Error>) { readFd(0, len)? }).await?
         buf[..data.len()].copyFromSlice(data.asSlice())
         data.len()
     }
 }
 
-async func writeStd(fd: c_int, buf: &[uint8]) raises Error -> uint {
+async func writeStd(fd: c_int, buf: &[uint8]) -> (uint, error<Error>) {
     var owned: Vec<uint8> = Vec.withCapacity(buf.len())
     owned.extendFromSlice(buf)
-    spawnBlocking(func() raises Error -> uint { writeFd(fd, owned)? }).await?
+    spawnBlocking(func() -> (uint, error<Error>) { writeFd(fd, owned)? }).await?
 }
 
 implement Writer for Stdout {
-    async func write(&mut self, buf: &[uint8]) raises Error -> uint { writeStd(1, buf).await? }
-    async func flush(&mut self) raises Error {}
-    async func close(&mut self) raises Error {}
+    async func write(&mut self, buf: &[uint8]) -> (uint, error<Error>) { writeStd(1, buf).await? }
+    async func flush(&mut self) -> error<Error> {}
+    async func close(&mut self) -> error<Error> {}
 }
 
 implement Writer for Stderr {
-    async func write(&mut self, buf: &[uint8]) raises Error -> uint { writeStd(2, buf).await? }
-    async func flush(&mut self) raises Error {}
-    async func close(&mut self) raises Error {}
+    async func write(&mut self, buf: &[uint8]) -> (uint, error<Error>) { writeStd(2, buf).await? }
+    async func flush(&mut self) -> error<Error> {}
+    async func close(&mut self) -> error<Error> {}
 }

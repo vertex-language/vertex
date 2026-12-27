@@ -32,7 +32,7 @@ implement PartialEq for DecodeError {
 }
 implement Eq for DecodeError {}
 implement Debug for DecodeError {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         match self {
             DecodeError.InvalidLength => f.writeStr("DecodeError.InvalidLength")?
             DecodeError.InvalidChar(b, i) => write(f, "DecodeError.InvalidChar({:#x}, {})", *b, *i)?
@@ -40,7 +40,7 @@ implement Debug for DecodeError {
     }
 }
 implement Display for DecodeError {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         match self {
             DecodeError.InvalidLength => f.writeStr("invalid hex length: odd number of digits")?
             DecodeError.InvalidChar(b, i) => write(f, "invalid hex byte {:#x} at index {}", *b, *i)?
@@ -91,22 +91,22 @@ func nibble(b: uint8) -> int8 {
 }
 
 /// Decodes a hexadecimal string (lowercase or uppercase) into bytes.
-public func decode(s: &string) raises DecodeError -> Vec<uint8> {
+public func decode(s: &string) -> (Vec<uint8>, error<DecodeError>) {
     let raw = s.asBytes()
     let len = raw.len()
     if (len & 1) != 0 {
-        raise DecodeError.InvalidLength
+        return (nil, DecodeError.InvalidLength)
     }
     var out: Vec<uint8> = Vec.withCapacity(len / 2)
     var i: uint = 0
     while i < len {
         let hi = nibble(raw[i])
         if hi < 0 {
-            raise DecodeError.InvalidChar(raw[i], i)
+            return (nil, DecodeError.InvalidChar(raw[i], i))
         }
         let lo = nibble(raw[i + 1])
         if lo < 0 {
-            raise DecodeError.InvalidChar(raw[i + 1], i + 1)
+            return (nil, DecodeError.InvalidChar(raw[i + 1], i + 1))
         }
         out.push((((hi as uint8) << 4) | (lo as uint8)))
         i += 2

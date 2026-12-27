@@ -237,10 +237,10 @@ implement Clone for TryFromSliceError {
 }
 implement Copy for TryFromSliceError {}
 implement Debug for TryFromSliceError {
-    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("TryFromSliceError(())")? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { f.writeStr("TryFromSliceError(())")? }
 }
 implement Display for TryFromSliceError {
-    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("could not convert slice to array")? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { f.writeStr("could not convert slice to array")? }
 }
 implement Error for TryFromSliceError {}
 
@@ -248,9 +248,9 @@ implement Error for TryFromSliceError {}
 /// `N` elements into an array.
 implement<a, T: Copy, const N: uint> TryFrom<&a [T]> for [T; N] {
     type Error = TryFromSliceError
-    func tryFrom(slice: &a [T]) raises TryFromSliceError -> [T; N] {
+    func tryFrom(slice: &a [T]) -> ([T; N], error<TryFromSliceError>) {
         if sliceLen(slice) != N {
-            raise TryFromSliceError
+            return (nil, TryFromSliceError)
         }
         var out: MaybeUninit<[T; N]> = MaybeUninit.uninit()
         let p = out.asMutPtr() as *mut T

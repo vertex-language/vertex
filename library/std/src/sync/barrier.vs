@@ -143,7 +143,7 @@ implement<T, F: FnOnce() -> T> Deref for Lazy<T, F> {
 }
 
 implement<T: Debug, F: FnOnce() -> T> Debug for Lazy<T, F> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         match Lazy.get(self) {
             Option.Some(v) => {
                 f.writeStr("Lazy(")?;
@@ -231,7 +231,7 @@ implement<T> OnceLock<T> {
     }
 
     /// Gets the contents of the cell, initializing it with `f` if empty.
-    public func getOrTryInit<E, F: FnOnce() raises E -> T>(&self, f: F) raises E -> &T {
+    public func getOrTryInit<E, F: FnOnce() -> (T, error<E>)>(&self, f: F) -> (&T, error<E>) {
         if let Option.Some(v) = self.get() {
             return v
         }
@@ -246,7 +246,7 @@ implement<T> OnceLock<T> {
                         }
                         Result.Err(e) => {
                             self.state.store(LAZY_UNINIT, Ordering.Release)
-                            raise e
+                            return (nil, e)
                         }
                     }
                 }
@@ -298,7 +298,7 @@ implement<T: PartialEq> PartialEq for OnceLock<T> {
 implement<T: Eq> Eq for OnceLock<T> {}
 
 implement<T: Debug> Debug for OnceLock<T> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         match self.get() {
             Option.Some(v) => {
                 var dt = f.debugTuple("OnceLock")

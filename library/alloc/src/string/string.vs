@@ -205,10 +205,10 @@ implement String {
 
     /// `bytes` as a string, if they are valid UTF-8; else an error that gives
     /// the bytes back.
-    public func fromUtf8(bytes: Vec<uint8>) raises FromUtf8Error -> String {
+    public func fromUtf8(bytes: Vec<uint8>) -> (String, error<FromUtf8Error>) {
         match strFromUtf8(bytes.asSlice()) {
             Result.Ok(_) => String { vec: bytes }
-            Result.Err(error) => raise FromUtf8Error { bytes, error }
+            Result.Err(error) => return (nil, FromUtf8Error { bytes, error })
         }
     }
 
@@ -236,12 +236,12 @@ implement String {
     }
 
     /// The string of the UTF-16 units `v`, if they are valid.
-    public func fromUtf16(v: &[uint16]) raises FromUtf16Error -> String {
+    public func fromUtf16(v: &[uint16]) -> (String, error<FromUtf16Error>) {
         var out = String.withCapacity(v.len())
         for r in char.decodeUtf16(v.iter().copied()) {
             match r {
                 Result.Ok(c) => out.push(c)
-                Result.Err(_) => raise FromUtf16Error
+                Result.Err(_) => return (nil, FromUtf16Error)
             }
         }
         out
@@ -299,7 +299,7 @@ implement PartialEq for FromUtf8Error {
 implement Eq for FromUtf8Error {}
 
 implement Debug for FromUtf8Error {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("FromUtf8Error { bytes: ")?
         Debug.fmt(&self.bytes, f)?
         f.writeStr(", error: ")?
@@ -309,7 +309,7 @@ implement Debug for FromUtf8Error {
 }
 
 implement Display for FromUtf8Error {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         Display.fmt(&self.error, f)?
     }
 }
@@ -320,13 +320,13 @@ implement Error for FromUtf8Error {}
 public struct FromUtf16Error
 
 implement Debug for FromUtf16Error {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("FromUtf16Error(())")?
     }
 }
 
 implement Display for FromUtf16Error {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("invalid utf-16: lone surrogate found")?
     }
 }
@@ -399,21 +399,21 @@ implement Hash for String {
 }
 
 implement Display for String {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         let s = self.asStr()
         Display.fmt(&s, f)?
     }
 }
 
 implement Debug for String {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         let s = self.asStr()
         Debug.fmt(&s, f)?
     }
 }
 
 implement Write for String {
-    func writeStr(&mut self, s: &string) raises FmtError {
+    func writeStr(&mut self, s: &string) -> error<FmtError> {
         self.pushStr(s)
     }
 }
@@ -543,5 +543,5 @@ implement<a> From<&a string> for Vec<uint8> {
 
 implement FromStr for String {
     type Err = Infallible
-    func fromStr(s: &string) raises Infallible -> String { s.toString() }
+    func fromStr(s: &string) -> (String, error<Infallible>) { s.toString() }
 }

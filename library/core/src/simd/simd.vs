@@ -133,7 +133,7 @@ implement<T: SimdElement + PartialEq, const N: uint> PartialEq for Simd<T, N> {
 
 /// Written as its lanes: `[1.0, 2.0, 3.0, 4.0]`.
 implement<T: SimdElement + Debug, const N: uint> Debug for Simd<T, N> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         self.lanes.fmt(f)?
     }
 }

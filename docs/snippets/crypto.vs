@@ -2,7 +2,7 @@ package main
 
 import crypto, { ChaCha20Poly1305, Hkdf, Hmac, Sha256 } from "crypto"
 
-func main() raises crypto.Error {
+func main() -> error {
     println("{}", Sha256.hash(b"hello, vertex"))
 
     let tag = Hmac<Sha256>.sign(b"api key", b"GET /orders")

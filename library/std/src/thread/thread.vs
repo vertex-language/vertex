@@ -9,6 +9,7 @@ import { Hash, Hasher } from "core/hash"
 import { Clone } from "core/clone"
 import { Drop, FnOnce } from "core/ops"
 import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
+import { Error } from "core/error"
 import { null, nullMut } from "core/ptr"
 import { UnsafeCell } from "core/cell"
 import { AtomicBool, AtomicUint, Ordering } from "core/sync/atomic"
@@ -183,8 +184,10 @@ public struct ThreadError {
     code: int32
 }
 
+implement Error for ThreadError {}
+
 implement Debug for ThreadError {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("ThreadError { code: ")?;
         Debug.fmt(&self.code, f)?;
         f.writeStr(" }")?
@@ -192,7 +195,7 @@ implement Debug for ThreadError {
 }
 
 implement Display for ThreadError {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("thread operation failed (code ")?;
         Display.fmt(&self.code, f)?;
         f.writeChar(')')?
@@ -232,7 +235,7 @@ implement Hash for ThreadId {
 }
 
 implement Debug for ThreadId {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("ThreadId(")?;
         Debug.fmt(&self.value, f)?;
         f.writeChar(')')?
@@ -307,7 +310,7 @@ implement Clone for Thread {
 }
 
 implement Debug for Thread {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("Thread { id: ")?;
         Debug.fmt(&self.inner.id, f)?;
         f.writeStr(", name: ")?;
@@ -485,7 +488,7 @@ func spawnInner<T, F: FnOnce() -> T>(
     stackSize: uint,
     scope: Option<Arc<ScopeData>>,
     f: F
-) raises IoError -> JoinHandle<T> {
+) -> (JoinHandle<T>, error<IoError>) {
     let thread = Thread.create(name, ThreadId.next())
     let packet: Arc<Packet<T>> = Arc.new(Packet {
         result: UnsafeCell.new(Option.None),
@@ -517,7 +520,7 @@ func spawnInner<T, F: FnOnce() -> T>(
             Option.Some(data) => data.decrement()
             Option.None => {}
         }
-        raise IoError.fromRawOsError(rc as int32)
+        return (nil, IoError.fromRawOsError(rc as int32))
     }
     JoinHandle { native: tid, joined: false, thread, packet }
 }
@@ -536,16 +539,16 @@ unsafe implement<T: Send> Sync for JoinHandle<T> {}
 
 implement<T> JoinHandle<T> {
     /// Waits for the thread to finish and returns its output.
-    public func join(var self) raises ThreadError -> T {
+    public func join(var self) -> (T, error<ThreadError>) {
         var retval: *mut () = nullMut<()>()
         let rc = unsafe { pthread_join(self.native, &mut retval as *mut *mut ()) }
         self.joined = true
         if rc != 0 {
-            raise ThreadError { code: rc as int32 }
+            return (nil, ThreadError { code: rc as int32 })
         }
         match unsafe { (*self.packet.result.get()).take() } {
             Option.Some(v) => v
-            Option.None => raise ThreadError { code: -1 }
+            Option.None => return (nil, ThreadError { code: -1 })
         }
     }
 
@@ -598,13 +601,13 @@ implement Builder {
     }
 
     /// Spawns the thread, or returns the OS error if it can't.
-    public func spawn<T: Send + static, F: FnOnce() -> T + Send + static>(self, f: F) raises IoError -> JoinHandle<T> {
+    public func spawn<T: Send + static, F: FnOnce() -> T + Send + static>(self, f: F) -> (JoinHandle<T>, error<IoError>) {
         let size = self.stackSize.unwrapOr(DEFAULT_STACK_SIZE)
         spawnInner(self.name, size, Option.None, f)?
     }
 
     /// Spawns a thread inside `scope`, which may borrow from outside it.
-    public func spawnScoped<T: Send, F: FnOnce() -> T + Send>(self, scope: &Scope, f: F) raises IoError -> ScopedJoinHandle<T> {
+    public func spawnScoped<T: Send, F: FnOnce() -> T + Send>(self, scope: &Scope, f: F) -> (ScopedJoinHandle<T>, error<IoError>) {
         let size = self.stackSize.unwrapOr(DEFAULT_STACK_SIZE)
         ScopedJoinHandle { inner: spawnInner(self.name, size, Option.Some(scope.data.clone()), f)? }
     }
@@ -662,7 +665,7 @@ public struct ScopedJoinHandle<T> {
 
 implement<T> ScopedJoinHandle<T> {
     /// Waits for the thread to finish and returns its output.
-    public func join(self) raises ThreadError -> T {
+    public func join(self) -> (T, error<ThreadError>) {
         self.inner.join()?
     }
 

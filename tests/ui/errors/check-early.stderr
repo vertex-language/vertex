@@ -1,0 +1,59 @@
+error: `err` only exists inside its `if err != nil { … }`
+  --> $DIR/check-early.vs:11:19
+   |
+11 |     println("{x} {err}") //~ ERROR `err` only exists inside its `if err != nil { … }`
+   |                   ^^^ there is no error here
+
+error: `err` only exists inside its `if err != nil { … }`
+  --> $DIR/check-early.vs:16:47
+   |
+16 |     if err != nil { return } else { println("{err}") } //~ ERROR `err` only exists inside its `if err != nil { … }`
+   |                                               ^^^ there is no error here
+
+error: `err != nil` has to be right after the call that sets `err`
+  --> $DIR/check-early.vs:22:8
+   |
+22 |     if err != nil { return } //~ ERROR `err != nil` has to be right after the call that sets `err`
+   |        ^^^^^^^^^^
+   |
+   = help: write `let (x, err) = f()`, and `if err != nil { … }` on the next line
+   = note: for a value that may be missing, use `Option` and `None`
+
+error: `err != nil` has to be right after the call that sets `err`
+  --> $DIR/check-early.vs:28:13
+   |
+28 |     if b && err != nil { return } //~ ERROR `err != nil` has to be right after the call that sets `err`
+   |             ^^^^^^^^^^
+   |
+   = help: write `let (x, err) = f()`, and `if err != nil { … }` on the next line
+   = note: for a value that may be missing, use `Option` and `None`
+
+error: an error is checked with `if err != nil`
+  --> $DIR/check-early.vs:33:8
+   |
+33 |     if err == nil { println("{x}") } //~ ERROR an error is checked with `if err != nil`
+   |        ^^^^^^^^^^
+   |
+   = help: write `let (x, err) = f()`, then `if err != nil { … }`, with an `else` for when it worked
+   = note: for a value that may be missing, use `Option` and `None`
+
+error: `e != nil` has to be right after the call that sets `e`
+  --> $DIR/check-early.vs:39:8
+   |
+39 |     if e != nil { return } //~ ERROR `e != nil` has to be right after the call that sets `e`
+   |        ^^^^^^^^
+   |
+   = help: write `let (x, e) = f()`, and `if e != nil { … }` on the next line
+   = note: for a value that may be missing, use `Option` and `None`
+
+error: `err != nil` has to be right after the call that sets `err`
+  --> $DIR/check-early.vs:45:8
+   |
+45 |     if err != nil { return } //~ ERROR `err != nil` has to be right after the call that sets `err`
+   |        ^^^^^^^^^^
+   |
+   = help: write `let (x, err) = f()`, and `if err != nil { … }` on the next line
+   = note: for a value that may be missing, use `Option` and `None`
+
+error: aborting due to 7 previous errors
+

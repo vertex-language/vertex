@@ -63,7 +63,7 @@ kernel func vecs(v: &mut [float32x4], h: &mut [float16]) {
     }
 }
 
-func main() raises gpu.Error {
+func main() -> error<gpu.Error> {
     let x: Vec<float32> = vec[1.0; 1_000_000]
     var y: Vec<float32> = vec[2.0; 1_000_000]
     saxpy.launchBlocking(y.len(), (2.0, &x, &mut y))?

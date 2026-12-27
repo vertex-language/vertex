@@ -42,30 +42,30 @@ implement Queue {
     }
 
     /// Records an `Event` at the current position in this queue.
-    public func record(&self) raises Error -> Event {
+    public func record(&self) -> (Event, error<Error>) {
         let h = rtRecordEvent(self.handle)?
         Event { handle: h }
     }
 
     /// Orders subsequent work on this queue to wait until `event` completes.
-    public func wait(&self, event: &Event) raises Error {
+    public func wait(&self, event: &Event) -> error<Error> {
         rtQueueWaitEvent(self.handle, event.handle)?
     }
 
     /// Blocks the calling host thread until all work submitted to this queue
     /// so far has finished.
-    public func sync(&self) raises Error {
+    public func sync(&self) -> error<Error> {
         rtSyncQueue(self.handle)?
     }
 
     /// Begins capturing kernel launches on this queue into a replayable `Graph`
     /// (CUDA Graph stream capture on NVIDIA GPUs).
-    public func beginCapture(&self) raises Error {
+    public func beginCapture(&self) -> error<Error> {
         rtBeginCapture(self.handle)?
     }
 
     /// Ends capture on this queue and returns an executable `Graph`.
-    public func endCapture(&self) raises Error -> Graph {
+    public func endCapture(&self) -> (Graph, error<Error>) {
         let h = rtEndCapture(self.handle)?
         Graph { handle: h, queueHandle: self.handle }
     }
@@ -96,13 +96,13 @@ implement Event {
     }
 
     /// Blocks the calling host thread until the GPU reaches this event.
-    public func wait(&self) raises Error {
+    public func wait(&self) -> error<Error> {
         rtEventWait(self.handle)?
     }
 
     /// GPU time elapsed from `start` to `self`. Waits for both events to
     /// complete if they have not yet finished.
-    public func elapsedSince(&self, start: &Event) raises Error -> Duration {
+    public func elapsedSince(&self, start: &Event) -> (Duration, error<Error>) {
         let nanos = rtEventElapsedNanos(start.handle, self.handle)?
         Duration.fromNanos(nanos)
     }
@@ -128,7 +128,7 @@ unsafe implement Sync for Graph {}
 
 implement Graph {
     /// Launches the entire captured graph onto its queue in one driver call.
-    public func launch(&self) raises Error {
+    public func launch(&self) -> error<Error> {
         rtLaunchGraph(self.handle, self.queueHandle)?
     }
 }

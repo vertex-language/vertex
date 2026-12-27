@@ -179,7 +179,7 @@ impl Printer {
                 self.w("(");
                 self.comma_sep(&a.inputs, |p, t| p.ty(t));
                 self.w(")");
-                self.ret_ty(a.raises.as_deref(), &a.output);
+                self.ret_ty(a.error.as_ref(), &a.output);
             }
         }
     }
@@ -244,6 +244,13 @@ impl Printer {
                 }
                 self.w(")");
             }
+            TyKind::Error(None) => self.w("error"),
+            TyKind::Error(Some(e)) => {
+                self.w("error<");
+                self.ty(e);
+                self.w(">");
+            }
+            TyKind::Fallible(ok, e) => self.fallible(ok, e),
             TyKind::Path(None, path) => self.path(path, true),
             TyKind::Path(Some(q), path) => self.qpath(q, path),
             TyKind::TraitObject(bounds) => {
@@ -285,7 +292,7 @@ impl Printer {
             p.ty(&param.ty);
         });
         self.w(")");
-        self.ret_ty(decl.raises.as_deref(), &decl.output);
+        self.ret_ty(decl.error.as_ref(), &decl.output);
     }
 
     // -----------------------------------------------------------------------

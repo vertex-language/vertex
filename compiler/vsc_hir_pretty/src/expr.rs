@@ -146,7 +146,6 @@ impl<'a> Printer<'a> {
                 self.block(body);
             }
             ExprKind::Match(scrutinee, arms, _) => self.match_expr(scrutinee, arms),
-            ExprKind::TryExcept(t) => self.match_expr(&t.body, &t.arms),
             ExprKind::Closure(c) => {
                 let body = self.krate.body(c.body);
                 match c.kind {

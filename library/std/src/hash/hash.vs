@@ -54,7 +54,7 @@ implement Default for DefaultHasher {
 }
 
 implement Debug for DefaultHasher {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("DefaultHasher { .. }")?
     }
 }
@@ -95,7 +95,7 @@ implement Clone for RandomState {
 }
 
 implement Debug for RandomState {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("RandomState { .. }")?
     }
 }

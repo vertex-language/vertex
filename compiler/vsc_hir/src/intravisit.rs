@@ -620,15 +620,6 @@ pub fn walk_expr<'v, V: Visitor<'v>>(v: &mut V, e: &'v Expr) {
                 v.visit_arm(a);
             }
         }
-        ExprKind::TryExcept(t) => {
-            if let Some(ty) = &t.raises {
-                v.visit_ty(ty);
-            }
-            v.visit_expr(&t.body);
-            for a in &t.arms {
-                v.visit_arm(a);
-            }
-        }
         ExprKind::Closure(c) => {
             v.visit_fn_decl(&c.fn_decl);
             v.visit_nested_body(c.body);

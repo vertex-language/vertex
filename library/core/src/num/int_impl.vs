@@ -191,17 +191,17 @@ implement int8 {
     /// Parses an integer in base `radix` (2 to 36): an optional sign, then
     /// digits (`0`–`9`, then `a`–`z` or `A`–`Z`).
     @trackCaller
-    public func fromStrRadix(src: &string, radix: uint32) raises ParseIntError -> int8 {
+    public func fromStrRadix(src: &string, radix: uint32) -> (int8, error<ParseIntError>) {
         checkRadix(radix)
         let bytes = src.asBytes()
         if bytes.len() == 0 {
-            raise parseError(IntErrorKind.Empty)
+            return (nil, parseError(IntErrorKind.Empty))
         }
         var i: uint = 0
         var negative = false
         if bytes[0] == 43 || bytes[0] == 45 {
             if bytes.len() == 1 {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             negative = bytes[0] == 45
             i = 1
@@ -211,17 +211,17 @@ implement int8 {
         while i < bytes.len() {
             let d = digitValue(bytes[i])
             if d >= radix {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             let overflow = if negative { IntErrorKind.NegOverflow } else { IntErrorKind.PosOverflow }
             match acc.checkedMul(r) {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             let next = if negative { acc.checkedSub(d as int8) } else { acc.checkedAdd(d as int8) }
             match next {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             i += 1
         }
@@ -365,7 +365,7 @@ implement int8 {
 
 implement FromStr for int8 {
     type Err = ParseIntError
-    func fromStr(src: &string) raises ParseIntError -> int8 {
+    func fromStr(src: &string) -> (int8, error<ParseIntError>) {
         int8.fromStrRadix(src, 10)?
     }
 }
@@ -546,17 +546,17 @@ implement int16 {
     /// Parses an integer in base `radix` (2 to 36): an optional sign, then
     /// digits (`0`–`9`, then `a`–`z` or `A`–`Z`).
     @trackCaller
-    public func fromStrRadix(src: &string, radix: uint32) raises ParseIntError -> int16 {
+    public func fromStrRadix(src: &string, radix: uint32) -> (int16, error<ParseIntError>) {
         checkRadix(radix)
         let bytes = src.asBytes()
         if bytes.len() == 0 {
-            raise parseError(IntErrorKind.Empty)
+            return (nil, parseError(IntErrorKind.Empty))
         }
         var i: uint = 0
         var negative = false
         if bytes[0] == 43 || bytes[0] == 45 {
             if bytes.len() == 1 {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             negative = bytes[0] == 45
             i = 1
@@ -566,17 +566,17 @@ implement int16 {
         while i < bytes.len() {
             let d = digitValue(bytes[i])
             if d >= radix {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             let overflow = if negative { IntErrorKind.NegOverflow } else { IntErrorKind.PosOverflow }
             match acc.checkedMul(r) {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             let next = if negative { acc.checkedSub(d as int16) } else { acc.checkedAdd(d as int16) }
             match next {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             i += 1
         }
@@ -720,7 +720,7 @@ implement int16 {
 
 implement FromStr for int16 {
     type Err = ParseIntError
-    func fromStr(src: &string) raises ParseIntError -> int16 {
+    func fromStr(src: &string) -> (int16, error<ParseIntError>) {
         int16.fromStrRadix(src, 10)?
     }
 }
@@ -901,17 +901,17 @@ implement int32 {
     /// Parses an integer in base `radix` (2 to 36): an optional sign, then
     /// digits (`0`–`9`, then `a`–`z` or `A`–`Z`).
     @trackCaller
-    public func fromStrRadix(src: &string, radix: uint32) raises ParseIntError -> int32 {
+    public func fromStrRadix(src: &string, radix: uint32) -> (int32, error<ParseIntError>) {
         checkRadix(radix)
         let bytes = src.asBytes()
         if bytes.len() == 0 {
-            raise parseError(IntErrorKind.Empty)
+            return (nil, parseError(IntErrorKind.Empty))
         }
         var i: uint = 0
         var negative = false
         if bytes[0] == 43 || bytes[0] == 45 {
             if bytes.len() == 1 {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             negative = bytes[0] == 45
             i = 1
@@ -921,17 +921,17 @@ implement int32 {
         while i < bytes.len() {
             let d = digitValue(bytes[i])
             if d >= radix {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             let overflow = if negative { IntErrorKind.NegOverflow } else { IntErrorKind.PosOverflow }
             match acc.checkedMul(r) {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             let next = if negative { acc.checkedSub(d as int32) } else { acc.checkedAdd(d as int32) }
             match next {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             i += 1
         }
@@ -1075,7 +1075,7 @@ implement int32 {
 
 implement FromStr for int32 {
     type Err = ParseIntError
-    func fromStr(src: &string) raises ParseIntError -> int32 {
+    func fromStr(src: &string) -> (int32, error<ParseIntError>) {
         int32.fromStrRadix(src, 10)?
     }
 }
@@ -1256,17 +1256,17 @@ implement int64 {
     /// Parses an integer in base `radix` (2 to 36): an optional sign, then
     /// digits (`0`–`9`, then `a`–`z` or `A`–`Z`).
     @trackCaller
-    public func fromStrRadix(src: &string, radix: uint32) raises ParseIntError -> int64 {
+    public func fromStrRadix(src: &string, radix: uint32) -> (int64, error<ParseIntError>) {
         checkRadix(radix)
         let bytes = src.asBytes()
         if bytes.len() == 0 {
-            raise parseError(IntErrorKind.Empty)
+            return (nil, parseError(IntErrorKind.Empty))
         }
         var i: uint = 0
         var negative = false
         if bytes[0] == 43 || bytes[0] == 45 {
             if bytes.len() == 1 {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             negative = bytes[0] == 45
             i = 1
@@ -1276,17 +1276,17 @@ implement int64 {
         while i < bytes.len() {
             let d = digitValue(bytes[i])
             if d >= radix {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             let overflow = if negative { IntErrorKind.NegOverflow } else { IntErrorKind.PosOverflow }
             match acc.checkedMul(r) {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             let next = if negative { acc.checkedSub(d as int64) } else { acc.checkedAdd(d as int64) }
             match next {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             i += 1
         }
@@ -1430,7 +1430,7 @@ implement int64 {
 
 implement FromStr for int64 {
     type Err = ParseIntError
-    func fromStr(src: &string) raises ParseIntError -> int64 {
+    func fromStr(src: &string) -> (int64, error<ParseIntError>) {
         int64.fromStrRadix(src, 10)?
     }
 }
@@ -1591,17 +1591,17 @@ implement int128 {
     /// Parses an integer in base `radix` (2 to 36): an optional sign, then
     /// digits (`0`–`9`, then `a`–`z` or `A`–`Z`).
     @trackCaller
-    public func fromStrRadix(src: &string, radix: uint32) raises ParseIntError -> int128 {
+    public func fromStrRadix(src: &string, radix: uint32) -> (int128, error<ParseIntError>) {
         checkRadix(radix)
         let bytes = src.asBytes()
         if bytes.len() == 0 {
-            raise parseError(IntErrorKind.Empty)
+            return (nil, parseError(IntErrorKind.Empty))
         }
         var i: uint = 0
         var negative = false
         if bytes[0] == 43 || bytes[0] == 45 {
             if bytes.len() == 1 {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             negative = bytes[0] == 45
             i = 1
@@ -1611,17 +1611,17 @@ implement int128 {
         while i < bytes.len() {
             let d = digitValue(bytes[i])
             if d >= radix {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             let overflow = if negative { IntErrorKind.NegOverflow } else { IntErrorKind.PosOverflow }
             match acc.checkedMul(r) {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             let next = if negative { acc.checkedSub(d as int128) } else { acc.checkedAdd(d as int128) }
             match next {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             i += 1
         }
@@ -1765,7 +1765,7 @@ implement int128 {
 
 implement FromStr for int128 {
     type Err = ParseIntError
-    func fromStr(src: &string) raises ParseIntError -> int128 {
+    func fromStr(src: &string) -> (int128, error<ParseIntError>) {
         int128.fromStrRadix(src, 10)?
     }
 }
@@ -1946,17 +1946,17 @@ implement int {
     /// Parses an integer in base `radix` (2 to 36): an optional sign, then
     /// digits (`0`–`9`, then `a`–`z` or `A`–`Z`).
     @trackCaller
-    public func fromStrRadix(src: &string, radix: uint32) raises ParseIntError -> int {
+    public func fromStrRadix(src: &string, radix: uint32) -> (int, error<ParseIntError>) {
         checkRadix(radix)
         let bytes = src.asBytes()
         if bytes.len() == 0 {
-            raise parseError(IntErrorKind.Empty)
+            return (nil, parseError(IntErrorKind.Empty))
         }
         var i: uint = 0
         var negative = false
         if bytes[0] == 43 || bytes[0] == 45 {
             if bytes.len() == 1 {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             negative = bytes[0] == 45
             i = 1
@@ -1966,17 +1966,17 @@ implement int {
         while i < bytes.len() {
             let d = digitValue(bytes[i])
             if d >= radix {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             let overflow = if negative { IntErrorKind.NegOverflow } else { IntErrorKind.PosOverflow }
             match acc.checkedMul(r) {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             let next = if negative { acc.checkedSub(d as int) } else { acc.checkedAdd(d as int) }
             match next {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             i += 1
         }
@@ -2120,7 +2120,7 @@ implement int {
 
 implement FromStr for int {
     type Err = ParseIntError
-    func fromStr(src: &string) raises ParseIntError -> int {
+    func fromStr(src: &string) -> (int, error<ParseIntError>) {
         int.fromStrRadix(src, 10)?
     }
 }
@@ -2301,17 +2301,17 @@ implement uint8 {
     /// Parses an integer in base `radix` (2 to 36): an optional sign, then
     /// digits (`0`–`9`, then `a`–`z` or `A`–`Z`).
     @trackCaller
-    public func fromStrRadix(src: &string, radix: uint32) raises ParseIntError -> uint8 {
+    public func fromStrRadix(src: &string, radix: uint32) -> (uint8, error<ParseIntError>) {
         checkRadix(radix)
         let bytes = src.asBytes()
         if bytes.len() == 0 {
-            raise parseError(IntErrorKind.Empty)
+            return (nil, parseError(IntErrorKind.Empty))
         }
         var i: uint = 0
         var negative = false
         if bytes[0] == 43 {
             if bytes.len() == 1 {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             negative = bytes[0] == 45
             i = 1
@@ -2321,17 +2321,17 @@ implement uint8 {
         while i < bytes.len() {
             let d = digitValue(bytes[i])
             if d >= radix {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             let overflow = if negative { IntErrorKind.NegOverflow } else { IntErrorKind.PosOverflow }
             match acc.checkedMul(r) {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             let next = if negative { acc.checkedSub(d as uint8) } else { acc.checkedAdd(d as uint8) }
             match next {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             i += 1
         }
@@ -2427,7 +2427,7 @@ implement uint8 {
 
 implement FromStr for uint8 {
     type Err = ParseIntError
-    func fromStr(src: &string) raises ParseIntError -> uint8 {
+    func fromStr(src: &string) -> (uint8, error<ParseIntError>) {
         uint8.fromStrRadix(src, 10)?
     }
 }
@@ -2608,17 +2608,17 @@ implement uint16 {
     /// Parses an integer in base `radix` (2 to 36): an optional sign, then
     /// digits (`0`–`9`, then `a`–`z` or `A`–`Z`).
     @trackCaller
-    public func fromStrRadix(src: &string, radix: uint32) raises ParseIntError -> uint16 {
+    public func fromStrRadix(src: &string, radix: uint32) -> (uint16, error<ParseIntError>) {
         checkRadix(radix)
         let bytes = src.asBytes()
         if bytes.len() == 0 {
-            raise parseError(IntErrorKind.Empty)
+            return (nil, parseError(IntErrorKind.Empty))
         }
         var i: uint = 0
         var negative = false
         if bytes[0] == 43 {
             if bytes.len() == 1 {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             negative = bytes[0] == 45
             i = 1
@@ -2628,17 +2628,17 @@ implement uint16 {
         while i < bytes.len() {
             let d = digitValue(bytes[i])
             if d >= radix {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             let overflow = if negative { IntErrorKind.NegOverflow } else { IntErrorKind.PosOverflow }
             match acc.checkedMul(r) {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             let next = if negative { acc.checkedSub(d as uint16) } else { acc.checkedAdd(d as uint16) }
             match next {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             i += 1
         }
@@ -2734,7 +2734,7 @@ implement uint16 {
 
 implement FromStr for uint16 {
     type Err = ParseIntError
-    func fromStr(src: &string) raises ParseIntError -> uint16 {
+    func fromStr(src: &string) -> (uint16, error<ParseIntError>) {
         uint16.fromStrRadix(src, 10)?
     }
 }
@@ -2915,17 +2915,17 @@ implement uint32 {
     /// Parses an integer in base `radix` (2 to 36): an optional sign, then
     /// digits (`0`–`9`, then `a`–`z` or `A`–`Z`).
     @trackCaller
-    public func fromStrRadix(src: &string, radix: uint32) raises ParseIntError -> uint32 {
+    public func fromStrRadix(src: &string, radix: uint32) -> (uint32, error<ParseIntError>) {
         checkRadix(radix)
         let bytes = src.asBytes()
         if bytes.len() == 0 {
-            raise parseError(IntErrorKind.Empty)
+            return (nil, parseError(IntErrorKind.Empty))
         }
         var i: uint = 0
         var negative = false
         if bytes[0] == 43 {
             if bytes.len() == 1 {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             negative = bytes[0] == 45
             i = 1
@@ -2935,17 +2935,17 @@ implement uint32 {
         while i < bytes.len() {
             let d = digitValue(bytes[i])
             if d >= radix {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             let overflow = if negative { IntErrorKind.NegOverflow } else { IntErrorKind.PosOverflow }
             match acc.checkedMul(r) {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             let next = if negative { acc.checkedSub(d as uint32) } else { acc.checkedAdd(d as uint32) }
             match next {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             i += 1
         }
@@ -3041,7 +3041,7 @@ implement uint32 {
 
 implement FromStr for uint32 {
     type Err = ParseIntError
-    func fromStr(src: &string) raises ParseIntError -> uint32 {
+    func fromStr(src: &string) -> (uint32, error<ParseIntError>) {
         uint32.fromStrRadix(src, 10)?
     }
 }
@@ -3222,17 +3222,17 @@ implement uint64 {
     /// Parses an integer in base `radix` (2 to 36): an optional sign, then
     /// digits (`0`–`9`, then `a`–`z` or `A`–`Z`).
     @trackCaller
-    public func fromStrRadix(src: &string, radix: uint32) raises ParseIntError -> uint64 {
+    public func fromStrRadix(src: &string, radix: uint32) -> (uint64, error<ParseIntError>) {
         checkRadix(radix)
         let bytes = src.asBytes()
         if bytes.len() == 0 {
-            raise parseError(IntErrorKind.Empty)
+            return (nil, parseError(IntErrorKind.Empty))
         }
         var i: uint = 0
         var negative = false
         if bytes[0] == 43 {
             if bytes.len() == 1 {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             negative = bytes[0] == 45
             i = 1
@@ -3242,17 +3242,17 @@ implement uint64 {
         while i < bytes.len() {
             let d = digitValue(bytes[i])
             if d >= radix {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             let overflow = if negative { IntErrorKind.NegOverflow } else { IntErrorKind.PosOverflow }
             match acc.checkedMul(r) {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             let next = if negative { acc.checkedSub(d as uint64) } else { acc.checkedAdd(d as uint64) }
             match next {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             i += 1
         }
@@ -3348,7 +3348,7 @@ implement uint64 {
 
 implement FromStr for uint64 {
     type Err = ParseIntError
-    func fromStr(src: &string) raises ParseIntError -> uint64 {
+    func fromStr(src: &string) -> (uint64, error<ParseIntError>) {
         uint64.fromStrRadix(src, 10)?
     }
 }
@@ -3509,17 +3509,17 @@ implement uint128 {
     /// Parses an integer in base `radix` (2 to 36): an optional sign, then
     /// digits (`0`–`9`, then `a`–`z` or `A`–`Z`).
     @trackCaller
-    public func fromStrRadix(src: &string, radix: uint32) raises ParseIntError -> uint128 {
+    public func fromStrRadix(src: &string, radix: uint32) -> (uint128, error<ParseIntError>) {
         checkRadix(radix)
         let bytes = src.asBytes()
         if bytes.len() == 0 {
-            raise parseError(IntErrorKind.Empty)
+            return (nil, parseError(IntErrorKind.Empty))
         }
         var i: uint = 0
         var negative = false
         if bytes[0] == 43 {
             if bytes.len() == 1 {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             negative = bytes[0] == 45
             i = 1
@@ -3529,17 +3529,17 @@ implement uint128 {
         while i < bytes.len() {
             let d = digitValue(bytes[i])
             if d >= radix {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             let overflow = if negative { IntErrorKind.NegOverflow } else { IntErrorKind.PosOverflow }
             match acc.checkedMul(r) {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             let next = if negative { acc.checkedSub(d as uint128) } else { acc.checkedAdd(d as uint128) }
             match next {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             i += 1
         }
@@ -3635,7 +3635,7 @@ implement uint128 {
 
 implement FromStr for uint128 {
     type Err = ParseIntError
-    func fromStr(src: &string) raises ParseIntError -> uint128 {
+    func fromStr(src: &string) -> (uint128, error<ParseIntError>) {
         uint128.fromStrRadix(src, 10)?
     }
 }
@@ -3816,17 +3816,17 @@ implement uint {
     /// Parses an integer in base `radix` (2 to 36): an optional sign, then
     /// digits (`0`–`9`, then `a`–`z` or `A`–`Z`).
     @trackCaller
-    public func fromStrRadix(src: &string, radix: uint32) raises ParseIntError -> uint {
+    public func fromStrRadix(src: &string, radix: uint32) -> (uint, error<ParseIntError>) {
         checkRadix(radix)
         let bytes = src.asBytes()
         if bytes.len() == 0 {
-            raise parseError(IntErrorKind.Empty)
+            return (nil, parseError(IntErrorKind.Empty))
         }
         var i: uint = 0
         var negative = false
         if bytes[0] == 43 {
             if bytes.len() == 1 {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             negative = bytes[0] == 45
             i = 1
@@ -3836,17 +3836,17 @@ implement uint {
         while i < bytes.len() {
             let d = digitValue(bytes[i])
             if d >= radix {
-                raise parseError(IntErrorKind.InvalidDigit)
+                return (nil, parseError(IntErrorKind.InvalidDigit))
             }
             let overflow = if negative { IntErrorKind.NegOverflow } else { IntErrorKind.PosOverflow }
             match acc.checkedMul(r) {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             let next = if negative { acc.checkedSub(d as uint) } else { acc.checkedAdd(d as uint) }
             match next {
                 Option.Some(v) => { acc = v }
-                Option.None => { raise parseError(overflow) }
+                Option.None => { return (nil, parseError(overflow)) }
             }
             i += 1
         }
@@ -3942,7 +3942,7 @@ implement uint {
 
 implement FromStr for uint {
     type Err = ParseIntError
-    func fromStr(src: &string) raises ParseIntError -> uint {
+    func fromStr(src: &string) -> (uint, error<ParseIntError>) {
         uint.fromStrRadix(src, 10)?
     }
 }

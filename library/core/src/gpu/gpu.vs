@@ -50,7 +50,7 @@ implement PartialEq<Dim3> for Dim3 {
 implement Eq for Dim3 {}
 
 implement Debug for Dim3 {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         write(f, "({}, {}, {})", self.x, self.y, self.z)?
     }
 }

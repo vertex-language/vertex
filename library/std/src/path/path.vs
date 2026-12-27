@@ -350,13 +350,13 @@ implement Deref for Path {
 }
 
 implement Display for Path {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr(self.inner.asStr())?
     }
 }
 
 implement Debug for Path {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         Debug.fmt(&self.inner, f)?
     }
 }

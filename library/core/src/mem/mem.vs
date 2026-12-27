@@ -117,7 +117,7 @@ implement<T> Hash for Discriminant<T> {
     func hash<H: Hasher>(&self, state: &mut H) { state.writeU64(self.raw) }
 }
 implement<T> Debug for Discriminant<T> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         write(f, "Discriminant({})", self.raw)?
     }
 }

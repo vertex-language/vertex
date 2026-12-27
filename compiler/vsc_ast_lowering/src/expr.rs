@@ -12,8 +12,8 @@
 //!       match Iterator::next(&mut iter) { None => break, Some(pat) => body } } }`
 //! - `x?` → `match Try::branch(x) { Continue(v) => v,
 //!       Break(r) => return FromResidual::from_residual(r) }`
-//! - `raise e` → `Err(e)?`, and `try { … } except err { … }` → a `match` on a
-//!   labeled block that `?` and `raise` break out of
+//! - `return (nil, e)` → `Err(e)?`, and `let (x, err) = f()` with the
+//!   `if err != nil { … }` after it → a `match` on the `Result` (`block.rs`)
 //! - `a..b` and friends → the range lang items
 //! - `vec[…]` → the `vecNew`, `vecFromArray` and `vecFromElem` lang items
 //! - `(a, b) = e` → `{ let (lhs0, lhs1) = e; a = lhs0; b = lhs1 }`
@@ -25,7 +25,7 @@ use vsc_hir::def::Res;
 use vsc_hir::{self as hir, HirId, LangItem};
 use vsc_span::{Ident, Span, Spanned, Symbol};
 
-use crate::{CatchScope, LoweringContext};
+use crate::LoweringContext;
 use crate::path::PathMode;
 
 impl LoweringContext<'_> {
@@ -67,6 +67,10 @@ impl LoweringContext<'_> {
                 hir::ExprKind::MethodCall(Box::new(seg), Box::new(receiver), self.lower_exprs(&m.args), m.span)
             }
             K::Tup(es) => hir::ExprKind::Tup(self.lower_exprs(es)),
+            K::Binary(op, err, nil) if matches!(op.node, ast::BinOpKind::Ne | ast::BinOpKind::Eq) && matches!(nil.kind, K::Nil) => {
+                self.report_misplaced_check(op.node, err, e.span);
+                hir::ExprKind::Err
+            }
             K::Binary(op, a, b) => hir::ExprKind::Binary(*op, Box::new(self.lower_expr(a)), Box::new(self.lower_expr(b))),
             K::Unary(op, x) => hir::ExprKind::Unary(*op, Box::new(self.lower_expr(x))),
             K::Lit(lit) => hir::ExprKind::Lit(*lit),
@@ -160,13 +164,16 @@ impl LoweringContext<'_> {
             }
             K::Continue(label) => hir::ExprKind::Continue(self.lower_destination(e.id, *label)),
             K::Ret(v) => {
+                if let Some(failure) = self.lower_failed_return(v.as_deref(), e.span) {
+                    return self.finish_expr_of(e, failure);
+                }
                 let value = match v {
                     Some(v) => {
                         let v = self.lower_expr(v);
                         Some(self.wrap_success(v))
                     }
-                    // A bare `return` with `raises` returns `Ok(())`.
-                    None if self.body_raises => {
+                    // A bare `return` from an `-> error` returns `Ok(())`.
+                    None if self.body_error.is_some() => {
                         let unit = self.expr(e.span, hir::ExprKind::Tup(Vec::new()));
                         Some(self.wrap_success(unit))
                     }
@@ -194,11 +201,18 @@ impl LoweringContext<'_> {
                 hir::ExprKind::Struct(qpath, fields, tail)
             }
             K::Try(x) => return self.lower_expr_try(e, x),
-            K::Raise(x) => self.lower_expr_raise(x, e.span),
-            K::TryExcept(t) => self.lower_expr_try_except(t, e.span),
+            K::Nil => {
+                self.report_nil(e.span);
+                hir::ExprKind::Err
+            }
             K::MacCall(_) => unreachable!("macro calls are settled by expansion"),
             K::Err => hir::ExprKind::Err,
         };
+        let hir_id = self.lower_node_id(e.id);
+        self.finish_expr(e, hir_id, kind)
+    }
+
+    fn finish_expr_of(&mut self, e: &ast::Expr, kind: hir::ExprKind) -> hir::Expr {
         let hir_id = self.lower_node_id(e.id);
         self.finish_expr(e, hir_id, kind)
     }
@@ -399,17 +413,7 @@ impl LoweringContext<'_> {
     ///     ControlFlow::Break(residual) => return FromResidual::from_residual(residual),
     /// }
     /// ```
-    ///
-    /// Inside a `try`, it goes to the `except` instead, and only a `Result`
-    /// can:
-    ///
-    /// ```text
-    /// match x { Ok(val) => val, Err(err) => break t Err(err) }
-    /// ```
     fn lower_expr_try(&mut self, e: &ast::Expr, x: &ast::Expr) -> hir::Expr {
-        if self.catch_scope.is_some() {
-            return self.lower_expr_try_in_try(e, x);
-        }
         let span = e.span;
         let q_span = x.span.shrink_to_hi().to(span.shrink_to_hi());
         let x = self.lower_expr(x);
@@ -434,97 +438,94 @@ impl LoweringContext<'_> {
         self.finish_expr(e, hir_id, kind)
     }
 
-    fn lower_expr_try_in_try(&mut self, e: &ast::Expr, x: &ast::Expr) -> hir::Expr {
-        let span = e.span;
-        let q_span = x.span.shrink_to_hi().to(span.shrink_to_hi());
-        let scrutinee = self.lower_expr(x);
-
-        let ok_arm = self.arm_ok_value(span);
-        let err_ident = Ident::new(Symbol::intern("err"), q_span);
-        let (err_pat, err_id) = self.pat_ident_binding(q_span, err_ident, ast::Mutability::Not);
-        let err = self.expr_local(q_span, err_ident, err_id);
-        let leave = self.raise_to_except(err, q_span);
-        let leave = self.expr(q_span, leave);
-        let err_pat = self.pat_lang_item_variant(q_span, LangItem::ResultErr, vec![err_pat]);
-        let err_arm = self.arm(err_pat, leave);
-
-        let kind = hir::ExprKind::Match(Box::new(scrutinee), vec![ok_arm, err_arm], hir::MatchSource::TryExceptDesugar);
-        let hir_id = self.lower_node_id(e.id);
-        self.finish_expr(e, hir_id, kind)
-    }
-
-    /// `Ok(val) => val`
-    fn arm_ok_value(&mut self, span: Span) -> hir::Arm {
-        let ident = Ident::new(Symbol::intern("val"), span);
-        let (pat, id) = self.pat_ident_binding(span, ident, ast::Mutability::Not);
-        let value = self.expr_local(span, ident, id);
-        let pat = self.pat_lang_item_variant(span, LangItem::ResultOk, vec![pat]);
-        self.arm(pat, value)
-    }
-
     // -----------------------------------------------------------------------
-    // `raise` and `try … except`
+    // `return (nil, err)`
     // -----------------------------------------------------------------------
 
-    /// `raise err` is `Err(err)?`: in a `try`, `break t Err(err)`; elsewhere,
-    /// `return FromResidual::from_residual(Err(err))`.
-    fn lower_expr_raise(&mut self, x: &ast::Expr, span: Span) -> hir::ExprKind {
-        let err = self.lower_expr(x);
-        if self.catch_scope.is_some() {
-            return self.raise_to_except(err, span);
+    /// `return (nil, err)`, or `return err` from an `-> error`, which fails:
+    /// `return FromResidual::from_residual(Err(err))`, as `?` would. `None`
+    /// if the function succeeds with `value`.
+    fn lower_failed_return(&mut self, value: Option<&ast::Expr>, span: Span) -> Option<hir::ExprKind> {
+        let value = value?;
+        let mut inner = value;
+        while let ast::ExprKind::Paren(x) = &inner.kind {
+            inner = x;
         }
+        let is_nil = |x: &P<ast::Expr>| matches!(x.kind, ast::ExprKind::Nil);
+        let err = match (&inner.kind, self.body_error) {
+            (ast::ExprKind::Tup(es), Some(values)) if es.len() > 1 && is_nil(&es[0]) => {
+                let (err, nils) = es.split_last().expect("not empty");
+                let expected = values.max(1);
+                if values == 0 || !nils.iter().all(is_nil) || nils.len() != expected {
+                    let form = failed_return_form(values);
+                    self.dcx()
+                        .struct_span_err(value.span, format!("this function fails with `{form}`"))
+                        .with_span_label(value.span, if values == 0 { "it has no value to leave out".to_string() } else { format!("expected {expected} `nil`, then the error") })
+                        .emit();
+                    return Some(hir::ExprKind::Err);
+                }
+                err
+            }
+            (ast::ExprKind::Tup(es), Some(_)) if es.len() > 1 && is_nil(es.last().expect("not empty")) => {
+                self.dcx()
+                    .struct_span_err(value.span, "a function succeeds with just its value")
+                    .with_help("leave out the `nil`: `return x`, not `return (x, nil)`")
+                    .emit();
+                return Some(hir::ExprKind::Err);
+            }
+            (ast::ExprKind::Nil, Some(0)) => {
+                self.dcx()
+                    .struct_span_err(value.span, "a function that returns only an `error` succeeds with `return`")
+                    .with_span_suggestion(value.span, "leave out the `nil`", "", vsc_errors::Applicability::MachineApplicable)
+                    .emit();
+                return Some(hir::ExprKind::Err);
+            }
+            (ast::ExprKind::Tup(es), None) if es.len() > 1 && is_nil(&es[0]) => {
+                self.dcx()
+                    .struct_span_err(value.span, "this function can't fail")
+                    .with_help("end what it returns with `error`: `-> (T, error)`")
+                    .emit();
+                return Some(hir::ExprKind::Err);
+            }
+            (_, Some(0)) => value,
+            _ => return None,
+        };
+        let err = self.lower_expr(err);
         let residual = self.expr_call_lang_item_fn(span, LangItem::ResultErr, vec![err]);
         let value = self.expr_call_lang_item_fn(span, LangItem::TryTraitFromResidual, vec![residual]);
-        hir::ExprKind::Ret(Some(Box::new(value)))
+        Some(hir::ExprKind::Ret(Some(Box::new(value))))
     }
 
-    /// `break t Err(err)`, converting the error with `From` in a
-    /// `try raises E`. Only for use inside a `try`.
-    fn raise_to_except(&mut self, err: hir::Expr, span: Span) -> hir::ExprKind {
-        let catch = self.catch_scope.as_mut().expect("inside a `try`");
-        catch.can_raise = true;
-        let (target, converts) = (catch.target, catch.converts);
-        let err = if converts { self.expr_call_lang_item_fn(span, LangItem::FromFrom, vec![err]) } else { err };
-        let value = self.expr_call_lang_item_fn(span, LangItem::ResultErr, vec![err]);
-        hir::ExprKind::Break(hir::Destination { label: None, target_id: Some(target) }, Some(Box::new(value)))
-    }
-
-    /// ```text
-    /// match t: { Ok({ body }) } {
-    ///     Ok(val) => val,
-    ///     Err(err) => { handler },
-    /// }
-    /// ```
-    fn lower_expr_try_except(&mut self, t: &ast::TryExcept, span: Span) -> hir::ExprKind {
-        let raises = t.raises.as_ref().map(|ty| self.lower_ty(ty));
-        let target = self.next_id();
-        let scope = CatchScope { target, converts: raises.is_some(), can_raise: false };
-        let outer = self.catch_scope.replace(scope);
-        let body = self.lower_block_expr(&t.body);
-        let scope = std::mem::replace(&mut self.catch_scope, outer).expect("set above");
-        if !scope.can_raise {
-            self.dcx()
-                .struct_span_warn(t.handler.span, "this `except` can't run")
-                .with_span_label(t.body.span, "nothing here can raise an error: it has no `?` and no `raise`")
-                .emit();
-        }
-
-        let body_span = body.span;
-        let ok = self.expr_call_lang_item_fn(body_span, LangItem::ResultOk, vec![body]);
-        let block = self.block_expr(ok);
-        // Not a name a program can write.
-        let label = hir::Label { ident: Ident::new(Symbol::intern("try"), span.shrink_to_lo()) };
-        let body = hir::Expr { hir_id: target, kind: hir::ExprKind::Block(Box::new(block), Some(label)), span: body_span };
-
-        let ok_arm = self.arm_ok_value(body_span);
-        let err_pat = match &t.err {
-            Some(p) => self.lower_pat(p),
-            None => hir::Pat { hir_id: self.next_id(), kind: hir::PatKind::Wild, span: t.handler.span.shrink_to_lo() },
+    /// An `err != nil` that `ErrorCheck` didn't take, or an `err == nil`.
+    fn report_misplaced_check(&mut self, op: ast::BinOpKind, checked: &ast::Expr, span: Span) {
+        let mut err = match &checked.kind {
+            ast::ExprKind::Path(None, path) if op == ast::BinOpKind::Ne && path.as_ident().is_some() => {
+                let name = path.as_ident().expect("checked").name;
+                let mut err = self
+                    .dcx()
+                    .struct_span_err(span, format!("`{name} != nil` has to be right after the call that sets `{name}`"));
+                err.help(format!("write `let (x, {name}) = f()`, and `if {name} != nil {{ … }}` on the next line"));
+                err
+            }
+            _ => {
+                let mut err = self.dcx().struct_span_err(span, "an error is checked with `if err != nil`");
+                err.help("write `let (x, err) = f()`, then `if err != nil { … }`, with an `else` for when it worked");
+                err
+            }
         };
-        let err_pat = self.pat_lang_item_variant(err_pat.span, LangItem::ResultErr, vec![err_pat]);
-        let handler = self.lower_block_expr(&t.handler);
-        let err_arm = self.arm(err_pat, handler);
-        hir::ExprKind::TryExcept(Box::new(hir::TryExcept { raises, body, can_raise: scope.can_raise, arms: vec![ok_arm, err_arm] }))
+        err.note("for a value that may be missing, use `Option` and `None`");
+        err.emit();
+    }
+
+    /// A `nil` that isn't in one of the two places it can be.
+    fn report_nil(&mut self, span: Span) {
+        let mut err = self.dcx().struct_span_err(span, "`nil` isn't a value");
+        err.help(match self.body_error {
+            Some(values) if values > 0 => format!("to fail, write `{}`", failed_return_form(values)),
+            _ => "it's only for `if err != nil`, right after `let (x, err) = f()`, and for `return (nil, err)`".to_string(),
+        });
+        err.note("for a value that may be missing, use `Option` and `None`");
+        err.emit();
     }
 
     // -----------------------------------------------------------------------
@@ -786,4 +787,9 @@ pub(crate) fn escape_str(s: &str) -> String {
         }
     }
     out
+}
+
+/// How a function that returns `values` values and an `error` fails.
+fn failed_return_form(values: usize) -> String {
+    if values == 0 { "return err".to_string() } else { format!("return ({}err)", "nil, ".repeat(values)) }
 }

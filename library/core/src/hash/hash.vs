@@ -104,7 +104,7 @@ implement<H> Clone for BuildHasherDefault<H> {
 }
 
 implement<H> Debug for BuildHasherDefault<H> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("BuildHasherDefault")?
     }
 }
@@ -229,7 +229,7 @@ implement Default for SipHasher13 {
 }
 
 implement Debug for SipHasher13 {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         // The keys are secret.
         f.writeStr("SipHasher13 { .. }")?
     }

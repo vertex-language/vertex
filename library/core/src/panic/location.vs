@@ -43,7 +43,7 @@ implement Location {
 
 /// `file:line:column`.
 implement Display for Location {
-    func fmt(&self, f: &mut Formatter) raises Error {
+    func fmt(&self, f: &mut Formatter) -> error<Error> {
         f.writeStr(self.file)?
         f.writeChar(':')?
         Display.fmt(&self.line, f)?

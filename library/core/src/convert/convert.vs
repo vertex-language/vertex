@@ -7,6 +7,7 @@ import { Ordering, PartialEq, Eq, PartialOrd, Ord } from "core/cmp"
 import { Option } from "core/option"
 import { Debug, Display, Formatter, Error as FmtError } from "core/fmt"
 import { Hash, Hasher } from "core/hash"
+import { Error } from "core/error"
 
 /// The error type for errors that can never happen.
 public enum Infallible {}
@@ -39,14 +40,16 @@ implement Ord for Infallible {
     }
 }
 
+implement Error for Infallible {}
+
 implement Debug for Infallible {
-    func fmt(&self, _f: &mut Formatter) raises FmtError {
+    func fmt(&self, _f: &mut Formatter) -> error<FmtError> {
         match *self {}
     }
 }
 
 implement Display for Infallible {
-    func fmt(&self, _f: &mut Formatter) raises FmtError {
+    func fmt(&self, _f: &mut Formatter) -> error<FmtError> {
         match *self {}
     }
 }
@@ -59,7 +62,6 @@ implement Hash for Infallible {
 
 /// Used to do value-to-value conversions while consuming the input value.
 public trait From<T> {
-    @lang("from")
     func from(value: T) -> Self
 }
 
@@ -79,18 +81,18 @@ implement<T, U: From<T>> Into<U> for T {
 /// Simple and safe type conversions that may fail in a controlled way.
 public trait TryFrom<T> {
     type Error
-    func tryFrom(value: T) raises Self.Error -> Self
+    func tryFrom(value: T) -> (Self, error<Self.Error>)
 }
 
 /// An attempted conversion that consumes `self`, which may or may not be expensive.
 public trait TryInto<T> {
     type Error
-    func tryInto(self) raises Self.Error -> T
+    func tryInto(self) -> (T, error<Self.Error>)
 }
 
 implement<T, U: TryFrom<T>> TryInto<U> for T {
     type Error = <U as TryFrom<T>>.Error
-    func tryInto(self) raises <U as TryFrom<T>>.Error -> U {
+    func tryInto(self) -> (U, error<<U as TryFrom<T>>.Error>) {
         U.tryFrom(self)?
     }
 }

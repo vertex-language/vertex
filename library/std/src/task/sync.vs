@@ -136,7 +136,7 @@ implement<T: Default> Default for Mutex<T> {
 }
 
 implement<T: Debug> Debug for Mutex<T> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         match self.tryLock() {
             Option.Some(g) => {
                 var ds = f.debugStruct("Mutex")
@@ -305,7 +305,7 @@ implement<T: Default> Default for RwLock<T> {
 }
 
 implement<T: Debug> Debug for RwLock<T> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         match self.tryRead() {
             Option.Some(g) => {
                 var ds = f.debugStruct("RwLock")

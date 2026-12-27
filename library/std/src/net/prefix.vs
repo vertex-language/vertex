@@ -28,11 +28,11 @@ public struct IpPrefix {
 public struct PrefixLengthError {}
 
 implement Display for PrefixLengthError {
-    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("invalid IP prefix length")? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { f.writeStr("invalid IP prefix length")? }
 }
 
 implement Debug for PrefixLengthError {
-    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("PrefixLengthError")? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { f.writeStr("PrefixLengthError")? }
 }
 
 implement CoreError for PrefixLengthError {}
@@ -78,9 +78,9 @@ func maskAddress(ip: IpAddress, length: uint8) -> IpAddress {
 implement IpPrefix {
     /// The prefix `address/length`, or an error when `length` is longer
     /// than the address.
-    public func new(address: IpAddress, length: uint8) raises PrefixLengthError -> IpPrefix {
+    public func new(address: IpAddress, length: uint8) -> (IpPrefix, error<PrefixLengthError>) {
         if length > maxLength(&address) {
-            raise PrefixLengthError {}
+            return (nil, PrefixLengthError {})
         } else {
             IpPrefix { address, length }
         }
@@ -125,7 +125,7 @@ implement IpPrefix {
 }
 
 implement Display for IpPrefix {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         var buf = TextBuffer.new()
         match self.address {
             IpAddress.V4(a) => buf.pushIpv4(&a)
@@ -138,28 +138,28 @@ implement Display for IpPrefix {
 }
 
 implement Debug for IpPrefix {
-    func fmt(&self, f: &mut Formatter) raises FmtError { Display.fmt(self, f)? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { Display.fmt(self, f)? }
 }
 
 implement FromStr for IpPrefix {
     type Err = AddressParseError
     /// `address/length`, with a decimal length and no leading zeros.
-    func fromStr(s: &string) raises AddressParseError -> IpPrefix {
+    func fromStr(s: &string) -> (IpPrefix, error<AddressParseError>) {
         var p = Parser.new(s)
         let fail = AddressParseError.of(AddressKind.Prefix)
         let address = match p.readIp() {
             Option.Some(ip) => ip
-            Option.None => raise fail
+            Option.None => return (nil, fail)
         }
         if !p.readByte(47) {
-            raise fail
+            return (nil, fail)
         }
         let length = match p.readNumber(10, 3, false, maxLength(&address) as uint64) {
             Option.Some(n) => n as uint8
-            Option.None => raise fail
+            Option.None => return (nil, fail)
         }
         if !p.atEnd() {
-            raise fail
+            return (nil, fail)
         }
         IpPrefix { address, length }
     }

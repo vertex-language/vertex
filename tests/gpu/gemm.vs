@@ -265,7 +265,7 @@ kernel func whichBackend(out: &mut [uint32]) {
     }
 }
 
-func main() raises gpu.Error {
+func main() -> error<gpu.Error> {
     let dev = gpu.Device.default()?
     var tag: Vec<uint32> = vec[0; 1]
     whichBackend.launchBlocking(1, (&mut tag,))?

@@ -1,3 +1,11 @@
+body! 5
+loading page 0: no time; a timeout: false
+body in 7
+loading page 500: timed out after 500 ms; a timeout: true
+500 ms
+body in 1
+1
+Err(1 left, as "text")
 80
 bad config: Io(NotFound)
 77
@@ -39,14 +47,13 @@ Ok(()) Ok(()) Err("other")
 Ok(()) Err("big")
 big
 Err("big") 2 5 Err("big")
-drop inner
 name inner
+drop inner
 caught inner
 drop inner
-name none
 ok 1
 from too big
 from other
-from in try
-Code(6)
-Ok(1) Err(Code(7)) Err(Code(5)) Err(Code(6))
+from in a literal
+Code(12)
+Ok(1) Err(Code(7)) Err(Code(5)) Err(Code(12))

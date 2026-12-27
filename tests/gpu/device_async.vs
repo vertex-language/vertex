@@ -46,7 +46,7 @@ kernel func failAt(at: uint, xs: &mut [uint32]) {
     }
 }
 
-async func main() raises gpu.Error {
+async func main() -> error<gpu.Error> {
     // Device discovery & properties (§5.2).
     let all = gpu.devices()
     let device = gpu.Device.default()?

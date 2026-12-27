@@ -18,32 +18,32 @@ public trait Listener {
     type Address: Display + Send
 
     /// Waits for the next connection and returns it with the peer's address.
-    async func accept(&self) raises Error -> (Self.Stream, Self.Address)
+    async func accept(&self) -> (Self.Stream, Self.Address, error<Error>)
 
     /// The address this listener is bound to.
-    func localAddress(&self) raises Error -> Self.Address
+    func localAddress(&self) -> (Self.Address, error<Error>)
 }
 
 implement<a, L: Listener + ?Sized> Listener for &a L {
     type Stream = L.Stream
     type Address = L.Address
 
-    async func accept(&self) raises Error -> (L.Stream, L.Address) { (**self).accept().await? }
-    func localAddress(&self) raises Error -> L.Address { (**self).localAddress()? }
+    async func accept(&self) -> (L.Stream, L.Address, error<Error>) { (**self).accept().await? }
+    func localAddress(&self) -> (L.Address, error<Error>) { (**self).localAddress()? }
 }
 
 implement<L: Listener + ?Sized> Listener for Box<L> {
     type Stream = L.Stream
     type Address = L.Address
 
-    async func accept(&self) raises Error -> (L.Stream, L.Address) { (**self).accept().await? }
-    func localAddress(&self) raises Error -> L.Address { (**self).localAddress()? }
+    async func accept(&self) -> (L.Stream, L.Address, error<Error>) { (**self).accept().await? }
+    func localAddress(&self) -> (L.Address, error<Error>) { (**self).localAddress()? }
 }
 
 implement<L: Listener> Listener for Arc<L> {
     type Stream = L.Stream
     type Address = L.Address
 
-    async func accept(&self) raises Error -> (L.Stream, L.Address) { (**self).accept().await? }
-    func localAddress(&self) raises Error -> L.Address { (**self).localAddress()? }
+    async func accept(&self) -> (L.Stream, L.Address, error<Error>) { (**self).accept().await? }
+    func localAddress(&self) -> (L.Address, error<Error>) { (**self).localAddress()? }
 }

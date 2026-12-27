@@ -145,7 +145,7 @@ public func vars() -> Vec<(string, string)> {
 
 /// Returns the current working directory as a `Path`.
 @cfg(not(target_os = "windows"))
-public func currentDir() raises Error -> Path {
+public func currentDir() -> (Path, error<Error>) {
     var cap: uint = 1024
     loop {
         var buf: Vec<uint8> = Vec.withCapacity(cap)
@@ -165,20 +165,20 @@ public func currentDir() raises Error -> Path {
             Option.Some(34) => {
                 cap *= 2
                 if cap > 65536 {
-                    raise err
+                    return (nil, err)
                 }
             }
-            _ => raise err
+            _ => return (nil, err)
         }
     }
 }
 
 /// Changes the current working directory to `path`.
 @cfg(not(target_os = "windows"))
-public func setCurrentDir(path: &string) raises Error {
+public func setCurrentDir(path: &string) -> error<Error> {
     let cpath = cStringBytes(path)
     if unsafe { chdir(cpath.asPtr()) } < 0 {
-        raise Error.lastOsError()
+        return Error.lastOsError()
     }
 }
 
@@ -208,7 +208,7 @@ public func homeDir() -> Option<Path> {
 
 /// Returns the full filesystem path of the current running executable.
 @cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))
-public func currentExe() raises Error -> Path {
+public func currentExe() -> (Path, error<Error>) {
     var size: uint32 = 1024
     var buf: Vec<uint8> = Vec.withCapacity(size as uint)
     var i: uint = 0
@@ -227,7 +227,7 @@ public func currentExe() raises Error -> Path {
         }
         rc = unsafe { _NSGetExecutablePath(buf.asMutPtr(), &mut size as *mut uint32) }
         if rc != 0 {
-            raise Error.lastOsError()
+            return (nil, Error.lastOsError())
         }
     }
     let raw = unsafe { cStrToString(buf.asPtr()) }
@@ -239,7 +239,7 @@ public func currentExe() raises Error -> Path {
 
 /// Returns the full filesystem path of the current running executable.
 @cfg(any(target_os = "linux", target_os = "android"))
-public func currentExe() raises Error -> Path {
+public func currentExe() -> (Path, error<Error>) {
     readLinkBlocking("/proc/self/exe")?
 }
 
@@ -418,21 +418,21 @@ public func vars() -> Vec<(string, string)> {
 
 /// Returns the current working directory as a `Path`.
 @cfg(target_os = "windows")
-public func currentDir() raises Error -> Path {
+public func currentDir() -> (Path, error<Error>) {
     match sys.fillWide(func(buf: *mut uint16, size: uint32) -> uint32 {
         unsafe { sys.GetCurrentDirectoryW(size, buf) }
     }) {
         Option.Some(v) => Path.fromString(sys.fromWide(v.asSlice()))
-        Option.None => raise Error.lastOsError()
+        Option.None => return (nil, Error.lastOsError())
     }
 }
 
 /// Changes the current working directory to `path`.
 @cfg(target_os = "windows")
-public func setCurrentDir(path: &string) raises Error {
+public func setCurrentDir(path: &string) -> error<Error> {
     let wide = sys.toWide(path)
     if unsafe { sys.SetCurrentDirectoryW(wide.asPtr()) } == 0 {
-        raise Error.lastOsError()
+        return Error.lastOsError()
     }
 }
 
@@ -466,13 +466,13 @@ public func homeDir() -> Option<Path> {
 
 /// Returns the full filesystem path of the current running executable.
 @cfg(target_os = "windows")
-public func currentExe() raises Error -> Path {
+public func currentExe() -> (Path, error<Error>) {
     match sys.fillWide(func(buf: *mut uint16, size: uint32) -> uint32 {
         // Truncates (and returns `size`) when the buffer is too small.
         unsafe { sys.GetModuleFileNameW(0, buf, size) }
     }) {
         Option.Some(v) => Path.fromString(sys.fromWide(v.asSlice()))
-        Option.None => raise Error.lastOsError()
+        Option.None => return (nil, Error.lastOsError())
     }
 }
 

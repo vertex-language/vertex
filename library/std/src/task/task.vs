@@ -201,13 +201,13 @@ where
 public struct TimedOut
 
 implement Debug for TimedOut {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("TimedOut")?
     }
 }
 
 implement Display for TimedOut {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("deadline has elapsed")?
     }
 }

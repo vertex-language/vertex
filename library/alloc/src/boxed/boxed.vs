@@ -131,13 +131,13 @@ implement<T: Ord> Ord for Box<T> {
 }
 
 implement<T: Display> Display for Box<T> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         Display.fmt(&**self, f)?
     }
 }
 
 implement<T: Debug> Debug for Box<T> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         Debug.fmt(&**self, f)?
     }
 }

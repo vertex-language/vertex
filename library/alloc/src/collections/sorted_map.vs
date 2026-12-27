@@ -244,7 +244,7 @@ implement<K: Hash, V: Hash> Hash for SortedMap<K, V> {
 }
 
 implement<K: Debug, V: Debug> Debug for SortedMap<K, V> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         var map = f.debugMap()
         for (k, v) in self.iter() {
             map.entry(k, v)
@@ -606,7 +606,7 @@ implement<T: Hash> Hash for SortedSet<T> {
 }
 
 implement<T: Debug> Debug for SortedSet<T> {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         var set = f.debugSet()
         for x in self.iter() {
             set.entry(x)

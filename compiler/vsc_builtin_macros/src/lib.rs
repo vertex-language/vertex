@@ -137,6 +137,7 @@ fn is_format_builtin(name: Symbol) -> bool {
         sym::eprint,
         sym::eprintln,
         sym::format,
+        sym::error,
         sym::write,
         sym::writeln,
         sym::panic,
@@ -179,6 +180,11 @@ fn expand(psess: &ParseSess, name: Symbol, name_span: Span, span: Span, mut args
             return needs_args(1, "at least a format string argument");
         }
         BuiltinKind::Format(parse_format_args(psess, span, args)?)
+    } else if name == sym::error {
+        if args.is_empty() {
+            return needs_args(1, "a message");
+        }
+        BuiltinKind::Error(parse_format_args(psess, span, args)?)
     } else if name == sym::write || name == sym::writeln {
         let newline = name == sym::writeln;
         if args.is_empty() || (!newline && args.len() < 2) {

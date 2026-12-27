@@ -133,7 +133,7 @@ implement From<Ipv4Address> for uint32 {
 }
 
 implement Display for Ipv4Address {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         var buf = TextBuffer.new()
         buf.pushIpv4(self)
         f.pad(buf.asStr())?
@@ -141,7 +141,7 @@ implement Display for Ipv4Address {
 }
 
 implement Debug for Ipv4Address {
-    func fmt(&self, f: &mut Formatter) raises FmtError { Display.fmt(self, f)? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { Display.fmt(self, f)? }
 }
 
 // ---------------------------------------------------------------------------
@@ -275,7 +275,7 @@ implement From<[uint16; 8]> for Ipv6Address {
 }
 
 implement Display for Ipv6Address {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         var buf = TextBuffer.new()
         buf.pushIpv6(self)
         f.pad(buf.asStr())?
@@ -283,7 +283,7 @@ implement Display for Ipv6Address {
 }
 
 implement Debug for Ipv6Address {
-    func fmt(&self, f: &mut Formatter) raises FmtError { Display.fmt(self, f)? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { Display.fmt(self, f)? }
 }
 
 // ---------------------------------------------------------------------------
@@ -385,7 +385,7 @@ implement From<[uint16; 8]> for IpAddress {
 }
 
 implement Display for IpAddress {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         match self {
             IpAddress.V4(ip) => Display.fmt(ip, f)?
             IpAddress.V6(ip) => Display.fmt(ip, f)?
@@ -394,7 +394,7 @@ implement Display for IpAddress {
 }
 
 implement Debug for IpAddress {
-    func fmt(&self, f: &mut Formatter) raises FmtError { Display.fmt(self, f)? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { Display.fmt(self, f)? }
 }
 
 // ---------------------------------------------------------------------------
@@ -417,7 +417,7 @@ implement SocketAddressV4 {
 }
 
 implement Display for SocketAddressV4 {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         var buf = TextBuffer.new()
         buf.pushIpv4(&self.ip)
         buf.pushByte(58) // ':'
@@ -427,7 +427,7 @@ implement Display for SocketAddressV4 {
 }
 
 implement Debug for SocketAddressV4 {
-    func fmt(&self, f: &mut Formatter) raises FmtError { Display.fmt(self, f)? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { Display.fmt(self, f)? }
 }
 
 /// An IPv6 address, a port, and the flow label and scope ID, such as
@@ -457,7 +457,7 @@ implement SocketAddressV6 {
 }
 
 implement Display for SocketAddressV6 {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         var buf = TextBuffer.new()
         buf.pushByte(91) // '['
         buf.pushIpv6(&self.ip)
@@ -473,7 +473,7 @@ implement Display for SocketAddressV6 {
 }
 
 implement Debug for SocketAddressV6 {
-    func fmt(&self, f: &mut Formatter) raises FmtError { Display.fmt(self, f)? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { Display.fmt(self, f)? }
 }
 
 /// An IP address and a port (Rust's `SocketAddr`).
@@ -547,7 +547,7 @@ implement From<(IpAddress, uint16)> for SocketAddress {
 }
 
 implement Display for SocketAddress {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         match self {
             SocketAddress.V4(a) => Display.fmt(a, f)?
             SocketAddress.V6(a) => Display.fmt(a, f)?
@@ -556,7 +556,7 @@ implement Display for SocketAddress {
 }
 
 implement Debug for SocketAddress {
-    func fmt(&self, f: &mut Formatter) raises FmtError { Display.fmt(self, f)? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { Display.fmt(self, f)? }
 }
 
 // ---------------------------------------------------------------------------
@@ -612,7 +612,7 @@ implement PartialEq for AddressParseError {
 implement Eq for AddressParseError {}
 
 implement Display for AddressParseError {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr(match self.kind {
             AddressKind.Ip => "invalid IP address syntax"
             AddressKind.Ipv4 => "invalid IPv4 address syntax"
@@ -627,7 +627,7 @@ implement Display for AddressParseError {
 }
 
 implement Debug for AddressParseError {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("AddressParseError(")?;
         f.writeStr(self.name())?;
         f.writeStr(")")?
@@ -893,29 +893,29 @@ func digitValue(b: uint8, radix: uint32) -> Option<uint32> {
 
 implement FromStr for Ipv4Address {
     type Err = AddressParseError
-    func fromStr(s: &string) raises AddressParseError -> Ipv4Address {
+    func fromStr(s: &string) -> (Ipv4Address, error<AddressParseError>) {
         var p = Parser.new(s)
         match p.readIpv4() {
             Option.Some(ip) if p.atEnd() => ip
-            _ => raise AddressParseError.of(AddressKind.Ipv4)
+            _ => return (nil, AddressParseError.of(AddressKind.Ipv4))
         }
     }
 }
 
 implement FromStr for Ipv6Address {
     type Err = AddressParseError
-    func fromStr(s: &string) raises AddressParseError -> Ipv6Address {
+    func fromStr(s: &string) -> (Ipv6Address, error<AddressParseError>) {
         var p = Parser.new(s)
         match p.readIpv6() {
             Option.Some(ip) if p.atEnd() => ip
-            _ => raise AddressParseError.of(AddressKind.Ipv6)
+            _ => return (nil, AddressParseError.of(AddressKind.Ipv6))
         }
     }
 }
 
 implement FromStr for IpAddress {
     type Err = AddressParseError
-    func fromStr(s: &string) raises AddressParseError -> IpAddress {
+    func fromStr(s: &string) -> (IpAddress, error<AddressParseError>) {
         var p = Parser.new(s)
         match p.readIpv4() {
             Option.Some(ip) if p.atEnd() => return IpAddress.V4(ip)
@@ -924,36 +924,36 @@ implement FromStr for IpAddress {
         var p = Parser.new(s)
         match p.readIpv6() {
             Option.Some(ip) if p.atEnd() => IpAddress.V6(ip)
-            _ => raise AddressParseError.of(AddressKind.Ip)
+            _ => return (nil, AddressParseError.of(AddressKind.Ip))
         }
     }
 }
 
 implement FromStr for SocketAddressV4 {
     type Err = AddressParseError
-    func fromStr(s: &string) raises AddressParseError -> SocketAddressV4 {
+    func fromStr(s: &string) -> (SocketAddressV4, error<AddressParseError>) {
         var p = Parser.new(s)
         match p.readSocketV4() {
             Option.Some(a) if p.atEnd() => a
-            _ => raise AddressParseError.of(AddressKind.SocketV4)
+            _ => return (nil, AddressParseError.of(AddressKind.SocketV4))
         }
     }
 }
 
 implement FromStr for SocketAddressV6 {
     type Err = AddressParseError
-    func fromStr(s: &string) raises AddressParseError -> SocketAddressV6 {
+    func fromStr(s: &string) -> (SocketAddressV6, error<AddressParseError>) {
         var p = Parser.new(s)
         match p.readSocketV6() {
             Option.Some(a) if p.atEnd() => a
-            _ => raise AddressParseError.of(AddressKind.SocketV6)
+            _ => return (nil, AddressParseError.of(AddressKind.SocketV6))
         }
     }
 }
 
 implement FromStr for SocketAddress {
     type Err = AddressParseError
-    func fromStr(s: &string) raises AddressParseError -> SocketAddress {
+    func fromStr(s: &string) -> (SocketAddress, error<AddressParseError>) {
         var p = Parser.new(s)
         match p.readSocketV4() {
             Option.Some(a) if p.atEnd() => return SocketAddress.V4(a)
@@ -962,7 +962,7 @@ implement FromStr for SocketAddress {
         var p = Parser.new(s)
         match p.readSocketV6() {
             Option.Some(a) if p.atEnd() => SocketAddress.V6(a)
-            _ => raise AddressParseError.of(AddressKind.Socket)
+            _ => return (nil, AddressParseError.of(AddressKind.Socket))
         }
     }
 }
@@ -1086,7 +1086,7 @@ implement TextBuffer {
 }
 
 implement Write for TextBuffer {
-    func writeStr(&mut self, s: &string) raises FmtError {
+    func writeStr(&mut self, s: &string) -> error<FmtError> {
         self.pushStr(s)
     }
 }

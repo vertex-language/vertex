@@ -153,9 +153,9 @@ func hipAvailable() -> bool {
     (*guard).isSome()
 }
 
-func hipCheck(code: c_int, what: &static string) raises Error {
-    if code == HIP_ERR_OUT_OF_MEMORY { raise Error.OutOfMemory }
-    if code != HIP_SUCCESS { raise Error.Driver(what) }
+func hipCheck(code: c_int, what: &static string) -> error<Error> {
+    if code == HIP_ERR_OUT_OF_MEMORY { return Error.OutOfMemory }
+    if code != HIP_SUCCESS { return Error.Driver(what) }
 }
 
 /// The family of a GPU with ISA version `major.minor` (`gfx1100` is 11.0,
@@ -321,7 +321,7 @@ implement Hip {
         }
     }
 
-    unsafe func deviceDesc(&self, idx: c_int) raises Error -> DeviceDesc {
+    unsafe func deviceDesc(&self, idx: c_int) -> (DeviceDesc, error<Error>) {
         unsafe {
             var buf: [uint8; 256] = [0; 256]
             hipCheck((self.deviceGetName)(buf.asMutPtr(), 256, idx), "reading the AMD GPU's name (hipDeviceGetName)")?
@@ -353,14 +353,14 @@ implement Hip {
     }
 
     /// The code object for this GPU's family, loaded, and its panic table.
-    unsafe func module(&mut self, blob: &static [uint8]) raises Error -> HipHandle {
+    unsafe func module(&mut self, blob: &static [uint8]) -> (HipHandle, error<Error>) {
         unsafe {
             if self.module != nullMut<c_void>() && self.moduleFrom == blob.asPtr() {
                 return self.module
             }
             let (code, _) = hipBlobEntry(blob, self.family)
             if code.isEmpty() {
-                raise Error.Unsupported("the program has no kernels built for this AMD GPU")
+                return (nil, Error.Unsupported("the program has no kernels built for this AMD GPU"))
             }
             var m: HipHandle = nullMut<c_void>()
             hipCheck((self.moduleLoadData)(&mut m, code.asPtr() as *const c_void), "loading the kernels (hipModuleLoadData)")?
@@ -374,10 +374,10 @@ implement Hip {
         }
     }
 
-    unsafe func function(&mut self, kernel: &KernelInfo) raises Error -> (HipHandle, uint) {
+    unsafe func function(&mut self, kernel: &KernelInfo) -> (HipHandle, uint, error<Error>) {
         unsafe {
             if (kernel.hipFamilies >> self.family) & 1 == 0 {
-                raise Error.Unsupported("this kernel isn't built for this AMD GPU (the compiler said why when it built the program)")
+                return (nil, nil, Error.Unsupported("this kernel isn't built for this AMD GPU (the compiler said why when it built the program)"))
             }
             let m = self.module(kernel.hip)?
             for (name, f, most) in self.functions.iter() {
@@ -400,7 +400,7 @@ implement Hip {
         }
     }
 
-    unsafe func allocUpload(&self, data: *const uint8, size: uint) raises Error -> HipPtr {
+    unsafe func allocUpload(&self, data: *const uint8, size: uint) -> (HipPtr, error<Error>) {
         unsafe {
             var d: HipPtr = 0
             let n = if size == 0 { 1 } else { size }
@@ -408,12 +408,12 @@ implement Hip {
             if data == null<uint8>() {
                 if let Err(e) = hipCheck((self.memsetD8)(d, 0, n), "zeroing device memory (hipMemsetD8)") {
                     let _ = (self.memFree)(d)
-                    raise e
+                    return (nil, e)
                 }
             } else if size > 0 {
                 if let Err(e) = hipCheck((self.memcpyHtoD)(d, data as *const c_void, size), "copying to the GPU (hipMemcpyHtoD)") {
                     let _ = (self.memFree)(d)
-                    raise e
+                    return (nil, e)
                 }
             }
             d
@@ -426,10 +426,10 @@ implement Hip {
         queueHandle: uint64,
         grid: &Grid,
         ps: &Vec<Param>,
-    ) raises Error -> (HipHandle, HipPtr, Vec<(uint64, uint64, uint)>, Vec<uint64>, Vec<uint64>) {
+    ) -> (HipHandle, HipPtr, Vec<(uint64, uint64, uint)>, Vec<uint64>, Vec<uint64>, error<Error>) {
         unsafe {
             if self.stopped {
-                raise Error.Driver("an earlier kernel failed, and HIP can't use the GPU again in this process")
+                return (nil, nil, nil, nil, nil, Error.Driver("an earlier kernel failed, and HIP can't use the GPU again in this process"))
             }
             let (f, most) = self.function(kernel)?
 
@@ -478,7 +478,7 @@ implement Hip {
                 for d in tempBufs.iter() {
                     let _ = (self.memFree)(*d)
                 }
-                raise e
+                return (nil, nil, nil, nil, nil, e)
             }
 
             var words: Vec<uint64> = Vec.new()
@@ -536,7 +536,7 @@ implement Hip {
                 let perGroup = grid.groupSize.x * grid.groupSize.y * grid.groupSize.z
                 if perGroup > most {
                     for d in tempBufs.iter() { let _ = (self.memFree)(*d) }
-                    raise Error.Unsupported("the grid's group size is larger than this GPU runs the kernel with")
+                    return (nil, nil, nil, nil, nil, Error.Unsupported("the grid's group size is larger than this GPU runs the kernel with"))
                 }
                 gx = grid.groups.x
                 gy = grid.groups.y
@@ -549,7 +549,7 @@ implement Hip {
                     Ok(sz) => sz
                     Err(e) => {
                         for d in tempBufs.iter() { let _ = (self.memFree)(*d) }
-                        raise e
+                        return (nil, nil, nil, nil, nil, e)
                     }
                 }
                 bx = g.x
@@ -562,7 +562,7 @@ implement Hip {
             // HIP's grid is at most 2^32 - 1 threads along each axis.
             if gx * bx > 4294967295 || gy * by > 4294967295 || gz * bz > 4294967295 {
                 for d in tempBufs.iter() { let _ = (self.memFree)(*d) }
-                raise Error.Unsupported("more groups than HIP can launch")
+                return (nil, nil, nil, nil, nil, Error.Unsupported("more groups than HIP can launch"))
             }
 
             let stream = if queueHandle == 0 { nullMut<c_void>() } else { queueHandle as HipHandle }
@@ -571,17 +571,17 @@ implement Hip {
                 "launching the kernel (hipModuleLaunchKernel)",
             ) {
                 for d in tempBufs.iter() { let _ = (self.memFree)(*d) }
-                raise e
+                return (nil, nil, nil, nil, nil, e)
             }
             var ev: HipHandle = nullMut<c_void>()
             if let Err(e) = hipCheck((self.eventCreate)(&mut ev), "creating completion event (hipEventCreate)") {
                 for d in tempBufs.iter() { let _ = (self.memFree)(*d) }
-                raise e
+                return (nil, nil, nil, nil, nil, e)
             }
             if let Err(e) = hipCheck((self.eventRecord)(ev, stream), "recording completion event (hipEventRecord)") {
                 let _ = (self.eventDestroy)(ev)
                 for d in tempBufs.iter() { let _ = (self.memFree)(*d) }
-                raise e
+                return (nil, nil, nil, nil, nil, e)
             }
             (ev, errDev, copyBack, tempBufs, bufferIds)
         }
@@ -611,8 +611,8 @@ func hipPollToken(_deviceIndex: uint, token: uint64) -> bool {
 }
 
 @cfg(target_os = "linux")
-func hipFinish(entry: &PendingLaunch, copyBack: bool) raises Error {
-    let Some(fns) = HIP_WAIT.get() else { raise Error.NoDevice }
+func hipFinish(entry: &PendingLaunch, copyBack: bool) -> error<Error> {
+    let Some(fns) = HIP_WAIT.get() else { return Error.NoDevice }
     unsafe {
         let ev = entry.token as HipHandle
         let syncCode = (fns.eventSync)(ev)
@@ -651,7 +651,7 @@ func hipFinish(entry: &PendingLaunch, copyBack: bool) raises Error {
 }
 
 @cfg(target_os = "linux")
-func hipSubmit(kernel: &KernelInfo, queueHandle: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) raises Error -> Arc<PendingLaunch> {
+func hipSubmit(kernel: &KernelInfo, queueHandle: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> (Arc<PendingLaunch>, error<Error>) {
     let lock = hipState()
     var guard = lock.lock()
     match &mut *guard {
@@ -685,12 +685,12 @@ func hipSubmit(kernel: &KernelInfo, queueHandle: uint64, grid: &Grid, args: *con
                 cond: Condition.new(),
             })
         }
-        None => raise Error.NoDevice
+        None => return (nil, Error.NoDevice)
     }
 }
 
 @cfg(target_os = "linux")
-func hipLaunch(kernel: &KernelInfo, queueHandle: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) raises Error {
+func hipLaunch(kernel: &KernelInfo, queueHandle: uint64, grid: &Grid, args: *const PackedArg, argCount: uint) -> error<Error> {
     if gridIsEmpty(grid) {
         return
     }
@@ -716,12 +716,12 @@ func hipDevices() -> Vec<DeviceDesc> {
 }
 
 @cfg(target_os = "linux")
-func hipDefaultDevice() raises Error -> DeviceDesc {
+func hipDefaultDevice() -> (DeviceDesc, error<Error>) {
     let lock = hipState()
     let guard = lock.lock()
     match &*guard {
         Some(h) => unsafe { h.deviceDesc(0)? }
-        None => raise Error.NoDevice
+        None => return (nil, Error.NoDevice)
     }
 }
 
@@ -729,7 +729,7 @@ func hipDefaultDevice() raises Error -> DeviceDesc {
 func hipDefaultQueueHandle(_deviceIndex: uint) -> uint64 { 0 }
 
 @cfg(target_os = "linux")
-func hipCreateQueue(_deviceIndex: uint) raises Error -> uint64 {
+func hipCreateQueue(_deviceIndex: uint) -> (uint64, error<Error>) {
     let lock = hipState()
     let guard = lock.lock()
     match &*guard {
@@ -738,7 +738,7 @@ func hipCreateQueue(_deviceIndex: uint) raises Error -> uint64 {
             hipCheck((h.streamCreate)(&mut stream), "creating HIP stream (hipStreamCreate)")?
             stream as uint64
         }
-        None => raise Error.NoDevice
+        None => return (nil, Error.NoDevice)
     }
 }
 
@@ -755,7 +755,7 @@ func hipDestroyQueue(queueHandle: uint64) {
 }
 
 @cfg(target_os = "linux")
-func hipSyncQueue(queueHandle: uint64) raises Error {
+func hipSyncQueue(queueHandle: uint64) -> error<Error> {
     let lock = hipState()
     let guard = lock.lock()
     match &*guard {
@@ -763,12 +763,12 @@ func hipSyncQueue(queueHandle: uint64) raises Error {
             let stream = if queueHandle == 0 { nullMut<c_void>() } else { queueHandle as HipHandle }
             hipCheck((h.streamSync)(stream), "synchronizing HIP stream (hipStreamSynchronize)")?
         }
-        None => raise Error.NoDevice
+        None => return Error.NoDevice
     }
 }
 
 @cfg(target_os = "linux")
-func hipAllocBuffer(_deviceIndex: uint, byteLen: uint, initData: *const uint8) raises Error -> (uint64, uint64) {
+func hipAllocBuffer(_deviceIndex: uint, byteLen: uint, initData: *const uint8) -> (uint64, uint64, error<Error>) {
     let lock = hipState()
     let guard = lock.lock()
     match &*guard {
@@ -776,7 +776,7 @@ func hipAllocBuffer(_deviceIndex: uint, byteLen: uint, initData: *const uint8) r
             let d = h.allocUpload(initData, byteLen)?
             (d, freshId())
         }
-        None => raise Error.NoDevice
+        None => return (nil, nil, Error.NoDevice)
     }
 }
 
@@ -791,7 +791,7 @@ func hipFreeBuffer(_deviceIndex: uint, handle: uint64) {
 }
 
 @cfg(target_os = "linux")
-func hipUploadBuffer(_deviceIndex: uint, handle: uint64, src: *const uint8, byteLen: uint) raises Error {
+func hipUploadBuffer(_deviceIndex: uint, handle: uint64, src: *const uint8, byteLen: uint) -> error<Error> {
     if byteLen == 0 { return }
     let lock = hipState()
     let guard = lock.lock()
@@ -799,12 +799,12 @@ func hipUploadBuffer(_deviceIndex: uint, handle: uint64, src: *const uint8, byte
         Some(h) => unsafe {
             hipCheck((h.memcpyHtoD)(handle, src as *const c_void, byteLen), "uploading buffer to GPU (hipMemcpyHtoD)")?
         }
-        None => raise Error.NoDevice
+        None => return Error.NoDevice
     }
 }
 
 @cfg(target_os = "linux")
-func hipDownloadBuffer(_deviceIndex: uint, handle: uint64, dst: *mut uint8, byteLen: uint) raises Error {
+func hipDownloadBuffer(_deviceIndex: uint, handle: uint64, dst: *mut uint8, byteLen: uint) -> error<Error> {
     if byteLen == 0 { return }
     let lock = hipState()
     let guard = lock.lock()
@@ -812,12 +812,12 @@ func hipDownloadBuffer(_deviceIndex: uint, handle: uint64, dst: *mut uint8, byte
         Some(h) => unsafe {
             hipCheck((h.memcpyDtoH)(dst as *mut c_void, handle, byteLen), "downloading buffer from GPU (hipMemcpyDtoH)")?
         }
-        None => raise Error.NoDevice
+        None => return Error.NoDevice
     }
 }
 
 @cfg(target_os = "linux")
-func hipCopyBuffer(_deviceIndex: uint, dstHandle: uint64, srcHandle: uint64, byteLen: uint) raises Error {
+func hipCopyBuffer(_deviceIndex: uint, dstHandle: uint64, srcHandle: uint64, byteLen: uint) -> error<Error> {
     if byteLen == 0 { return }
     let lock = hipState()
     let guard = lock.lock()
@@ -825,12 +825,12 @@ func hipCopyBuffer(_deviceIndex: uint, dstHandle: uint64, srcHandle: uint64, byt
         Some(h) => unsafe {
             hipCheck((h.memcpyDtoD)(dstHandle, srcHandle, byteLen), "copying buffer on GPU (hipMemcpyDtoD)")?
         }
-        None => raise Error.NoDevice
+        None => return Error.NoDevice
     }
 }
 
 @cfg(target_os = "linux")
-func hipRecordEvent(queueHandle: uint64) raises Error -> uint64 {
+func hipRecordEvent(queueHandle: uint64) -> (uint64, error<Error>) {
     let lock = hipState()
     let guard = lock.lock()
     match &*guard {
@@ -840,16 +840,16 @@ func hipRecordEvent(queueHandle: uint64) raises Error -> uint64 {
             let stream = if queueHandle == 0 { nullMut<c_void>() } else { queueHandle as HipHandle }
             if let Err(e) = hipCheck((h.eventRecord)(ev, stream), "recording HIP event (hipEventRecord)") {
                 let _ = (h.eventDestroy)(ev)
-                raise e
+                return (nil, e)
             }
             ev as uint64
         }
-        None => raise Error.NoDevice
+        None => return (nil, Error.NoDevice)
     }
 }
 
 @cfg(target_os = "linux")
-func hipQueueWaitEvent(queueHandle: uint64, eventHandle: uint64) raises Error {
+func hipQueueWaitEvent(queueHandle: uint64, eventHandle: uint64) -> error<Error> {
     if eventHandle == 0 { return }
     let lock = hipState()
     let guard = lock.lock()
@@ -858,14 +858,14 @@ func hipQueueWaitEvent(queueHandle: uint64, eventHandle: uint64) raises Error {
             let stream = if queueHandle == 0 { nullMut<c_void>() } else { queueHandle as HipHandle }
             hipCheck((h.streamWaitEvent)(stream, eventHandle as HipHandle, 0), "waiting for HIP event on stream (hipStreamWaitEvent)")?
         }
-        None => raise Error.NoDevice
+        None => return Error.NoDevice
     }
 }
 
 @cfg(target_os = "linux")
-func hipEventWait(eventHandle: uint64) raises Error {
+func hipEventWait(eventHandle: uint64) -> error<Error> {
     if eventHandle == 0 { return }
-    let Some(fns) = HIP_WAIT.get() else { raise Error.NoDevice }
+    let Some(fns) = HIP_WAIT.get() else { return Error.NoDevice }
     unsafe {
         hipCheck((fns.eventSync)(eventHandle as HipHandle), "waiting for HIP event (hipEventSynchronize)")?
     }
@@ -877,9 +877,9 @@ func hipEventReady(eventHandle: uint64) -> bool {
 }
 
 @cfg(target_os = "linux")
-func hipEventElapsedNanos(startHandle: uint64, endHandle: uint64) raises Error -> uint64 {
+func hipEventElapsedNanos(startHandle: uint64, endHandle: uint64) -> (uint64, error<Error>) {
     if startHandle == 0 || endHandle == 0 { return 0 }
-    let Some(fns) = HIP_WAIT.get() else { raise Error.NoDevice }
+    let Some(fns) = HIP_WAIT.get() else { return (nil, Error.NoDevice) }
     unsafe {
         hipCheck((fns.eventSync)(startHandle as HipHandle), "syncing start event")?
         hipCheck((fns.eventSync)(endHandle as HipHandle), "syncing end event")?

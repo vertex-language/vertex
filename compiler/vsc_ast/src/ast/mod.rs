@@ -378,8 +378,8 @@ pub struct ParenthesizedArgs {
     pub span: Span,
     pub inputs: Vec<P<Ty>>,
     pub inputs_span: Span,
-    /// `Fn(A) raises E -> B`.
-    pub raises: Option<P<Ty>>,
+    /// `Fn(A) -> (B, error)`.
+    pub error: Option<FnError>,
     pub output: FnRetTy,
 }
 

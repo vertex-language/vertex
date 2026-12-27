@@ -164,17 +164,17 @@ implement<T> Option<T> {
         }
     }
 
-    public func okOr<E>(self, err: E) raises E -> T {
+    public func okOr<E>(self, err: E) -> (T, error<E>) {
         match self {
             Option.Some(v) => v
-            Option.None => raise err
+            Option.None => return (nil, err)
         }
     }
 
-    public func okOrElse<E, F: FnOnce() -> E>(self, err: F) raises E -> T {
+    public func okOrElse<E, F: FnOnce() -> E>(self, err: F) -> (T, error<E>) {
         match self {
             Option.Some(v) => v
-            Option.None => raise err()
+            Option.None => return (nil, err())
         }
     }
 
@@ -295,10 +295,10 @@ implement<T> Option<T> {
 
 implement<T, E> Option<Result<T, E>> {
     /// Transposes an `Option` of a `Result` into a `Result` of an `Option`.
-    public func transpose(self) raises E -> Option<T> {
+    public func transpose(self) -> (Option<T>, error<E>) {
         match self {
             Option.Some(Result.Ok(x)) => Option.Some(x)
-            Option.Some(Result.Err(e)) => raise e
+            Option.Some(Result.Err(e)) => return (nil, e)
             Option.None => Option.None
         }
     }

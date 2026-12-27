@@ -652,7 +652,15 @@ impl<'tcx> TyCtxt<'tcx> {
         if let Some(d) = self.lang_items().get(item) {
             return Some(d);
         }
-        if self.gcx.missing_lang_items.borrow_mut().insert(item) {
+        if !self.gcx.missing_lang_items.borrow_mut().insert(item) {
+            return None;
+        }
+        if matches!(item, LangItem::AnyError | LangItem::AnyErrorMessage) {
+            self.dcx()
+                .struct_span_err(span, "a plain `error` needs the standard library")
+                .with_help("without it, name the type of the error: `error<E>`")
+                .emit();
+        } else {
             self.dcx()
                 .struct_span_err(span, format!("requires the `{}` lang item", item.name()))
                 .with_note(format!(

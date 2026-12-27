@@ -64,9 +64,9 @@ implement<T: Hash> Hash for Wrapping<T> {
 }
 
 implement<T: Debug> Debug for Wrapping<T> {
-    func fmt(&self, f: &mut Formatter) raises FmtError { Debug.fmt(&self.value, f)? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { Debug.fmt(&self.value, f)? }
 }
 
 implement<T: Display> Display for Wrapping<T> {
-    func fmt(&self, f: &mut Formatter) raises FmtError { Display.fmt(&self.value, f)? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { Display.fmt(&self.value, f)? }
 }

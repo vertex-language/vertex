@@ -61,7 +61,7 @@ implement<T> Hash for PhantomData<T> {
 }
 
 implement<T> Debug for PhantomData<T> {
-    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("PhantomData")? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { f.writeStr("PhantomData")? }
 }
 
 /// A marker type which does not implement `Unpin`.

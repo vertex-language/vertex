@@ -20,7 +20,7 @@ public trait FromStr {
     /// The error when the string doesn't hold a valid value.
     type Err
     /// Parses `s` into a value of this type.
-    func fromStr(s: &string) raises Self.Err -> Self
+    func fromStr(s: &string) -> (Self, error<Self.Err>)
 }
 
 /// The error from parsing a `bool` that isn't `"true"` or `"false"`.
@@ -33,22 +33,23 @@ implement PartialEq for ParseBoolError {
     func eq(&self, other: &ParseBoolError) -> bool { true }
 }
 implement Eq for ParseBoolError {}
+implement Error for ParseBoolError {}
 implement Debug for ParseBoolError {
-    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("ParseBoolError")? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { f.writeStr("ParseBoolError")? }
 }
 implement Display for ParseBoolError {
-    func fmt(&self, f: &mut Formatter) raises FmtError { f.writeStr("provided string was not `true` or `false`")? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { f.writeStr("provided string was not `true` or `false`")? }
 }
 
 implement FromStr for bool {
     type Err = ParseBoolError
-    func fromStr(s: &string) raises ParseBoolError -> bool {
+    func fromStr(s: &string) -> (bool, error<ParseBoolError>) {
         if s.asBytes() == "true".asBytes() {
             true
         } else if s.asBytes() == "false".asBytes() {
             false
         } else {
-            raise ParseBoolError
+            return (nil, ParseBoolError)
         }
     }
 }
@@ -119,7 +120,7 @@ public unsafe func fromUtf8Unchecked(v: &[uint8]) -> &string {
 implement<a> &a string {
     /// Parses the string into a value of type `F`: `"42".parse<int32>()`,
     /// or `let n: uint16 = s.parse()?`.
-    public func parse<F: FromStr>(self) raises F.Err -> F {
+    public func parse<F: FromStr>(self) -> (F, error<F.Err>) {
         F.fromStr(self)?
     }
 
@@ -461,7 +462,7 @@ implement PartialEq for Utf8Error {
 implement Eq for Utf8Error {}
 
 implement Debug for Utf8Error {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         f.writeStr("Utf8Error { validUpTo: ")?
         Debug.fmt(&self.validUpTo, f)?
         f.writeStr(", errorLen: ")?
@@ -471,7 +472,7 @@ implement Debug for Utf8Error {
 }
 
 implement Display for Utf8Error {
-    func fmt(&self, f: &mut Formatter) raises FmtError {
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> {
         if self.errorLen != 0 {
             f.writeStr("invalid utf-8 sequence of ")?
             Display.fmt(&self.errorLen, f)?
@@ -555,12 +556,12 @@ func scanUtf8(v: &[uint8]) -> (uint, uint) {
 }
 
 /// `v` as a string slice, if it is valid UTF-8.
-public func fromUtf8<a>(v: &a [uint8]) raises Utf8Error -> &a string {
+public func fromUtf8<a>(v: &a [uint8]) -> (&a string, error<Utf8Error>) {
     let (valid, bad) = scanUtf8(v)
     if valid == v.len() {
         return unsafe { fromUtf8Unchecked(v) }
     }
-    raise Utf8Error { validUpTo: valid, errorLen: bad as uint8 }
+    return (nil, Utf8Error { validUpTo: valid, errorLen: bad as uint8 })
 }
 
 // Lossy decoding (Rust's `str/lossy.rs`).

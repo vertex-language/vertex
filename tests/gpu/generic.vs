@@ -18,7 +18,7 @@ kernel func mix<T: gpu.Float, U: gpu.Float>(xs: &[T], out: &mut [U]) {
     }
 }
 
-func main() raises gpu.Error {
+func main() -> error<gpu.Error> {
     var halves: Vec<float16> = vec[1.5f16; 5]
     let n = halves.len()
     scale.launchBlocking(n, (2.0 as float16, &mut halves))?    // instantiates scale<float16>

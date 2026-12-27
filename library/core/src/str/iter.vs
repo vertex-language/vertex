@@ -758,7 +758,7 @@ implement<a> StrEscape<a> {
         }
     }
 
-    func writeTo(&self, f: &mut Formatter) raises FmtError {
+    func writeTo(&self, f: &mut Formatter) -> error<FmtError> {
         self.current.writeTo(f)?
         var chars = self.chars.clone()
         while let Option.Some(c) = chars.next() {
@@ -775,7 +775,7 @@ implement<a> Iterator for EscapeDebug<a> {
 implement<a> FusedIterator for EscapeDebug<a> {}
 
 implement<a> Display for EscapeDebug<a> {
-    func fmt(&self, f: &mut Formatter) raises FmtError { self.inner.writeTo(f)? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { self.inner.writeTo(f)? }
 }
 
 implement<a> Iterator for EscapeDefault<a> {
@@ -786,7 +786,7 @@ implement<a> Iterator for EscapeDefault<a> {
 implement<a> FusedIterator for EscapeDefault<a> {}
 
 implement<a> Display for EscapeDefault<a> {
-    func fmt(&self, f: &mut Formatter) raises FmtError { self.inner.writeTo(f)? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { self.inner.writeTo(f)? }
 }
 
 implement<a> Iterator for EscapeUnicode<a> {
@@ -797,5 +797,5 @@ implement<a> Iterator for EscapeUnicode<a> {
 implement<a> FusedIterator for EscapeUnicode<a> {}
 
 implement<a> Display for EscapeUnicode<a> {
-    func fmt(&self, f: &mut Formatter) raises FmtError { self.inner.writeTo(f)? }
+    func fmt(&self, f: &mut Formatter) -> error<FmtError> { self.inner.writeTo(f)? }
 }
