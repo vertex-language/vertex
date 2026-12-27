@@ -61,12 +61,12 @@ curl -fsSL https://vertex-language.github.io/install.sh -o install.sh
 less install.sh && sh install.sh
 ```
 
-Set `VERTEX_VERSION=v0.3.1` to install a particular release, `VERTEX_HOME=DIR`
+Set `VERTEX_VERSION=v0.4.0` to install a particular release, `VERTEX_HOME=DIR`
 to install somewhere other than `~/.vertex`, or `VERTEX_NO_MODIFY_PATH=1` to
 leave your shell profile alone:
 
 ```bash
-curl -fsSL https://vertex-language.github.io/install.sh | VERTEX_VERSION=v0.3.1 sh
+curl -fsSL https://vertex-language.github.io/install.sh | VERTEX_VERSION=v0.4.0 sh
 ```
 
 Everything Vertex installs or caches lives in that one folder:
@@ -350,7 +350,7 @@ the entries they touch:
 ```pkl
 name = "geo"
 version = "0.1.0"
-vertex = "0.3"
+vertex = "0.4"
 
 deps {
     sample = "v0.1.0"
