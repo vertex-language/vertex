@@ -315,7 +315,18 @@ pub fn transform<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, body: &mut Body<'tcx>) 
     // When using in-place pinned storage, Variant 0 overlaps Variant 2 in memory, so we first
     // move upvars out of Variant 0 into temporary stack locals, set discriminant to 2, then
     // rewrite all in-place saved locals to `(*self_ref as Variant(2)).field_i.0`!
-    let upvar_count = layout.variant_fields[0].len();
+    let reads_upvar = |stmt: &Statement<'tcx>| {
+        matches!(
+            &stmt.kind,
+            StatementKind::Assign(box_pair)
+                if matches!(
+                    &box_pair.1,
+                    Rvalue::Use(Operand::Move(src) | Operand::Copy(src))
+                        if src.local == self_ref_local
+                            && src.projection.iter().any(|e| matches!(e, PlaceElem::Downcast(0)))
+                )
+        )
+    };
     if use_in_place {
         let mut saved_slot: Vec<Option<(usize, Ty<'tcx>, Ty<'tcx>)>> = vec![None; body.local_decls.len()];
         for (field_i, &local) in all_saved.iter().enumerate() {
@@ -333,17 +344,7 @@ pub fn transform<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, body: &mut Body<'tcx>) 
         let mut staged_upvar_moves: Vec<(Local, Local)> = Vec::new();
         let mut rest_stmts = Vec::with_capacity(old_stmts.len());
         for mut stmt in old_stmts {
-            let reads_variant0 = matches!(
-                &stmt.kind,
-                StatementKind::Assign(box_pair)
-                    if matches!(
-                        &box_pair.1,
-                        Rvalue::Use(Operand::Move(src) | Operand::Copy(src))
-                            if src.local == self_ref_local
-                                && src.projection.iter().any(|e| matches!(e, PlaceElem::Downcast(0)))
-                    )
-            );
-            if reads_variant0 {
+            if reads_upvar(&stmt) {
                 if let StatementKind::Assign(ref mut box_pair) = stmt.kind {
                     if box_pair.0.projection.is_empty() {
                         let orig_l = box_pair.0.local;
@@ -432,7 +433,10 @@ pub fn transform<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, body: &mut Body<'tcx>) 
         }
     } else {
         let old_bb = &mut body.basic_blocks[old_start_moved];
-        let insert_pos = upvar_count.min(old_bb.statements.len());
+        // After the last upvar is read, not after the first `n` statements: `elaborate_drops`
+        // puts its flags first. The discriminant can live in a niche of an upvar (the tag of an
+        // `Option`), so setting it any earlier would change that upvar.
+        let insert_pos = old_bb.statements.iter().rposition(&reads_upvar).map_or(0, |i| i + 1);
         old_bb.statements.insert(
             insert_pos,
             Statement {
