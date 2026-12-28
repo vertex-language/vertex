@@ -159,8 +159,9 @@ fn commit_exists(db: &Path, sha: &str) -> bool {
     Command::new("git")
         .args(["cat-file", "-e", &spec])
         .current_dir(db)
-        .status()
-        .is_ok_and(|s| s.success())
+        // Not `status()`: git prints `fatal: Not a valid object name` for a commit it lacks.
+        .output()
+        .is_ok_and(|o| o.status.success())
 }
 
 fn try_resolve_local(db: &Path, git_ref: &GitRefSpec) -> bool {
